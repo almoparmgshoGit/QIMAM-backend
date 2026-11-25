@@ -446,6 +446,8 @@ model StaffCredential {
   /// Null until the staff member sets a password through their setup link.
   passwordHash        String?   @map("password_hash")
   totpSecretEncrypted String?   @map("totp_secret_encrypted")
+  /// A new authenticator being linked from a signed-in session. The current one keeps working until this is confirmed.
+  pendingTotpSecretEncrypted String? @map("pending_totp_secret_encrypted")
   totpEnabledAt       DateTime? @map("totp_enabled_at") @db.Timestamptz
   /// The last accepted code's time step, so a code cannot be used twice.
   totpLastStep        Int?      @map("totp_last_step")

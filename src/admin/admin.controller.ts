@@ -64,6 +64,12 @@ export class AdminController {
     return this.admin.resetStaffCredentials(staff, id);
   }
 
+  @Post('staff/:id/reset-totp')
+  @HttpCode(204)
+  async resetStaffTotp(@CurrentStaff() staff: StaffActor, @Param('id', { schema: idSchema }) id: string) {
+    await this.admin.resetStaffTotp(staff, id);
+  }
+
   @Get('scopes')
   @Permissions(ANY_EMPLOYEE)
   listScopes() {

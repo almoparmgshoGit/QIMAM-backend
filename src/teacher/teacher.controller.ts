@@ -1,6 +1,7 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Query } from '@nestjs/common';
 import { CurrentStaff, Dashboard, Roles, type StaffActor } from '../auth/staff.decorators.js';
 import { idSchema } from '../common/staff-api.js';
+import { type IntakeStudentDto, intakeStudentSchema, StudentIntakeService } from '../students/student-intake.service.js';
 import { VoiceService } from '../voice/voice.service.js';
 import {
   type AttendanceDto,
@@ -39,6 +40,7 @@ export class TeacherController {
   constructor(
     private readonly teacher: TeacherService,
     private readonly voice: VoiceService,
+    private readonly intake: StudentIntakeService,
   ) {}
 
   @Get('surahs')
@@ -54,6 +56,12 @@ export class TeacherController {
   @Get('students')
   listStudents(@CurrentStaff() staff: StaffActor, @Query({ schema: listStudentsSchema }) query: ListStudentsDto) {
     return this.teacher.listStudents(staff, query);
+  }
+
+  /** A new student, straight into the teacher's circle. She signs in with this number by code. */
+  @Post('students')
+  addStudent(@CurrentStaff() staff: StaffActor, @Body({ schema: intakeStudentSchema }) body: IntakeStudentDto) {
+    return this.intake.addByTeacher(staff, body);
   }
 
   @Get('students/:id')

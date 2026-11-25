@@ -9,6 +9,7 @@ import { AuditService } from '../prisma/audit.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { PlanService } from '../program/plan.service.js';
 import { SettingsService } from '../program/settings.service.js';
+import { StudentIntakeService } from '../students/student-intake.service.js';
 import { TeacherProgramService } from '../teacher/teacher-program.service.js';
 import { TeacherService } from '../teacher/teacher.service.js';
 import { assertOpenTrack, assertStudentFitsCircle } from './circle-track.js';
@@ -47,6 +48,7 @@ export class SupervisorService {
     private readonly teachers: TeacherService,
     private readonly teacherProgram: TeacherProgramService,
     private readonly settings: SettingsService,
+    private readonly intake: StudentIntakeService,
   ) {}
 
   home(staff: StaffActor) {
@@ -360,29 +362,8 @@ export class SupervisorService {
   }
 
   /** Callers check access to the circle first. */
-  async enrollStudent(actor: StaffActor, circleId: string, studentId: string): Promise<void> {
-    const student = await this.prisma.user.findFirst({ where: { id: studentId, role: 'STUDENT', status: 'ACTIVE' }, select: { admissionStatus: true } });
-    if (!student) throw notFound();
-    if (student.admissionStatus !== 'ACCEPTED') throw new ApiError(409, 'student_not_admitted');
-    await assertStudentFitsCircle(this.prisma, circleId, studentId);
-
-    try {
-      await this.prisma.$transaction(async (tx) => {
-        // Serializes joins to this circle, so two at once can't pass the capacity check together.
-        await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${circleId}::text, 0))::text`;
-        const circle = await tx.circle.findUniqueOrThrow({ where: { id: circleId }, select: { capacity: true } });
-        const size = await tx.circleMembership.count({ where: { circleId, leftAt: null } });
-        if (size >= circle.capacity) throw new ApiError(409, 'circle_full');
-        await tx.circleMembership.create({ data: { studentId, circleId } });
-      });
-    } catch (error) {
-      // The database allows one current circle per student, whatever arrives at the same moment.
-      if (isUniqueViolation(error)) throw new ApiError(409, 'already_assigned');
-      throw error;
-    }
-    // Joining a circle is when the student's plan begins.
-    await this.plans.startPlan(studentId);
-    await this.audit.record(actor, 'student.assign', { type: 'student', id: studentId }, { circleId });
+  enrollStudent(actor: StaffActor, circleId: string, studentId: string): Promise<void> {
+    return this.intake.enroll(actor, circleId, studentId);
   }
 
   async removeStudent(staff: StaffActor, circleId: string, studentId: string): Promise<void> {

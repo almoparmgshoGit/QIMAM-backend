@@ -1,6 +1,7 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Put } from '@nestjs/common';
 import { CurrentStaff, Dashboard, Roles, type StaffActor } from '../auth/staff.decorators.js';
 import { idSchema } from '../common/staff-api.js';
+import { type IntakeStudentDto, intakeStudentSchema, StudentIntakeService } from '../students/student-intake.service.js';
 import {
   type AssignStudentDto,
   assignStudentSchema,
@@ -25,7 +26,10 @@ import { SupervisorService } from './supervisor.service.js';
 @Roles('SUPERVISOR')
 @Controller('supervisor')
 export class SupervisorController {
-  constructor(private readonly supervisor: SupervisorService) {}
+  constructor(
+    private readonly supervisor: SupervisorService,
+    private readonly intake: StudentIntakeService,
+  ) {}
 
   @Get('home')
   home(@CurrentStaff() staff: StaffActor) {
@@ -66,6 +70,12 @@ export class SupervisorController {
     @Body({ schema: assignStudentSchema }) body: AssignStudentDto,
   ) {
     await this.supervisor.assignStudent(staff, id, body.studentId);
+  }
+
+  /** A new student, straight into a circle of the supervisor's scope. She signs in with this number by code. */
+  @Post('students')
+  addStudent(@CurrentStaff() staff: StaffActor, @Body({ schema: intakeStudentSchema }) body: IntakeStudentDto) {
+    return this.intake.addBySupervisor(staff, body);
   }
 
   @Delete('circles/:id/students/:studentId')

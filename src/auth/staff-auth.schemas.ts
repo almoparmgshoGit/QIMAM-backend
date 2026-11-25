@@ -34,3 +34,13 @@ export const changePasswordSchema = z.strictObject({
   newPassword: passwordSchema,
 });
 export type ChangePasswordDto = z.infer<typeof changePasswordSchema>;
+
+/** The current authenticator's code is needed when one is linked, so a stolen session or password alone can't replace it. */
+export const startTotpRelinkSchema = z.strictObject({
+  currentPassword: z.string().min(1).max(128),
+  code: totpCode.optional(),
+});
+export type StartTotpRelinkDto = z.infer<typeof startTotpRelinkSchema>;
+
+export const confirmTotpRelinkSchema = z.strictObject({ code: totpCode });
+export type ConfirmTotpRelinkDto = z.infer<typeof confirmTotpRelinkSchema>;

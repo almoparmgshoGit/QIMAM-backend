@@ -8,6 +8,8 @@ import { clearStaffCookies, setStaffCookies, STAFF_REFRESH_COOKIE } from './staf
 import {
   type ChangePasswordDto,
   changePasswordSchema,
+  type ConfirmTotpRelinkDto,
+  confirmTotpRelinkSchema,
   type ForgotPasswordDto,
   forgotPasswordSchema,
   type ImpersonationTicketDto,
@@ -20,6 +22,8 @@ import {
   setPasswordSchema,
   type StaffLoginDto,
   staffLoginSchema,
+  type StartTotpRelinkDto,
+  startTotpRelinkSchema,
 } from './staff-auth.schemas.js';
 import { StaffAuthService } from './staff-auth.service.js';
 import { CurrentStaff, Dashboard, Roles, type StaffActor } from './staff.decorators.js';
@@ -131,6 +135,29 @@ export class StaffAuthController {
     // The password is the account owner's own, so an admin inside the account can't change it.
     if (staff.impersonatorId) throw new ApiError(403, 'forbidden');
     setStaffCookies(response, await this.auth.changePassword(staff.id, body));
+  }
+
+  @Roles('TEACHER', 'SUPERVISOR', 'ADMIN', 'EMPLOYEE')
+  @Throttle({ default: { limit: 10, ttl: 15 * MINUTE_MS } })
+  @Post('totp/relink')
+  @HttpCode(200)
+  startTotpRelink(@CurrentStaff() staff: StaffActor, @Body({ schema: startTotpRelinkSchema }) body: StartTotpRelinkDto) {
+    // The authenticator is the account owner's own, so an admin inside the account can't replace it.
+    if (staff.impersonatorId) throw new ApiError(403, 'forbidden');
+    return this.auth.startTotpRelink(staff.id, body);
+  }
+
+  @Roles('TEACHER', 'SUPERVISOR', 'ADMIN', 'EMPLOYEE')
+  @Throttle({ default: { limit: 10, ttl: 15 * MINUTE_MS } })
+  @Post('totp/relink/confirm')
+  @HttpCode(204)
+  async confirmTotpRelink(
+    @CurrentStaff() staff: StaffActor,
+    @Body({ schema: confirmTotpRelinkSchema }) body: ConfirmTotpRelinkDto,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    if (staff.impersonatorId) throw new ApiError(403, 'forbidden');
+    setStaffCookies(response, await this.auth.confirmTotpRelink(staff.id, body));
   }
 
   /**

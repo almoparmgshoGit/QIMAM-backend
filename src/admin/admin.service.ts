@@ -264,13 +264,38 @@ export class AdminService {
 
     await this.prisma.staffCredential.upsert({
       where: { userId: staffId },
-      update: { passwordHash: null, totpSecretEncrypted: null, totpEnabledAt: null, totpLastStep: null, failedAttempts: 0, lockedUntil: null },
+      update: {
+        passwordHash: null,
+        totpSecretEncrypted: null,
+        pendingTotpSecretEncrypted: null,
+        totpEnabledAt: null,
+        totpLastStep: null,
+        failedAttempts: 0,
+        lockedUntil: null,
+      },
       create: { userId: staffId },
     });
     await this.tokens.revokeAllForUser(staffId);
     const setup = await this.staffAuth.issueSetupToken(staffId);
     await this.audit.record(admin, 'staff.reset_credentials', { type: 'user', id: staffId });
     return setup;
+  }
+
+  /**
+   * For a lost or changed phone: only the authenticator is cleared, and the password stays. Their sessions end, and
+   * at the next sign-in they link a new one (a teacher may skip it, as when the account was new).
+   */
+  async resetStaffTotp(admin: StaffActor, staffId: string): Promise<void> {
+    if (staffId === admin.id) throw new ApiError(409, 'cannot_change_own_account');
+    await this.staffOrThrow(staffId, admin);
+
+    const cleared = await this.prisma.staffCredential.updateMany({
+      where: { userId: staffId },
+      data: { totpSecretEncrypted: null, pendingTotpSecretEncrypted: null, totpEnabledAt: null, totpLastStep: null, failedAttempts: 0, lockedUntil: null },
+    });
+    if (cleared.count === 0) throw new ApiError(409, 'no_credentials');
+    await this.tokens.revokeAllForUser(staffId);
+    await this.audit.record(admin, 'staff.reset_totp', { type: 'user', id: staffId });
   }
 
   listScopes() {

@@ -11,9 +11,11 @@ import { PERMISSIONS } from './permissions.js';
 import { StaffMailer } from './staff-mailer.js';
 import type {
   ChangePasswordDto,
+  ConfirmTotpRelinkDto,
   MfaCodeDto,
   SetPasswordDto,
   StaffLoginDto,
+  StartTotpRelinkDto,
 } from './staff-auth.schemas.js';
 import type { StaffActor } from './staff.decorators.js';
 import { IMPERSONATION_TICKET_SECONDS, IMPERSONATION_TOKEN_SECONDS, type TokenPair, TokensService } from './tokens.service.js';
@@ -234,6 +236,47 @@ export class StaffAuthService {
     // Every other device signs out. This one gets a new session.
     await this.tokens.revokeAllForUser(userId);
     await this.audit(userId, 'staff.password_changed');
+    return this.tokens.issuePair(userId, 'DASHBOARD');
+  }
+
+  /**
+   * Links a new authenticator, as for a new phone, from a signed-in session. The current one keeps working
+   * until the new one is confirmed, so leaving halfway locks no one out.
+   */
+  async startTotpRelink(userId: string, { currentPassword, code }: StartTotpRelinkDto): Promise<{ secret: string; otpauthUri: string }> {
+    const user = await this.prisma.user.findUniqueOrThrow({ where: { id: userId }, include: { staffCredential: true } });
+    const credential = user.staffCredential;
+    if (!(await this.passwords.verify(credential?.passwordHash, currentPassword)) || !credential?.passwordHash) {
+      await this.recordFailure(userId);
+      throw new ApiError(400, 'invalid_current_password');
+    }
+    if (credential.totpEnabledAt && credential.totpSecretEncrypted) {
+      if (!code) throw new ApiError(400, 'totp_code_required');
+      await this.acceptCode(userId, credential.totpSecretEncrypted, code, credential.totpLastStep);
+    }
+
+    const { secret, otpauthUri, encrypted } = this.totp.createEnrollment(user.email ?? user.phone ?? user.id);
+    await this.prisma.staffCredential.update({ where: { userId }, data: { pendingTotpSecretEncrypted: encrypted } });
+    return { secret, otpauthUri };
+  }
+
+  /** Replaces the authenticator with the one being linked. Every other device signs out; this one gets a new session. */
+  async confirmTotpRelink(userId: string, { code }: ConfirmTotpRelinkDto): Promise<TokenPair> {
+    const credential = await this.prisma.staffCredential.findUnique({ where: { userId } });
+    const pending = credential?.pendingTotpSecretEncrypted;
+    if (!pending) throw new ApiError(409, 'no_pending_totp');
+
+    const step = await this.totp.check(pending, code, null);
+    if (step === null) {
+      await this.recordFailure(userId);
+      throw new ApiError(401, 'invalid_totp_code');
+    }
+    await this.prisma.staffCredential.update({
+      where: { userId },
+      data: { totpSecretEncrypted: pending, pendingTotpSecretEncrypted: null, totpEnabledAt: new Date(), totpLastStep: step },
+    });
+    await this.tokens.revokeAllForUser(userId);
+    await this.audit(userId, 'staff.totp_relinked');
     return this.tokens.issuePair(userId, 'DASHBOARD');
   }
 
