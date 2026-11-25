@@ -1,6 +1,6 @@
 # رفع الباك اند على Hostinger VPS
 
-قاعدة البيانات على Neon وتفضل زي ما هي. السيرفر بيشغّل Node + PM2 خلف Nginx مع HTTPS، ومعاه coturn للمكالمات الصوتية.
+قاعدة البيانات PostgreSQL على نفس السيرفر. السيرفر بيشغّل Node + PM2 خلف Nginx مع HTTPS، ومعاه coturn للمكالمات الصوتية.
 
 في الأوامر تحت: `api.example.com` = الدومين الفرعي بتاع الـ API، و`SERVER_IP` = IP السيرفر من hPanel.
 
@@ -33,6 +33,36 @@ ufw allow 'Nginx Full'
 ufw enable
 ```
 
+## 2.1 قاعدة البيانات (PostgreSQL على السيرفر)
+
+```bash
+apt install -y postgresql
+systemctl enable --now postgresql
+
+# كلمة سر قوية للمستخدم (احفظها، هتحتاجها في .env)
+openssl rand -hex 24
+
+sudo -u postgres psql <<'SQL'
+CREATE ROLE qimam LOGIN PASSWORD 'ضع_كلمة_السر_هنا';
+CREATE DATABASE qimam OWNER qimam;
+SQL
+```
+
+PostgreSQL بيسمع على `localhost` بس افتراضيًا، وده المطلوب. **متفتحش البورت 5432** في الجدار الناري.
+
+نسخة احتياطية يومية (كـ root) تحتفظ بآخر 14 يوم:
+
+```bash
+mkdir -p /var/backups/qimam && chown postgres:postgres /var/backups/qimam
+cat > /etc/cron.d/qimam-db-backup <<'CRON'
+30 3 * * * postgres pg_dump -Fc qimam > /var/backups/qimam/qimam-$(date +\%F).dump && find /var/backups/qimam -name '*.dump' -mtime +14 -delete
+CRON
+```
+
+الاسترجاع من نسخة: `sudo -u postgres pg_restore --clean --if-exists -d qimam /var/backups/qimam/qimam-YYYY-MM-DD.dump`
+
+> النسخ دي على نفس السيرفر، فانقلها برة كل فترة أو فعّل Backups للـ VPS من hPanel.
+
 ## 3. جلب الكود
 
 الريبو خاص، فاعمل **Deploy key** للقراءة فقط:
@@ -63,8 +93,9 @@ chmod 600 ~/backend/.env
 NODE_ENV=production
 PORT=4000
 
-DATABASE_URL="...pooler... من Neon"
-DIRECT_URL="...direct... من Neon"
+# قاعدة البيانات المحلية: نفس الرابط للاتنين
+DATABASE_URL="postgresql://qimam:كلمة_السر@localhost:5432/qimam"
+DIRECT_URL="postgresql://qimam:كلمة_السر@localhost:5432/qimam"
 
 # مفاتيح جديدة للإنتاج، مش نفس مفاتيح التطوير (الأوامر تحت)
 JWT_PRIVATE_KEY_BASE64=""
@@ -107,7 +138,7 @@ openssl rand -base64 32                                                        #
 openssl rand -hex 32                                                           # TURN_SECRET
 ```
 
-> تنبيه: لو قاعدة بيانات الإنتاج هي نفس اللي كنت بتجرب عليها، تغيير `OTP_PEPPER` أو `TOTP_ENCRYPTION_KEY` هيبوّظ الأكواد وأسرار الـ authenticator المحفوظة. الأفضل تعمل branch أو database جديدة على Neon للإنتاج.
+> تنبيه: لو نقلت بيانات من Neon للسيرفر، لازم `OTP_PEPPER` و`TOTP_ENCRYPTION_KEY` يفضلوا نفس قيمتهم القديمة، وإلا أسرار الـ authenticator المحفوظة هتبوظ. لو بتبدأ بقاعدة فاضية، ولّد مفاتيح جديدة.
 
 ## 5. أول تشغيل
 
