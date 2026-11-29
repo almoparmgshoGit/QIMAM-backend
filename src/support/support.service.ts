@@ -19,10 +19,10 @@ import {
 
 const PREVIEW_LENGTH = 140;
 
-/** Who answers support: every administrator, and each employee whose rank grants it. */
+/** Who answers support: every administrator, and each employee whose rank grants it or has full access. */
 export const SUPPORT_STAFF = {
   status: 'ACTIVE',
-  OR: [{ role: 'ADMIN' }, { role: 'EMPLOYEE', rank: { permissions: { has: 'support.manage' } } }],
+  OR: [{ role: 'ADMIN' }, { role: 'EMPLOYEE', rank: { OR: [{ permissions: { has: 'support.manage' } }, { fullAccess: true }] } }],
 } satisfies Prisma.UserWhereInput;
 
 const ticketSelect = {

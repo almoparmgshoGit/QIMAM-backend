@@ -1,6 +1,5 @@
 import type { AddressInfo } from 'node:net';
 import argon2 from 'argon2';
-import { generateSync } from 'otplib';
 import request from 'supertest';
 import { WebSocket } from 'ws';
 import { randomId } from '../src/common/ids.js';
@@ -60,10 +59,7 @@ describe('sessions, attendance, certificates', () => {
 
   async function enroll(email: string): Promise<Agent> {
     const client = agent();
-    const { body } = await client.post('/v1/staff/auth/login').send({ identifier: email, password: PASSWORD }).expect(200);
-    const { mfaToken } = body as { mfaToken: string };
-    const { secret } = (await client.post('/v1/staff/auth/totp/enroll').send({ mfaToken }).expect(200)).body as { secret: string };
-    await client.post('/v1/staff/auth/totp/confirm').send({ mfaToken, code: generateSync({ secret }) }).expect(200);
+    await client.post('/v1/staff/auth/login').send({ identifier: email, password: PASSWORD }).expect(200);
     return client;
   }
 

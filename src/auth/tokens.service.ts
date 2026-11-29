@@ -28,10 +28,6 @@ const REGISTRATION_AUDIENCE = 'qimam-registration';
 // Long enough to fill in the sign-up form, read the pledge and choose a track.
 const REGISTRATION_TOKEN_SECONDS = 30 * 60;
 
-const MFA_TOKEN_TYPE = 'mfa+jwt';
-const MFA_AUDIENCE = 'qimam-mfa';
-const MFA_TOKEN_SECONDS = 5 * 60;
-
 const IMPERSONATION_TOKEN_TYPE = 'impersonation+jwt';
 const IMPERSONATION_AUDIENCE = 'qimam-impersonation';
 // One sitting. It has no refresh: when it ends, the admin opens the account again.
@@ -84,6 +80,17 @@ export class TokensService {
     return this.verifySubject(token, JWT_AUDIENCE[audience], ACCESS_TOKEN_TYPE, 'invalid_token');
   }
 
+  /**
+   * A dashboard access token names its session, so ending the session ends the token at once: a password reset,
+   * a role change or signing out leaves nothing usable for the rest of its 15 minutes.
+   */
+  async verifyDashboardAccessToken(token: string): Promise<string> {
+    const payload = await this.verifyPayload(token, JWT_AUDIENCE.DASHBOARD, ACCESS_TOKEN_TYPE, 'invalid_token');
+    const userId = payload.sub as string;
+    if (typeof payload.fam !== 'string' || !(await this.isFamilyLive(payload.fam, userId))) throw new ApiError(401, 'invalid_token');
+    return userId;
+  }
+
   /** Proof that the holder received a code on this number. It has its own audience and type, so it opens nothing else. */
   issueRegistrationToken(phone: string): Promise<string> {
     return this.sign(phone, REGISTRATION_AUDIENCE, REGISTRATION_TOKEN_TYPE, REGISTRATION_TOKEN_SECONDS);
@@ -92,15 +99,6 @@ export class TokensService {
   /** Returns the verified phone number. */
   verifyRegistrationToken(token: string): Promise<string> {
     return this.verifySubject(token, REGISTRATION_AUDIENCE, REGISTRATION_TOKEN_TYPE, 'invalid_registration_token');
-  }
-
-  /** Proof that the password was right. It only opens the second step of signing in. */
-  issueMfaToken(userId: string): Promise<string> {
-    return this.sign(userId, MFA_AUDIENCE, MFA_TOKEN_TYPE, MFA_TOKEN_SECONDS);
-  }
-
-  verifyMfaToken(token: string): Promise<string> {
-    return this.verifySubject(token, MFA_AUDIENCE, MFA_TOKEN_TYPE, 'invalid_mfa_token');
   }
 
   /**
@@ -181,16 +179,17 @@ export class TokensService {
   /** Starts a new token family, one per signed-in device. */
   async issuePair(userId: string, audience: TokenAudience = 'MOBILE'): Promise<TokenPair> {
     const refreshToken = randomBytes(32).toString('base64url');
+    const familyId = randomId();
     await this.prisma.refreshToken.create({
       data: {
         userId,
-        familyId: randomId(),
+        familyId,
         audience,
         tokenHash: hashToken(refreshToken),
         expiresAt: new Date(Date.now() + REFRESH_TOKEN_MS[audience]),
       },
     });
-    return this.buildPair(userId, refreshToken, audience);
+    return this.buildPair(userId, refreshToken, audience, familyId);
   }
 
   /** Each refresh token works once. Presenting a used one means it leaked, so the whole family ends. */
@@ -235,7 +234,7 @@ export class TokensService {
       await this.reportReuse(current.userId, current.familyId);
       throw new ApiError(401, 'invalid_refresh_token');
     }
-    return this.buildPair(current.userId, nextToken, audience);
+    return this.buildPair(current.userId, nextToken, audience, current.familyId);
   }
 
   /** Signs out one device. Succeeds silently for an unknown token, so it reveals nothing. */
@@ -302,8 +301,10 @@ export class TokensService {
       .sign(this.privateKey);
   }
 
-  private async buildPair(userId: string, refreshToken: string, audience: TokenAudience): Promise<TokenPair> {
-    const accessToken = await this.sign(userId, JWT_AUDIENCE[audience], ACCESS_TOKEN_TYPE, ACCESS_TOKEN_SECONDS);
+  private async buildPair(userId: string, refreshToken: string, audience: TokenAudience, familyId: string): Promise<TokenPair> {
+    // Only the dashboard checks the session on each request; the app's tokens stay as they were.
+    const claims = audience === 'DASHBOARD' ? { fam: familyId } : {};
+    const accessToken = await this.sign(userId, JWT_AUDIENCE[audience], ACCESS_TOKEN_TYPE, ACCESS_TOKEN_SECONDS, claims);
     return { accessToken, refreshToken, expiresIn: ACCESS_TOKEN_SECONDS };
   }
 }

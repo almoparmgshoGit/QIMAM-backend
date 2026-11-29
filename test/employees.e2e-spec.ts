@@ -1,5 +1,4 @@
 import argon2 from 'argon2';
-import { generateSync } from 'otplib';
 import request from 'supertest';
 import { randomId } from '../src/common/ids.js';
 import { createTestApp, keepStaffSignedIn, type TestApp } from './helpers.js';
@@ -21,12 +20,7 @@ describe('employees and ranks', () => {
 
   async function loginWithEnrollment(email: string): Promise<Agent> {
     const client = agent();
-    const { body } = await client.post('/v1/staff/auth/login').send({ identifier: email, password: PASSWORD }).expect(200);
-    const { mfaToken, next } = body as { mfaToken: string; next: string };
-    expect(next).toBe('enroll_totp');
-    const { body: enrollment } = await client.post('/v1/staff/auth/totp/enroll').send({ mfaToken }).expect(200);
-    const { secret } = enrollment as { secret: string };
-    await client.post('/v1/staff/auth/totp/confirm').send({ mfaToken, code: generateSync({ secret }) }).expect(200);
+    await client.post('/v1/staff/auth/login').send({ identifier: email, password: PASSWORD }).expect(200);
     return client;
   }
 
@@ -96,6 +90,38 @@ describe('employees and ranks', () => {
         .send({ fullName: 'معلمة', email: uniqueEmail(), role: 'TEACHER', scopeId, rankId: rank.id })
         .expect(400);
       await admin.post('/v1/admin/staff').send({ fullName: 'موظفة', email: uniqueEmail(), role: 'EMPLOYEE', rankId: rank.id, scopeId }).expect(400);
+    });
+  });
+
+  describe('a rank with full access', () => {
+    it('acts exactly as an administrator, and loses it the moment the rank does', async () => {
+      const { body: rank } = (await admin.post('/v1/admin/ranks').send({ name: `شاملة ${randomId().slice(0, 8)}`, permissions: [], fullAccess: true }).expect(201)) as {
+        body: Rank & { fullAccess: boolean };
+      };
+      expect(rank.fullAccess).toBe(true);
+      const { client } = await createEmployee(rank.id);
+
+      // What only an administrator could reach: ranks, every section, and making administration accounts.
+      await client.get('/v1/admin/ranks').expect(200);
+      await client.get('/v1/admin/audit').expect(200);
+      await client.get('/v1/stage-exams').expect(200);
+      await client.post('/v1/admin/ranks').send({ name: `من الموظفة ${randomId().slice(0, 8)}`, permissions: ['audit.view'] }).expect(201);
+      await client
+        .post('/v1/admin/staff')
+        .send({ fullName: 'موظفة جديدة', email: uniqueEmail(), role: 'EMPLOYEE', rankId: rank.id, password: PASSWORD })
+        .expect(201);
+
+      const { body: profile } = (await client.get('/v1/staff/auth/me').expect(200)) as { body: { rank: { fullAccess: boolean; permissions: string[] } } };
+      expect(profile.rank.fullAccess).toBe(true);
+      expect(profile.rank.permissions).toContain('audit.view');
+
+      // An edit that leaves full access out keeps it.
+      await admin.patch(`/v1/admin/ranks/${rank.id}`).send({ description: 'وصف' }).expect(200);
+      await client.get('/v1/admin/ranks').expect(200);
+
+      await admin.patch(`/v1/admin/ranks/${rank.id}`).send({ fullAccess: false }).expect(200);
+      await client.get('/v1/admin/ranks').expect(403);
+      await client.get('/v1/admin/audit').expect(403);
     });
   });
 

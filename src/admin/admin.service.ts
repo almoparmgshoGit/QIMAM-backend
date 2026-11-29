@@ -34,7 +34,7 @@ export const STAFF_SELECT = {
   scope: { select: { id: true, name: true } },
   rank: { select: { id: true, name: true } },
   createdAt: true,
-  staffCredential: { select: { passwordHash: true, totpEnabledAt: true } },
+  staffCredential: { select: { passwordHash: true } },
 } as const;
 
 type StaffRow = {
@@ -48,7 +48,7 @@ type StaffRow = {
   scope: { id: string; name: string } | null;
   rank: { id: string; name: string } | null;
   createdAt: Date;
-  staffCredential: { passwordHash: string | null; totpEnabledAt: Date | null } | null;
+  staffCredential: { passwordHash: string | null } | null;
 };
 
 /** Lists show a masked number: enough to recognize it, and useless if the screen is seen or copied. */
@@ -59,7 +59,6 @@ export const toStaff = ({ staffCredential, fullName, ...row }: StaffRow) => ({
   name: fullName,
   // Whether a password exists, never the hash.
   passwordSet: Boolean(staffCredential?.passwordHash),
-  totpEnabled: Boolean(staffCredential?.totpEnabledAt),
 });
 
 @Injectable()
@@ -267,8 +266,8 @@ export class AdminService {
   }
 
   /**
-   * For a forgotten password or a lost authenticator: the authenticator is cleared and the password replaced by the one
-   * the administration sets. Without one, the password is cleared too and a new setup link is issued.
+   * For a forgotten password: it is replaced by the one the administration sets. Without one, the password is cleared
+   * and a new setup link is issued.
    */
   async resetStaffCredentials(admin: StaffActor, staffId: string, password?: string) {
     if (staffId === admin.id) throw new ApiError(409, 'cannot_change_own_account');
@@ -280,10 +279,6 @@ export class AdminService {
       update: {
         passwordHash,
         passwordChangedAt: passwordHash ? new Date() : undefined,
-        totpSecretEncrypted: null,
-        pendingTotpSecretEncrypted: null,
-        totpEnabledAt: null,
-        totpLastStep: null,
         failedAttempts: 0,
         lockedUntil: null,
       },
@@ -293,23 +288,6 @@ export class AdminService {
     await this.audit.record(admin, 'staff.reset_credentials', { type: 'user', id: staffId }, { passwordSetByAdmin: Boolean(passwordHash) });
     if (passwordHash) return {};
     return this.staffAuth.issueSetupToken(staffId);
-  }
-
-  /**
-   * For a lost or changed phone: only the authenticator is cleared, and the password stays. Their sessions end, and
-   * at the next sign-in they link a new one (a teacher may skip it, as when the account was new).
-   */
-  async resetStaffTotp(admin: StaffActor, staffId: string): Promise<void> {
-    if (staffId === admin.id) throw new ApiError(409, 'cannot_change_own_account');
-    await this.staffOrThrow(staffId, admin);
-
-    const cleared = await this.prisma.staffCredential.updateMany({
-      where: { userId: staffId },
-      data: { totpSecretEncrypted: null, pendingTotpSecretEncrypted: null, totpEnabledAt: null, totpLastStep: null, failedAttempts: 0, lockedUntil: null },
-    });
-    if (cleared.count === 0) throw new ApiError(409, 'no_credentials');
-    await this.tokens.revokeAllForUser(staffId);
-    await this.audit.record(admin, 'staff.reset_totp', { type: 'user', id: staffId });
   }
 
   listScopes() {

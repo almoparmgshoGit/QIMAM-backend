@@ -101,7 +101,6 @@ DIRECT_URL="postgresql://qimam:كلمة_السر@localhost:5432/qimam"
 JWT_PRIVATE_KEY_BASE64=""
 JWT_KEY_ID="k1"
 OTP_PEPPER=""
-TOTP_ENCRYPTION_KEY=""
 
 # console ممنوع في الإنتاج والسيرفر مش هيشتغل بيه
 OTP_DELIVERY="authentica"
@@ -134,11 +133,10 @@ TURN_SECRET=""
 ```bash
 openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 | base64 -w0   # JWT_PRIVATE_KEY_BASE64
 openssl rand -base64 32                                                        # OTP_PEPPER
-openssl rand -base64 32                                                        # TOTP_ENCRYPTION_KEY
 openssl rand -hex 32                                                           # TURN_SECRET
 ```
 
-> تنبيه: لو نقلت بيانات من Neon للسيرفر، لازم `OTP_PEPPER` و`TOTP_ENCRYPTION_KEY` يفضلوا نفس قيمتهم القديمة، وإلا أسرار الـ authenticator المحفوظة هتبوظ. لو بتبدأ بقاعدة فاضية، ولّد مفاتيح جديدة.
+> تنبيه: لو نقلت بيانات من Neon للسيرفر، لازم `OTP_PEPPER` يفضل نفس قيمته القديمة. لو بتبدأ بقاعدة فاضية، ولّد مفاتيح جديدة.
 
 ## 5. أول تشغيل
 

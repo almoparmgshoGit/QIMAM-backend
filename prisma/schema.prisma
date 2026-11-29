@@ -434,6 +434,8 @@ model StaffRank {
   name        String   @unique @db.VarChar(80)
   description String?  @db.VarChar(300)
   permissions String[] @default([])
+  /// Full access: the rank's employees act exactly as an administrator, ranks and employees included.
+  fullAccess  Boolean  @default(false) @map("full_access")
   createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
   updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz
 
@@ -442,17 +444,11 @@ model StaffRank {
   @@map("staff_ranks")
 }
 
-/// Staff only: students have no password. Argon2id hash; TOTP secret encrypted at rest.
+/// Staff only: students have no password. Argon2id hash.
 model StaffCredential {
   userId              String    @id @map("user_id") @db.VarChar(32)
-  /// Null until the staff member sets a password through their setup link.
+  /// Null until a password is set, by the administration or through a setup link.
   passwordHash        String?   @map("password_hash")
-  totpSecretEncrypted String?   @map("totp_secret_encrypted")
-  /// A new authenticator being linked from a signed-in session. The current one keeps working until this is confirmed.
-  pendingTotpSecretEncrypted String? @map("pending_totp_secret_encrypted")
-  totpEnabledAt       DateTime? @map("totp_enabled_at") @db.Timestamptz
-  /// The last accepted code's time step, so a code cannot be used twice.
-  totpLastStep        Int?      @map("totp_last_step")
   passwordChangedAt   DateTime  @default(now()) @map("password_changed_at") @db.Timestamptz
   failedAttempts      Int       @default(0) @map("failed_attempts")
   lockedUntil         DateTime? @map("locked_until") @db.Timestamptz

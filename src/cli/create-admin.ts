@@ -33,7 +33,7 @@ if (user.role !== 'ADMIN') {
 
 await prisma.staffCredential.upsert({
   where: { userId: user.id },
-  update: { passwordHash: null, totpSecretEncrypted: null, pendingTotpSecretEncrypted: null, totpEnabledAt: null, totpLastStep: null, failedAttempts: 0, lockedUntil: null },
+  update: { passwordHash: null, failedAttempts: 0, lockedUntil: null },
   create: { userId: user.id },
 });
 await prisma.refreshToken.updateMany({ where: { userId: user.id, revokedAt: null }, data: { revokedAt: new Date() } });

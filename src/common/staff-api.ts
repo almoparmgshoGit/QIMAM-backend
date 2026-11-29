@@ -15,12 +15,15 @@ export const pageArgs = ({ page, limit }: { page: number; limit: number }) => ({
 
 export const textField = (max: number) => z.string().trim().min(1).max(max);
 
+/** A number without a country code, as 05XXXXXXXX, is read as Saudi. One with a code keeps it. */
+export const DEFAULT_PHONE_COUNTRY = 'SA';
+
 export const phoneField = z
   .string()
   .trim()
   .max(24)
   .transform((value, ctx) => {
-    const parsed = parsePhoneNumberFromString(value);
+    const parsed = parsePhoneNumberFromString(value, DEFAULT_PHONE_COUNTRY);
     if (!parsed?.isValid()) {
       ctx.addIssue({ code: 'custom', message: 'invalid phone number' });
       return z.NEVER;

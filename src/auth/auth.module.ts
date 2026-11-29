@@ -12,7 +12,6 @@ import { StaffAuthController } from './staff-auth.controller.js';
 import { StaffAuthService } from './staff-auth.service.js';
 import { ConsoleStaffMailer, SmtpStaffMailer, StaffMailer } from './staff-mailer.js';
 import { TokensService } from './tokens.service.js';
-import { TotpService } from './totp.service.js';
 
 @Module({
   controllers: [AuthController, StaffAuthController],
@@ -25,7 +24,6 @@ import { TotpService } from './totp.service.js';
     AuthCleanupService,
     LeakedPasswordChecker,
     PasswordService,
-    TotpService,
     StaffAuthService,
     {
       provide: OtpDelivery,

@@ -36,6 +36,16 @@ export const CurrentStaff = createParamDecorator(
   (_data: unknown, context: ExecutionContext) => context.switchToHttp().getRequest<AuthenticatedRequest>().staff,
 );
 
+/**
+ * An administrator, or an employee whose rank has full access: they act exactly as an administrator everywhere,
+ * ranks, employees and opening other accounts included.
+ */
+export const actsAsAdmin = (user: { role: Role; rank?: { fullAccess: boolean } | null }) =>
+  user.role === 'ADMIN' || (user.role === 'EMPLOYEE' && user.rank?.fullAccess === true);
+
+/** Read with the account to tell whether it acts as an administrator. */
+export const ADMIN_LEVEL_SELECT = { role: true, status: true, rank: { select: { fullAccess: true } } } as const;
+
 /** Administrators and employees: the administration, which works program-wide and has no scope. */
 export const isAdministrationRole = (role: Role) => role === 'ADMIN' || role === 'EMPLOYEE';
 

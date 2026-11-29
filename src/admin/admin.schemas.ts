@@ -66,16 +66,20 @@ export const updateStaffSchema = z
   .refine((value) => Object.keys(value).length > 0, 'nothing to update');
 export type UpdateStaffDto = z.infer<typeof updateStaffSchema>;
 
-export const rankSchema = z.strictObject({
+const rankFields = z.strictObject({
   name: textField(80),
   description: textField(300).nullable().optional(),
   permissions: z
     .array(z.enum(PERMISSION_KEYS))
     .max(PERMISSION_KEYS.length)
     .transform((keys) => [...new Set(keys)]),
+  /** Its employees act exactly as an administrator, ranks and employees included. */
+  fullAccess: z.boolean(),
 });
+export const rankSchema = rankFields.extend({ fullAccess: z.boolean().default(false) });
 export type RankDto = z.infer<typeof rankSchema>;
-export const updateRankSchema = rankSchema.partial().refine((value) => Object.keys(value).length > 0, 'nothing to update');
+// Built from the fields without the default, so an edit that leaves full access out keeps it as it was.
+export const updateRankSchema = rankFields.partial().refine((value) => Object.keys(value).length > 0, 'nothing to update');
 export type UpdateRankDto = z.infer<typeof updateRankSchema>;
 
 export const listStaffSchema = z.strictObject({

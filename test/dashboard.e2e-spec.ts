@@ -1,5 +1,4 @@
 import argon2 from 'argon2';
-import { generateSync } from 'otplib';
 import request from 'supertest';
 import { randomId } from '../src/common/ids.js';
 import { createTestApp, keepStaffSignedIn, LEAKED_PASSWORD, newPhone, register, type TestApp, trackIdOf } from './helpers.js';
@@ -19,15 +18,11 @@ describe('dashboard', () => {
   let scopeA: string;
   let scopeB: string;
 
-  /** Password, then the authenticator, through the real endpoints. */
-  async function loginWithEnrollment(email: string): Promise<{ client: Agent; secret: string }> {
+  /** Signs in through the real endpoint. */
+  async function loginWithEnrollment(email: string): Promise<{ client: Agent }> {
     const client = agent();
-    const { body } = await client.post('/v1/staff/auth/login').send({ identifier: email, password: PASSWORD }).expect(200);
-    const { mfaToken } = body as { mfaToken: string };
-    const { body: enrollment } = await client.post('/v1/staff/auth/totp/enroll').send({ mfaToken }).expect(200);
-    const { secret } = enrollment as { secret: string };
-    await client.post('/v1/staff/auth/totp/confirm').send({ mfaToken, code: generateSync({ secret }) }).expect(200);
-    return { client, secret };
+    await client.post('/v1/staff/auth/login').send({ identifier: email, password: PASSWORD }).expect(200);
+    return { client };
   }
 
   async function createStaff(role: 'TEACHER' | 'SUPERVISOR', scopeId: string, email = uniqueEmail()) {
@@ -35,10 +30,7 @@ describe('dashboard', () => {
     const created = body as { staff: { id: string }; setupToken: string };
     await agent().post('/v1/staff/auth/password/set').send({ token: created.setupToken, password: PASSWORD }).expect(204);
 
-    if (role === 'SUPERVISOR') return { id: created.staff.id, email, ...(await loginWithEnrollment(email)) };
-    const client = agent();
-    await client.post('/v1/staff/auth/login').send({ identifier: email, password: PASSWORD }).expect(200);
-    return { id: created.staff.id, email, client, secret: '' };
+    return { id: created.staff.id, email, ...(await loginWithEnrollment(email)) };
   }
 
   async function newStudentId() {
@@ -133,54 +125,30 @@ describe('dashboard', () => {
       expect(cookies.find((cookie) => cookie.startsWith('qimam_staff_rt='))).toContain('Path=/v1/staff/auth');
     });
 
-    it('never returns the password hash or authenticator secret', async () => {
+    it('never returns the password hash', async () => {
       const { text } = await admin.get('/v1/admin/staff').expect(200);
-      expect(text).not.toMatch(/argon2|passwordHash|totpSecret/);
+      expect(text).not.toMatch(/argon2|passwordHash/);
       await admin.get('/v1/staff/auth/me').expect(200);
     });
   });
 
-  describe('the second factor', () => {
-    it('gives a supervisor no session until the authenticator is confirmed', async () => {
-      const { body: created } = await admin.post('/v1/admin/staff').send({ fullName: 'مشرفة جديدة', email: uniqueEmail(), role: 'SUPERVISOR', scopeId: scopeA }).expect(201);
-      const { staff, setupToken } = created as { staff: { email: string }; setupToken: string };
-      await agent().post('/v1/staff/auth/password/set').send({ token: setupToken, password: PASSWORD }).expect(204);
-
-      const client = agent();
-      const response = await client.post('/v1/staff/auth/login').send({ identifier: staff.email, password: PASSWORD }).expect(200);
-      expect(response.body).toMatchObject({ next: 'enroll_totp' });
-      expect(response.headers['set-cookie']).toBeUndefined();
-      await client.get('/v1/staff/auth/me').expect(401);
-      await client.get('/v1/supervisor/home').expect(401);
+  describe('signing in with the password alone', () => {
+    it('gives every role a session straight from the password', async () => {
+      for (const role of ['TEACHER', 'SUPERVISOR'] as const) {
+        const email = uniqueEmail();
+        await admin.post('/v1/admin/staff').send({ fullName: 'حساب جديد', email, role, scopeId: scopeA, password: PASSWORD }).expect(201);
+        const client = agent();
+        const response = await client.post('/v1/staff/auth/login').send({ identifier: email, password: PASSWORD }).expect(200);
+        expect(response.body).toEqual({ next: 'done' });
+        await client.get('/v1/staff/auth/me').expect(200);
+        await client.get(role === 'SUPERVISOR' ? '/v1/supervisor/home' : '/v1/teacher/home').expect(200);
+      }
     });
 
-    it('refuses a wrong code, then a used code, and cannot be enrolled twice', async () => {
-      const supervisor = await createStaff('SUPERVISOR', scopeA);
-      const client = agent();
-      const { body } = await client.post('/v1/staff/auth/login').send({ identifier: supervisor.email, password: PASSWORD }).expect(200);
-      const { next, mfaToken } = body as { next: string; mfaToken: string };
-      expect(next).toBe('totp');
-
-      await client.post('/v1/staff/auth/totp/verify').send({ mfaToken, code: '000000' }).expect(401);
-      // The code that confirmed enrollment moments ago.
-      await client.post('/v1/staff/auth/totp/verify').send({ mfaToken, code: generateSync({ secret: supervisor.secret }) }).expect(401);
-      // A stolen password must not be able to replace the authenticator.
-      await client.post('/v1/staff/auth/totp/enroll').send({ mfaToken }).expect(409);
-      await client.post('/v1/staff/auth/totp/confirm').send({ mfaToken, code: '000000' }).expect(409);
-    });
-
-    it('does not accept the second-step token as a session', async () => {
-      const supervisor = await createStaff('SUPERVISOR', scopeA);
-      const { body } = await agent().post('/v1/staff/auth/login').send({ identifier: supervisor.email, password: PASSWORD }).expect(200);
-      const { mfaToken } = body as { mfaToken: string };
-      await t.http().get('/v1/staff/auth/me').set('Cookie', `qimam_staff_at=${mfaToken}`).expect(401);
-    });
-
-    it('stores the authenticator secret encrypted', async () => {
-      const supervisor = await createStaff('SUPERVISOR', scopeA);
-      const row = await t.prisma.staffCredential.findUniqueOrThrow({ where: { userId: supervisor.id } });
-      expect(row.totpSecretEncrypted).not.toContain(supervisor.secret);
-      expect(row.passwordHash).toMatch(/^\$argon2id\$/);
+    it('no longer offers the second-step endpoints', async () => {
+      for (const path of ['totp/verify', 'totp/enroll', 'totp/confirm']) {
+        await agent().post(`/v1/staff/auth/${path}`).send({}).expect(404);
+      }
     });
   });
 
@@ -210,7 +178,7 @@ describe('dashboard', () => {
       expect(await t.prisma.user.count({ where: { email } })).toBe(0);
     });
 
-    it('replaces the password on a reset, clears the authenticator and signs every device out', async () => {
+    it('replaces the password on a reset and signs every device out', async () => {
       const supervisor = await createStaff('SUPERVISOR', scopeA);
       const next = 'Fresh-Reset-Pass-4418-q';
       const { body } = await admin.post(`/v1/admin/staff/${supervisor.id}/reset-credentials`).send({ password: next }).expect(200);
@@ -218,8 +186,7 @@ describe('dashboard', () => {
 
       await supervisor.client.get('/v1/staff/auth/me').expect(401);
       await login(supervisor.email, PASSWORD).expect(401);
-      // The authenticator was cleared, so a supervisor links a new one.
-      expect((await login(supervisor.email, next).expect(200)).body).toMatchObject({ next: 'enroll_totp' });
+      expect((await login(supervisor.email, next).expect(200)).body).toEqual({ next: 'done' });
       await admin.post(`/v1/admin/staff/${supervisor.id}/reset-credentials`).send({ password: 'short' }).expect(400);
     });
   });
@@ -422,7 +389,7 @@ describe('dashboard', () => {
       const teacher = await createStaff('TEACHER', scopeA);
       const { body } = await admin.patch(`/v1/admin/staff/${teacher.id}`).send({ role: 'SUPERVISOR' }).expect(200);
       expect(body).toMatchObject({ role: 'SUPERVISOR' });
-      // Her teacher session never passed the second step a supervisor needs.
+      // A new role ends the sessions, so she signs in again.
       await teacher.client.get('/v1/supervisor/home').expect(401);
       await teacher.client.get('/v1/teacher/home').expect(401);
       await admin.get(`/v1/admin/supervisors/${teacher.id}`).expect(200);

@@ -21,24 +21,17 @@
 
 ## الدخول
 
-`POST /staff/auth/password/forgot` بالجسم `{ email }`: يرد 204 دائمًا، ويرسل رابط تعيين كلمة مرور صالحًا لساعة إذا كان الحساب موجودًا ونشطًا. الإرسال عبر `MAIL_DELIVERY` (`console` للتطوير، و`smtp` مع `SMTP_URL` و`MAIL_FROM` للإنتاج). ويبقى تطبيق المصادقة كما هو بعد الاستعادة.
+`POST /staff/auth/password/forgot` بالجسم `{ email }`: يرد 204 دائمًا، ويرسل رابط تعيين كلمة مرور صالحًا لساعة إذا كان الحساب موجودًا ونشطًا. الإرسال عبر `MAIL_DELIVERY` (`console` للتطوير، و`smtp` مع `SMTP_URL` و`MAIL_FROM` للإنتاج).
 
-`POST /staff/auth/login` بالجسم `{ identifier, password }`، و`identifier` هو البريد أو رقم الجوال. الرد يحدد الخطوة التالية:
+`POST /staff/auth/login` بالجسم `{ identifier, password }`، و`identifier` هو البريد أو رقم الجوال. النجاح يضبط كوكيز الجلسة ويرد `{ next: "done" }`، ثم اقرأ `GET /staff/auth/me` وافتح اللوحة حسب `role`.
 
-| `next` | المعنى | الخطوة |
-|---|---|---|
-| `done` | دخل المستخدم | اقرأ `GET /staff/auth/me` وافتح اللوحة حسب `role` |
-| `totp` | يلزم رمز المصادقة | اطلب الرمز ثم `POST /staff/auth/totp/verify` بالجسم `{ mfaToken, code }` |
-| `enroll_totp` | يلزم إعداد تطبيق المصادقة أول مرة | `POST /staff/auth/totp/enroll` بالجسم `{ mfaToken }` يعيد `{ secret, otpauthUri }`، ثم `POST /staff/auth/totp/confirm` بالجسم `{ mfaToken, code }` |
-
-- `mfaToken` صالح 5 دقائق. فشل الدخول يعيد `401 invalid_credentials` مهما كان السبب.
-- TOTP إلزامي للمشرفة والمديرة، وغير مفعّل للمعلمة بقرار من صاحب المشروع.
+- لا يوجد تحقق بخطوتين لأي دور، بقرار من صاحب المشروع. فشل الدخول يعيد `401 invalid_credentials` مهما كان السبب.
 
 | المسار | الوظيفة |
 |---|---|
 | `POST /staff/auth/refresh` | يجدد الجلسة من الكوكي |
 | `POST /staff/auth/logout` | يسجل الخروج |
-| `GET /staff/auth/me` | `{ id, name, email, role, section, scope, circles, totpEnabled, impersonatedBy }`. `section`: `WOMEN` أو `MEN`، وتتبعه صياغة اللوحة. `impersonatedBy`: `{ id, name }` للمديرة الداخلة بالحساب، أو `null` |
+| `GET /staff/auth/me` | `{ id, name, email, role, section, scope, circles, rank, impersonatedBy }`. `section`: `WOMEN` أو `MEN`، وتتبعه صياغة اللوحة. `impersonatedBy`: `{ id, name }` للمديرة الداخلة بالحساب، أو `null` |
 | `POST /staff/auth/password/set` | `{ token, password }` من رابط الإعداد |
 | `POST /staff/auth/password/change` | `{ currentPassword, newPassword }` ويخرج الأجهزة الأخرى. يُرفض بـ 403 من داخل حساب فتحته المديرة |
 | `POST /staff/auth/impersonate/:id` | ADMIN فقط. `{ ticket, expiresAt }`: رابط لمرة واحدة (3 دقائق) لدخول المديرة بحساب معلمة أو مشرفة نشطة دون كلمة مرورها ولا رمز تحققها |
@@ -288,7 +281,7 @@
 | `GET /admin/staff?role&page&limit` | الموظفات |
 | `POST /admin/staff` | `{ fullName, email?, phone?, role, section, scopeId?, circleId?, password? }`. مع `password` تضبط الإدارة كلمة المرور ولا يصدر رابط (اللوحة ترسلها دائمًا)؛ بدونها يعيد `setupToken` يظهر مرة واحدة |
 | `PATCH /admin/staff/:id` | `{ fullName?, scopeId?, status? }` |
-| `POST /admin/staff/:id/reset-credentials` | `{ password? }`. يمسح TOTP وينهي الجلسات؛ مع `password` تُستبدل كلمة المرور بها، وبدونها تُمسح ويعيد `setupToken` جديدًا |
+| `POST /admin/staff/:id/reset-credentials` | `{ password? }`. ينهي الجلسات؛ مع `password` تُستبدل كلمة المرور بها، وبدونها تُمسح ويعيد `setupToken` جديدًا |
 | `GET /admin/scopes` و`POST` و`PATCH /admin/scopes/:id` | النطاقات: `{ name }` |
 | `GET /admin/circles` و`POST` | `{ name, scopeId, teacherId?, capacity?, trackId? }` |
 | `GET /admin/students?search&country&trackId&section&status&page&limit` | الطالبات بأرقام مقنّعة. `status`: `active` أو `awaitingAssignment` أو `suspended` |

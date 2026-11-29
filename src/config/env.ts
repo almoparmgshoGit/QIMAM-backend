@@ -33,10 +33,6 @@ const envSchema = z
       .string()
       .transform((value) => value.split(',').map((origin) => origin.trim()))
       .pipe(z.array(z.url()).min(1)),
-    /** Base64 of 32 random bytes. Encrypts staff authenticator secrets. */
-    TOTP_ENCRYPTION_KEY: z
-      .string()
-      .refine((value) => Buffer.from(value, 'base64').length === 32, 'must be 32 bytes in base64'),
     /** Where uploaded files are kept: badge pictures, certificate backgrounds and recordings, each in its own folder. */
     UPLOADS_DIR: z.string().min(1).default('uploads'),
     /** Address or range of the reverse proxy, or "false" when there is none. */

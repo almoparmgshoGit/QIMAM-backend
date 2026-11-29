@@ -5,8 +5,8 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import type { AuthenticatedRequest } from './current-user.decorator.js';
 import { IS_PUBLIC_KEY } from './public.decorator.js';
 import { STAFF_ACCESS_COOKIE } from './staff-cookies.js';
-import { ANY_EMPLOYEE, type Permission, PERMISSIONS } from './permissions.js';
-import { PERMISSIONS_KEY, ROLES_KEY, type StaffRole } from './staff.decorators.js';
+import { ANY_EMPLOYEE, type Permission, PERMISSION_KEYS, PERMISSIONS } from './permissions.js';
+import { actsAsAdmin, ADMIN_LEVEL_SELECT, PERMISSIONS_KEY, ROLES_KEY, type StaffRole } from './staff.decorators.js';
 import { TokensService } from './tokens.service.js';
 
 const BEARER = /^Bearer ([A-Za-z0-9_.-]+)$/;
@@ -66,7 +66,8 @@ export class AccessTokenGuard implements CanActivate {
     const token = (request.cookies as Record<string, string | undefined>)[STAFF_ACCESS_COOKIE];
     if (!token) throw new ApiError(401, 'invalid_token');
 
-    const userId = await this.tokens.verifyAccessToken(token, 'DASHBOARD');
+    // Also checks the session is live, so a reset, a role change or signing out ends it at once.
+    const userId = await this.tokens.verifyDashboardAccessToken(token);
     // The role and scope come from the database, so a change takes effect at once and no token can claim more.
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
@@ -75,14 +76,18 @@ export class AccessTokenGuard implements CanActivate {
         role: true,
         status: true,
         scopeId: true,
-        staffCredential: { select: { totpEnabledAt: true } },
-        rank: { select: { permissions: true } },
+        rank: { select: { permissions: true, fullAccess: true } },
       },
     });
     if (user?.status !== 'ACTIVE' || user.role === 'STUDENT') throw new ApiError(401, 'invalid_token');
-    // Every role but a teacher signs in with a second step. A token from before a promotion or a
-    // credentials reset has not passed it, so it ends here rather than when it expires.
-    if (user.role !== 'TEACHER' && !user.staffCredential?.totpEnabledAt) throw new ApiError(401, 'invalid_token');
+
+    // A rank with full access makes its employee an administrator for this request, so every route and check
+    // treats them as one. Read on every request, so taking it away takes effect at once.
+    if (user.role === 'EMPLOYEE' && actsAsAdmin(user)) {
+      if (!roles.includes('ADMIN')) throw new ApiError(403, 'forbidden');
+      request.staff = { id: user.id, role: 'ADMIN', scopeId: null, permissions: [...PERMISSION_KEYS] };
+      return;
+    }
 
     // Read with the user on every request, so a change to a rank takes effect at once.
     const granted = user.role === 'EMPLOYEE' ? grantedPermissions(user.rank?.permissions ?? []) : [];
@@ -94,20 +99,17 @@ export class AccessTokenGuard implements CanActivate {
   }
 
   /**
-   * The admin passed their own second step, so the account's own is not asked for. Everything is read again on each
+   * The admin signed in themselves, so the account's own password is not asked for. Everything is read again on each
    * request: suspending either account, or the admin signing out, ends the window at once.
    */
   private async authorizeImpersonation(request: AuthenticatedRequest, roles: StaffRole[], token: string): Promise<void> {
     const claims = await this.tokens.verifyImpersonationToken(token);
     const [user, actor, sessionLive] = await Promise.all([
       this.prisma.user.findUnique({ where: { id: claims.userId }, select: { id: true, role: true, status: true, scopeId: true } }),
-      this.prisma.user.findUnique({
-        where: { id: claims.actorId },
-        select: { role: true, status: true, staffCredential: { select: { totpEnabledAt: true } } },
-      }),
+      this.prisma.user.findUnique({ where: { id: claims.actorId }, select: ADMIN_LEVEL_SELECT }),
       this.tokens.isFamilyLive(claims.familyId, claims.actorId),
     ]);
-    if (actor?.status !== 'ACTIVE' || actor.role !== 'ADMIN' || !actor.staffCredential?.totpEnabledAt || !sessionLive) {
+    if (actor?.status !== 'ACTIVE' || !actsAsAdmin(actor) || !sessionLive) {
       throw new ApiError(401, 'invalid_token');
     }
     if (user?.status !== 'ACTIVE' || (user.role !== 'TEACHER' && user.role !== 'SUPERVISOR')) {

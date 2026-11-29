@@ -1,5 +1,4 @@
 import argon2 from 'argon2';
-import { generateSync } from 'otplib';
 import request from 'supertest';
 import { randomId } from '../src/common/ids.js';
 import { createTestApp, keepStaffSignedIn, newPhone, type TestApp, trackIdOf } from './helpers.js';
@@ -10,23 +9,17 @@ type Agent = ReturnType<typeof request.agent>;
 
 const uniqueEmail = () => `${randomId().replace(/[^A-Za-z0-9]/g, 'x').toLowerCase()}@qimam.test`;
 
-/** Staff managing their own sign-in, the admin clearing only an authenticator, and students added from a circle. */
+/** Students added from a circle by a teacher or a supervisor. */
 describe('account self-service and adding students from a circle', () => {
   let t: TestApp;
   let admin: Agent;
   let scope: string;
   const agent = (): Agent => request.agent(t.app.getHttpServer()).set('Origin', ORIGIN);
 
-  /** Signs in, linking an authenticator when asked. Returns the session and the secret it uses. */
-  async function signIn(email: string): Promise<{ client: Agent; secret: string | null }> {
+  async function signIn(email: string): Promise<{ client: Agent }> {
     const client = agent();
-    const { body } = await client.post('/v1/staff/auth/login').send({ identifier: email, password: PASSWORD }).expect(200);
-    const result = body as { next: string; mfaToken?: string };
-    if (result.next === 'done') return { client, secret: null };
-    const mfaToken = result.mfaToken!;
-    const { secret } = (await client.post('/v1/staff/auth/totp/enroll').send({ mfaToken }).expect(200)).body as { secret: string };
-    await client.post('/v1/staff/auth/totp/confirm').send({ mfaToken, code: generateSync({ secret }) }).expect(200);
-    return { client, secret };
+    await client.post('/v1/staff/auth/login').send({ identifier: email, password: PASSWORD }).expect(200);
+    return { client };
   }
 
   async function newStaff(role: 'TEACHER' | 'SUPERVISOR') {
@@ -36,9 +29,6 @@ describe('account self-service and adding students from a circle', () => {
     await agent().post('/v1/staff/auth/password/set').send({ token: created.setupToken, password: PASSWORD }).expect(204);
     return { id: created.staff.id, email, ...(await signIn(email)) };
   }
-
-  /** A code from a later time step than the one just used, since each step signs in once. */
-  const freshCode = (secret: string) => generateSync({ secret, epoch: Date.now() / 1000 + 30 });
 
   const student = () => ({ fullName: 'طالبة جديدة', phone: newPhone(), country: 'السعودية', region: null, city: null });
 
@@ -60,66 +50,6 @@ describe('account self-service and adding students from a circle', () => {
     await t.app.close();
   });
   keepStaffSignedIn(() => [admin]);
-
-  describe('linking a new authenticator from the account page', () => {
-    it('needs the password and the current code, and keeps the old one until the new one is confirmed', async () => {
-      const supervisor = await newStaff('SUPERVISOR');
-      const relink = (body: object) => supervisor.client.post('/v1/staff/auth/totp/relink').send(body);
-
-      expect((await relink({ currentPassword: 'wrong-password' }).expect(400)).body).toMatchObject({ code: 'invalid_current_password' });
-      expect((await relink({ currentPassword: PASSWORD }).expect(400)).body).toMatchObject({ code: 'totp_code_required' });
-      const { secret: next } = (await relink({ currentPassword: PASSWORD, code: freshCode(supervisor.secret!) }).expect(200)).body as { secret: string };
-
-      // Not confirmed yet: the old authenticator still signs in.
-      const before = await agent().post('/v1/staff/auth/login').send({ identifier: supervisor.email, password: PASSWORD }).expect(200);
-      const { mfaToken } = before.body as { mfaToken: string };
-      await agent().post('/v1/staff/auth/totp/verify').send({ mfaToken, code: generateSync({ secret: next }) }).expect(401);
-
-      await supervisor.client.post('/v1/staff/auth/totp/relink/confirm').send({ code: generateSync({ secret: next }) }).expect(204);
-      // The session that confirmed carries on, with its new cookies.
-      await supervisor.client.get('/v1/staff/auth/me').expect(200);
-
-      const after = await agent().post('/v1/staff/auth/login').send({ identifier: supervisor.email, password: PASSWORD }).expect(200);
-      const { mfaToken: token } = after.body as { mfaToken: string };
-      await agent().post('/v1/staff/auth/totp/verify').send({ mfaToken: token, code: freshCode(supervisor.secret!) }).expect(401);
-      await agent().post('/v1/staff/auth/totp/verify').send({ mfaToken: token, code: freshCode(next) }).expect(200);
-    });
-
-    it('refuses a confirmation with nothing being linked, or a wrong code', async () => {
-      const supervisor = await newStaff('SUPERVISOR');
-      expect((await supervisor.client.post('/v1/staff/auth/totp/relink/confirm').send({ code: '123456' }).expect(409)).body).toMatchObject({
-        code: 'no_pending_totp',
-      });
-      await supervisor.client.post('/v1/staff/auth/totp/relink').send({ currentPassword: PASSWORD, code: freshCode(supervisor.secret!) }).expect(200);
-      await supervisor.client.post('/v1/staff/auth/totp/relink/confirm').send({ code: '000000' }).expect(401);
-    });
-
-    it('lets a teacher with no authenticator add one with her password alone', async () => {
-      const teacher = await newStaff('TEACHER');
-      expect(teacher.secret).toBeNull();
-      const { secret } = (await teacher.client.post('/v1/staff/auth/totp/relink').send({ currentPassword: PASSWORD }).expect(200)).body as { secret: string };
-      await teacher.client.post('/v1/staff/auth/totp/relink/confirm').send({ code: generateSync({ secret }) }).expect(204);
-      const { body } = await agent().post('/v1/staff/auth/login').send({ identifier: teacher.email, password: PASSWORD }).expect(200);
-      expect(body).toMatchObject({ next: 'totp' });
-    });
-  });
-
-  describe('the admin clearing an authenticator only', () => {
-    it('keeps the password, ends the sessions, and asks for a new link at the next sign-in', async () => {
-      const supervisor = await newStaff('SUPERVISOR');
-      await admin.post(`/v1/admin/staff/${supervisor.id}/reset-totp`).expect(204);
-
-      await supervisor.client.get('/v1/staff/auth/me').expect(401);
-      const { body } = await agent().post('/v1/staff/auth/login').send({ identifier: supervisor.email, password: PASSWORD }).expect(200);
-      expect(body).toMatchObject({ next: 'enroll_totp' });
-      expect(await t.prisma.auditLog.count({ where: { action: 'staff.reset_totp', targetId: supervisor.id } })).toBe(1);
-    });
-
-    it('is for other accounts, not the admin her own', async () => {
-      const me = (await admin.get('/v1/staff/auth/me').expect(200)).body as { id: string };
-      await admin.post(`/v1/admin/staff/${me.id}/reset-totp`).expect(409);
-    });
-  });
 
   describe('a teacher or a supervisor adding a student', () => {
     async function circleWithTeacher(supervisor: Agent) {

@@ -12,6 +12,7 @@ const RANK_SELECT = {
   name: true,
   description: true,
   permissions: true,
+  fullAccess: true,
   createdAt: true,
   updatedAt: true,
   _count: { select: { users: true } },
@@ -22,6 +23,7 @@ type RankRow = {
   name: string;
   description: string | null;
   permissions: string[];
+  fullAccess: boolean;
   createdAt: Date;
   updatedAt: Date;
   _count: { users: number };
@@ -52,10 +54,10 @@ export class AdminRanksService {
   async create(admin: StaffActor, dto: RankDto) {
     try {
       const rank = await this.prisma.staffRank.create({
-        data: { name: dto.name, description: dto.description ?? null, permissions: dto.permissions },
+        data: { name: dto.name, description: dto.description ?? null, permissions: dto.permissions, fullAccess: dto.fullAccess },
         select: RANK_SELECT,
       });
-      await this.audit.record(admin, 'rank.create', { type: 'rank', id: rank.id }, { permissions: dto.permissions });
+      await this.audit.record(admin, 'rank.create', { type: 'rank', id: rank.id }, { permissions: dto.permissions, fullAccess: dto.fullAccess });
       return toRank(rank);
     } catch (error) {
       if (isUniqueViolation(error)) throw new ApiError(409, 'name_taken');
@@ -71,7 +73,7 @@ export class AdminRanksService {
         admin,
         'rank.update',
         { type: 'rank', id: rankId },
-        { renamed: dto.name !== undefined, permissions: dto.permissions ?? null },
+        { renamed: dto.name !== undefined, permissions: dto.permissions ?? null, fullAccess: dto.fullAccess ?? null },
       );
       return toRank(rank);
     } catch (error) {

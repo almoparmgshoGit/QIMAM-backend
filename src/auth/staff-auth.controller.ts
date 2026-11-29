@@ -8,22 +8,14 @@ import { clearStaffCookies, setStaffCookies, STAFF_REFRESH_COOKIE } from './staf
 import {
   type ChangePasswordDto,
   changePasswordSchema,
-  type ConfirmTotpRelinkDto,
-  confirmTotpRelinkSchema,
   type ForgotPasswordDto,
   forgotPasswordSchema,
   type ImpersonationTicketDto,
   impersonationTicketSchema,
-  type MfaCodeDto,
-  mfaCodeSchema,
-  type MfaTokenDto,
-  mfaTokenSchema,
   type SetPasswordDto,
   setPasswordSchema,
   type StaffLoginDto,
   staffLoginSchema,
-  type StartTotpRelinkDto,
-  startTotpRelinkSchema,
 } from './staff-auth.schemas.js';
 import { StaffAuthService } from './staff-auth.service.js';
 import { CurrentStaff, Dashboard, Roles, type StaffActor } from './staff.decorators.js';
@@ -50,35 +42,7 @@ export class StaffAuthController {
   @Post('login')
   @HttpCode(200)
   async login(@Body({ schema: staffLoginSchema }) body: StaffLoginDto, @Res({ passthrough: true }) response: Response) {
-    const result = await this.auth.login(body);
-    if (result.next !== 'done') return result;
-    setStaffCookies(response, result.tokens);
-    return { next: 'done' };
-  }
-
-  @Public()
-  @Throttle({ default: { limit: 20, ttl: 15 * MINUTE_MS } })
-  @Post('totp/verify')
-  @HttpCode(200)
-  async verifyTotp(@Body({ schema: mfaCodeSchema }) body: MfaCodeDto, @Res({ passthrough: true }) response: Response) {
-    setStaffCookies(response, await this.auth.verifyTotp(body));
-    return { next: 'done' };
-  }
-
-  @Public()
-  @Throttle({ default: { limit: 10, ttl: 15 * MINUTE_MS } })
-  @Post('totp/enroll')
-  @HttpCode(200)
-  startEnrollment(@Body({ schema: mfaTokenSchema }) body: MfaTokenDto) {
-    return this.auth.startEnrollment(body.mfaToken);
-  }
-
-  @Public()
-  @Throttle({ default: { limit: 20, ttl: 15 * MINUTE_MS } })
-  @Post('totp/confirm')
-  @HttpCode(200)
-  async confirmEnrollment(@Body({ schema: mfaCodeSchema }) body: MfaCodeDto, @Res({ passthrough: true }) response: Response) {
-    setStaffCookies(response, await this.auth.confirmEnrollment(body));
+    setStaffCookies(response, await this.auth.login(body));
     return { next: 'done' };
   }
 
@@ -135,29 +99,6 @@ export class StaffAuthController {
     // The password is the account owner's own, so an admin inside the account can't change it.
     if (staff.impersonatorId) throw new ApiError(403, 'forbidden');
     setStaffCookies(response, await this.auth.changePassword(staff.id, body));
-  }
-
-  @Roles('TEACHER', 'SUPERVISOR', 'ADMIN', 'EMPLOYEE')
-  @Throttle({ default: { limit: 10, ttl: 15 * MINUTE_MS } })
-  @Post('totp/relink')
-  @HttpCode(200)
-  startTotpRelink(@CurrentStaff() staff: StaffActor, @Body({ schema: startTotpRelinkSchema }) body: StartTotpRelinkDto) {
-    // The authenticator is the account owner's own, so an admin inside the account can't replace it.
-    if (staff.impersonatorId) throw new ApiError(403, 'forbidden');
-    return this.auth.startTotpRelink(staff.id, body);
-  }
-
-  @Roles('TEACHER', 'SUPERVISOR', 'ADMIN', 'EMPLOYEE')
-  @Throttle({ default: { limit: 10, ttl: 15 * MINUTE_MS } })
-  @Post('totp/relink/confirm')
-  @HttpCode(204)
-  async confirmTotpRelink(
-    @CurrentStaff() staff: StaffActor,
-    @Body({ schema: confirmTotpRelinkSchema }) body: ConfirmTotpRelinkDto,
-    @Res({ passthrough: true }) response: Response,
-  ) {
-    if (staff.impersonatorId) throw new ApiError(403, 'forbidden');
-    setStaffCookies(response, await this.auth.confirmTotpRelink(staff.id, body));
   }
 
   /**
