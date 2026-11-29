@@ -17,6 +17,8 @@ import {
   listStudentsSchema,
   type ListTransfersDto,
   listTransfersSchema,
+  type ResetCredentialsDto,
+  resetCredentialsSchema,
   type ScopeDto,
   scopeSchema,
   type UpdateStaffDto,
@@ -60,8 +62,12 @@ export class AdminController {
 
   @Post('staff/:id/reset-credentials')
   @HttpCode(200)
-  resetStaffCredentials(@CurrentStaff() staff: StaffActor, @Param('id', { schema: idSchema }) id: string) {
-    return this.admin.resetStaffCredentials(staff, id);
+  resetStaffCredentials(
+    @CurrentStaff() staff: StaffActor,
+    @Param('id', { schema: idSchema }) id: string,
+    @Body({ schema: resetCredentialsSchema }) body: ResetCredentialsDto,
+  ) {
+    return this.admin.resetStaffCredentials(staff, id, body?.password);
   }
 
   @Post('staff/:id/reset-totp')

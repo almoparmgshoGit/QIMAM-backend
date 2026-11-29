@@ -184,6 +184,46 @@ describe('dashboard', () => {
     });
   });
 
+  describe('passwords the administration sets', () => {
+    const login = (identifier: string, password: string) => agent().post('/v1/staff/auth/login').send({ identifier, password });
+
+    it('creates an account that signs in with the given password, and issues no link', async () => {
+      const email = uniqueEmail();
+      const { body } = await admin
+        .post('/v1/admin/staff')
+        .send({ fullName: 'نورة العتيبي', email, role: 'TEACHER', scopeId: scopeA, password: PASSWORD })
+        .expect(201);
+      expect(body).not.toHaveProperty('setupToken');
+      expect((body as { staff: { passwordSet: boolean } }).staff.passwordSet).toBe(true);
+      const { id } = (body as { staff: { id: string } }).staff;
+      expect(await t.prisma.staffSecurityToken.count({ where: { userId: id } })).toBe(0);
+      await login(email, PASSWORD).expect(200);
+    });
+
+    it('holds it to the same policy, and makes no account when it fails', async () => {
+      const email = uniqueEmail();
+      const create = (password: string) =>
+        admin.post('/v1/admin/staff').send({ fullName: 'نورة العتيبي', email, role: 'TEACHER', scopeId: scopeA, password });
+      await create('short').expect(400);
+      expect((await create(`${email.split('@')[0]}-extra`).expect(400)).body).toMatchObject({ code: 'weak_password' });
+      expect((await create(LEAKED_PASSWORD).expect(400)).body).toMatchObject({ code: 'leaked_password' });
+      expect(await t.prisma.user.count({ where: { email } })).toBe(0);
+    });
+
+    it('replaces the password on a reset, clears the authenticator and signs every device out', async () => {
+      const supervisor = await createStaff('SUPERVISOR', scopeA);
+      const next = 'Fresh-Reset-Pass-4418-q';
+      const { body } = await admin.post(`/v1/admin/staff/${supervisor.id}/reset-credentials`).send({ password: next }).expect(200);
+      expect(body).not.toHaveProperty('setupToken');
+
+      await supervisor.client.get('/v1/staff/auth/me').expect(401);
+      await login(supervisor.email, PASSWORD).expect(401);
+      // The authenticator was cleared, so a supervisor links a new one.
+      expect((await login(supervisor.email, next).expect(200)).body).toMatchObject({ next: 'enroll_totp' });
+      await admin.post(`/v1/admin/staff/${supervisor.id}/reset-credentials`).send({ password: 'short' }).expect(400);
+    });
+  });
+
   describe('setup links and passwords', () => {
     async function newLink() {
       const email = uniqueEmail();

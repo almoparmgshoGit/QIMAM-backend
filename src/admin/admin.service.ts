@@ -130,12 +130,16 @@ export class AdminService {
     });
   }
 
-  /** Accounts have no password until their owner sets one, through the single-use link returned here. */
-  async createStaff(admin: StaffActor, dto: CreateStaffDto) {
+  /**
+   * The administration sets the password and hands it over with the sign-in page. Without one, the account has no
+   * password until its owner sets one through the single-use link returned here.
+   */
+  async createStaff(admin: StaffActor, { password, ...dto }: CreateStaffDto) {
     // Only an administrator makes administration accounts, so no employee can make one above their own rank.
     if (admin.role !== 'ADMIN' && isAdministrationRole(dto.role)) throw new ApiError(403, 'forbidden');
     if (dto.rankId) await this.assertRank(dto.rankId);
     if (dto.scopeId) await this.assertScope(dto.scopeId);
+    const passwordHash = password ? await this.staffAuth.hashNewPassword(password, dto) : undefined;
     if (dto.circleId) {
       const free = await this.prisma.circle.findFirst({ where: { id: dto.circleId, scopeId: dto.scopeId, teacherId: null, archivedAt: null }, select: { id: true } });
       if (!free) throw new ApiError(409, 'circle_not_free');
@@ -151,7 +155,7 @@ export class AdminService {
           section: dto.section,
           scopeId: dto.scopeId,
           rankId: dto.rankId,
-          staffCredential: { create: {} },
+          staffCredential: { create: passwordHash ? { passwordHash, passwordChangedAt: new Date() } : {} },
         },
         select: STAFF_SELECT,
       });
@@ -163,9 +167,14 @@ export class AdminService {
           throw new ApiError(409, 'circle_not_free');
         }
       }
-      const setup = await this.staffAuth.issueSetupToken(user.id);
-      await this.audit.record(admin, 'staff.create', { type: 'user', id: user.id }, { role: dto.role, rankId: dto.rankId ?? null });
-      return { staff: toStaff(user), ...setup };
+      await this.audit.record(
+        admin,
+        'staff.create',
+        { type: 'user', id: user.id },
+        { role: dto.role, rankId: dto.rankId ?? null, passwordSetByAdmin: Boolean(passwordHash) },
+      );
+      if (passwordHash) return { staff: toStaff(user) };
+      return { staff: toStaff(user), ...(await this.staffAuth.issueSetupToken(user.id)) };
     } catch (error) {
       if (isUniqueViolation(error)) throw new ApiError(409, 'identity_taken');
       throw error;
@@ -257,15 +266,20 @@ export class AdminService {
     await this.audit.record(admin, 'staff.delete', { type: 'user', id: staffId }, { role: staff.role });
   }
 
-  /** For a forgotten password or a lost authenticator: both are cleared, and a new setup link is issued. */
-  async resetStaffCredentials(admin: StaffActor, staffId: string) {
+  /**
+   * For a forgotten password or a lost authenticator: the authenticator is cleared and the password replaced by the one
+   * the administration sets. Without one, the password is cleared too and a new setup link is issued.
+   */
+  async resetStaffCredentials(admin: StaffActor, staffId: string, password?: string) {
     if (staffId === admin.id) throw new ApiError(409, 'cannot_change_own_account');
-    await this.staffOrThrow(staffId, admin);
+    const staff = await this.staffOrThrow(staffId, admin);
+    const passwordHash = password ? await this.staffAuth.hashNewPassword(password, staff) : null;
 
     await this.prisma.staffCredential.upsert({
       where: { userId: staffId },
       update: {
-        passwordHash: null,
+        passwordHash,
+        passwordChangedAt: passwordHash ? new Date() : undefined,
         totpSecretEncrypted: null,
         pendingTotpSecretEncrypted: null,
         totpEnabledAt: null,
@@ -273,12 +287,12 @@ export class AdminService {
         failedAttempts: 0,
         lockedUntil: null,
       },
-      create: { userId: staffId },
+      create: passwordHash ? { userId: staffId, passwordHash, passwordChangedAt: new Date() } : { userId: staffId },
     });
     await this.tokens.revokeAllForUser(staffId);
-    const setup = await this.staffAuth.issueSetupToken(staffId);
-    await this.audit.record(admin, 'staff.reset_credentials', { type: 'user', id: staffId });
-    return setup;
+    await this.audit.record(admin, 'staff.reset_credentials', { type: 'user', id: staffId }, { passwordSetByAdmin: Boolean(passwordHash) });
+    if (passwordHash) return {};
+    return this.staffAuth.issueSetupToken(staffId);
   }
 
   /**
@@ -495,7 +509,7 @@ export class AdminService {
   private async staffOrThrow(staffId: string, actor: StaffActor) {
     const staff = await this.prisma.user.findFirst({
       where: { id: staffId, role: { not: 'STUDENT' } },
-      select: { id: true, role: true, scopeId: true, section: true, email: true, phone: true, rankId: true },
+      select: { id: true, fullName: true, role: true, scopeId: true, section: true, email: true, phone: true, rankId: true },
     });
     if (!staff) throw notFound();
     if (actor.role !== 'ADMIN' && isAdministrationRole(staff.role)) throw new ApiError(403, 'forbidden');

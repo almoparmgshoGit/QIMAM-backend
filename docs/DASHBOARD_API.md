@@ -286,9 +286,9 @@
 | المسار | الوظيفة |
 |---|---|
 | `GET /admin/staff?role&page&limit` | الموظفات |
-| `POST /admin/staff` | `{ fullName, email?, phone?, role, section, scopeId?, circleId? }` ويعيد `setupToken` يظهر مرة واحدة |
+| `POST /admin/staff` | `{ fullName, email?, phone?, role, section, scopeId?, circleId?, password? }`. مع `password` تضبط الإدارة كلمة المرور ولا يصدر رابط (اللوحة ترسلها دائمًا)؛ بدونها يعيد `setupToken` يظهر مرة واحدة |
 | `PATCH /admin/staff/:id` | `{ fullName?, scopeId?, status? }` |
-| `POST /admin/staff/:id/reset-credentials` | يمسح كلمة المرور وTOTP، وينهي الجلسات، ويعيد `setupToken` جديدًا |
+| `POST /admin/staff/:id/reset-credentials` | `{ password? }`. يمسح TOTP وينهي الجلسات؛ مع `password` تُستبدل كلمة المرور بها، وبدونها تُمسح ويعيد `setupToken` جديدًا |
 | `GET /admin/scopes` و`POST` و`PATCH /admin/scopes/:id` | النطاقات: `{ name }` |
 | `GET /admin/circles` و`POST` | `{ name, scopeId, teacherId?, capacity?, trackId? }` |
 | `GET /admin/students?search&country&trackId&section&status&page&limit` | الطالبات بأرقام مقنّعة. `status`: `active` أو `awaitingAssignment` أو `suspended` |

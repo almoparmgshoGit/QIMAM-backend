@@ -62,6 +62,13 @@ const envSchema = z
       .optional(),
     /** The app's bundle id. */
     APNS_TOPIC: z.string().default('com.qimam.quran'),
+    /**
+     * Notifications to the student website (Web Push): a VAPID key pair from `npx web-push generate-vapid-keys`,
+     * and a contact for the push services, such as mailto:support@example.com. Set all three or none.
+     */
+    VAPID_PUBLIC_KEY: z.string().regex(/^[A-Za-z0-9_-]{80,100}$/).optional(),
+    VAPID_PRIVATE_KEY: z.string().regex(/^[A-Za-z0-9_-]{40,50}$/).optional(),
+    VAPID_SUBJECT: z.string().regex(/^(mailto:|https:\/\/)/).optional(),
     /** Needed only when "enhanced push security" is turned on for the project in Expo. */
     EXPO_ACCESS_TOKEN: z.string().min(10).optional(),
   })
@@ -74,6 +81,9 @@ const envSchema = z
     }
     if (new Set([Boolean(env.APNS_KEY_ID), Boolean(env.APNS_TEAM_ID), Boolean(env.APNS_PRIVATE_KEY_BASE64)]).size > 1) {
       ctx.addIssue({ code: 'custom', path: ['APNS_KEY_ID'], message: 'APNS_KEY_ID, APNS_TEAM_ID and APNS_PRIVATE_KEY_BASE64 go together' });
+    }
+    if (new Set([Boolean(env.VAPID_PUBLIC_KEY), Boolean(env.VAPID_PRIVATE_KEY), Boolean(env.VAPID_SUBJECT)]).size > 1) {
+      ctx.addIssue({ code: 'custom', path: ['VAPID_PUBLIC_KEY'], message: 'VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY and VAPID_SUBJECT go together' });
     }
     if (env.MAIL_DELIVERY === 'smtp' && (!env.SMTP_URL || !env.MAIL_FROM)) {
       ctx.addIssue({ code: 'custom', path: ['SMTP_URL'], message: 'smtp delivery needs SMTP_URL and MAIL_FROM' });

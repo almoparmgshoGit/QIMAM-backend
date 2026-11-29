@@ -58,3 +58,38 @@ export type PushDeviceDto = z.infer<typeof pushDeviceSchema>;
 
 export const removePushDeviceSchema = z.strictObject({ pushToken: pushTokenSchema });
 export type RemovePushDeviceDto = z.infer<typeof removePushDeviceSchema>;
+
+/**
+ * The browsers' own push services. The server sends to whatever endpoint it was given, so anything else, such as
+ * an address inside its own network, is refused.
+ */
+const WEB_PUSH_HOSTS = [
+  /^fcm\.googleapis\.com$/, // Chrome, Edge on Android, Opera, Samsung Internet
+  /^updates\.push\.services\.mozilla\.com$/, // Firefox
+  /^web\.push\.apple\.com$/, // Safari
+  /^[a-z0-9-]+\.notify\.windows\.com$/, // Edge on Windows
+];
+
+const webPushEndpointSchema = z
+  .string()
+  .max(1024)
+  .refine((value) => {
+    try {
+      const url = new URL(value);
+      return url.protocol === 'https:' && url.port === '' && WEB_PUSH_HOSTS.some((host) => host.test(url.hostname));
+    } catch {
+      return false;
+    }
+  }, 'not a push service endpoint');
+
+const base64Url = (max: number) => z.string().regex(/^[A-Za-z0-9_-]+=*$/).max(max);
+
+/** A browser's PushSubscription, as its toJSON() gives it. */
+export const webPushDeviceSchema = z.object({
+  endpoint: webPushEndpointSchema,
+  keys: z.object({ p256dh: base64Url(200), auth: base64Url(100) }),
+});
+export type WebPushDeviceDto = z.infer<typeof webPushDeviceSchema>;
+
+export const removeWebPushDeviceSchema = z.strictObject({ endpoint: webPushEndpointSchema });
+export type RemoveWebPushDeviceDto = z.infer<typeof removeWebPushDeviceSchema>;

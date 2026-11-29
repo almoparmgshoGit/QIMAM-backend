@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { AGE_BANDS } from '../auth/auth.schemas.js';
 import { PERMISSION_KEYS } from '../auth/permissions.js';
+import { passwordSchema } from '../auth/staff-auth.schemas.js';
 import { idSchema, pageFields, phoneField, textField } from '../common/staff-api.js';
 
 const accountStatus = z.enum(['ACTIVE', 'SUSPENDED']);
@@ -29,6 +30,8 @@ export const createStaffSchema = z
     circleId: idSchema.optional(),
     /** An employee's rank. */
     rankId: idSchema.optional(),
+    /** Set by the administration, who hands it to the account holder. Without it a one-time setup link is issued instead. */
+    password: passwordSchema.optional(),
   })
   .refine((value) => hasNoScope(value.role) === (value.scopeId === undefined), {
     message: 'teachers and supervisors need a scope, and the administration has none',
@@ -41,6 +44,10 @@ export const createStaffSchema = z
   .refine((value) => Boolean(value.email ?? value.phone), { message: 'an email or a phone number is required', path: ['email'] })
   .refine((value) => !value.circleId || value.role === 'TEACHER', { message: 'only a teacher takes a circle', path: ['circleId'] });
 export type CreateStaffDto = z.infer<typeof createStaffSchema>;
+
+/** The new password the administration sets. Without it the password is cleared and a setup link is issued. */
+export const resetCredentialsSchema = z.strictObject({ password: passwordSchema.optional() }).optional();
+export type ResetCredentialsDto = z.infer<typeof resetCredentialsSchema>;
 
 export const updateStaffSchema = z
   .strictObject({

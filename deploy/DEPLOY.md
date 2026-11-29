@@ -206,6 +206,25 @@ ufw allow 49152:65535/udp
 systemctl enable --now coturn
 ```
 
+## 7.1 إشعارات موقع الطالبات (Web Push)
+
+مرة واحدة بس، كـ qimam:
+
+```bash
+cd ~/backend && npx web-push generate-vapid-keys
+```
+
+حط الناتج في `.env`:
+
+```
+VAPID_PUBLIC_KEY="..."
+VAPID_PRIVATE_KEY="..."
+VAPID_SUBJECT="mailto:support@example.com"
+```
+
+بعدها `pm2 reload qimam-api`. **ماتغيّرش المفاتيح بعد كده**: لو اتغيّرت، الإشعارات هتقف عند كل متصفح مشترك لحد ما الطالبة تفتح الموقع تاني.
+من غير المفاتيح دي الموقع بيشتغل عادي، بس الإشعارات بتظهر وهو مفتوح بس.
+
 ## 8. التحديثات بعد كده
 
 ```bash

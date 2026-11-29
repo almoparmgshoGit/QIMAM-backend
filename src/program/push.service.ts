@@ -1,5 +1,6 @@
 import { Injectable, Logger, type OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import webpush, { WebPushError } from 'web-push';
 import type { NotificationType } from '../generated/prisma/enums.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { APNS_TOKEN, ApnsClient } from './apns.js';
@@ -7,6 +8,13 @@ import { APNS_TOKEN, ApnsClient } from './apns.js';
 const EXPO_PUSH_URL = 'https://exp.host/--/api/v2/push/send';
 /** The most messages Expo takes in one request. */
 const BATCH = 100;
+/** A notice nobody could deliver within a day is stale: the push service drops it. */
+const WEB_TTL_SECONDS = 24 * 60 * 60;
+
+export interface WebSubscription {
+  endpoint: string;
+  keys: { p256dh: string; auth: string };
+}
 
 export interface PushMessage {
   /** The stored notification it announces, so a tap can open it. */
@@ -27,7 +35,8 @@ interface ExpoTicket {
 
 /**
  * Sends stored notifications on to the student's phones: an iPhone's own APNs token straight to Apple when the
- * APNs key is set, and an Expo token through Expo's push service.
+ * APNs key is set, an Expo token through Expo's push service, and a browser's subscription through its own push
+ * service (Web Push, with the VAPID keys).
  * The notification is already saved, so a failure here only costs the banner, never the message.
  */
 @Injectable()
@@ -36,6 +45,7 @@ export class PushService implements OnModuleDestroy {
   private readonly accessToken: string | undefined;
   private readonly enabled: boolean;
   private readonly apns: ApnsClient | null;
+  private readonly vapid: { subject: string; publicKey: string; privateKey: string } | null;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -56,6 +66,15 @@ export class PushService implements OnModuleDestroy {
             topic: config.get<string>('APNS_TOPIC') ?? 'com.qimam.quran',
           })
         : null;
+    const publicKey = config.get<string>('VAPID_PUBLIC_KEY');
+    const privateKey = config.get<string>('VAPID_PRIVATE_KEY');
+    const subject = config.get<string>('VAPID_SUBJECT');
+    this.vapid = publicKey && privateKey && subject ? { subject, publicKey, privateKey } : null;
+  }
+
+  /** The key a browser subscribes with. Null while Web Push isn't set up, and the website then doesn't subscribe. */
+  get webPushKey(): string | null {
+    return this.vapid?.publicKey ?? null;
   }
 
   onModuleDestroy(): void {
@@ -71,6 +90,16 @@ export class PushService implements OnModuleDestroy {
     });
   }
 
+  /** A browser on the website, with the keys that encrypt each message to it. */
+  async registerWebDevice(userId: string, { endpoint, keys }: WebSubscription): Promise<void> {
+    const fields = { platform: 'WEB' as const, webP256dh: keys.p256dh, webAuth: keys.auth };
+    await this.prisma.pushDevice.upsert({
+      where: { pushToken: endpoint },
+      create: { userId, pushToken: endpoint, ...fields },
+      update: { userId, ...fields, lastSeenAt: new Date() },
+    });
+  }
+
   /** On sign-out: this phone stops receiving the student's notifications. */
   async removeDevice(userId: string, pushToken: string): Promise<void> {
     await this.prisma.pushDevice.deleteMany({ where: { userId, pushToken } });
@@ -80,12 +109,15 @@ export class PushService implements OnModuleDestroy {
     if (!this.enabled || messages.length === 0) return;
     const devices = await this.prisma.pushDevice.findMany({
       where: { userId: { in: [...new Set(messages.map(({ userId }) => userId))] } },
-      select: { userId: true, pushToken: true },
+      select: { userId: true, pushToken: true, platform: true, webP256dh: true, webAuth: true },
     });
     if (devices.length === 0) return;
 
+    const browsers = devices.filter(({ platform }) => platform === 'WEB');
+    if (browsers.length > 0) await this.deliverToBrowsers(messages, browsers);
+
     const tokensByUser = new Map<string, string[]>();
-    for (const { userId, pushToken } of devices) tokensByUser.set(userId, [...(tokensByUser.get(userId) ?? []), pushToken]);
+    for (const { userId, pushToken } of devices.filter(({ platform }) => platform !== 'WEB')) tokensByUser.set(userId, [...(tokensByUser.get(userId) ?? []), pushToken]);
 
     const pairs = messages.flatMap((message) => (tokensByUser.get(message.userId) ?? []).map((to) => ({ message, to })));
     const direct = pairs.filter(({ to }) => APNS_TOKEN.test(to));
@@ -116,6 +148,43 @@ export class PushService implements OnModuleDestroy {
         this.logger.warn(`Push batch failed: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
+  }
+
+  private async deliverToBrowsers(
+    messages: PushMessage[],
+    browsers: { userId: string; pushToken: string; webP256dh: string | null; webAuth: string | null }[],
+  ): Promise<void> {
+    const vapid = this.vapid;
+    if (!vapid) {
+      this.logger.warn(`${browsers.length} browsers skipped: VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY and VAPID_SUBJECT are not set`);
+      return;
+    }
+    const pairs = messages.flatMap((message) =>
+      browsers.filter(({ userId, webP256dh, webAuth }) => userId === message.userId && webP256dh && webAuth).map((to) => ({ message, to })),
+    );
+    const results = await Promise.all(
+      pairs.map(({ message, to }) =>
+        webpush
+          .sendNotification(
+            { endpoint: to.pushToken, keys: { p256dh: to.webP256dh!, auth: to.webAuth! } },
+            JSON.stringify({ title: message.title, body: message.body, data: { notificationId: message.id, type: message.type, ...message.opens } }),
+            { vapidDetails: vapid, TTL: WEB_TTL_SECONDS, urgency: 'high', timeout: 15_000 },
+          )
+          .then(
+            () => ({ ok: true as const }),
+            (error: unknown) => ({
+              ok: false as const,
+              // The browser unsubscribed, or the site's data was cleared: sending there again only fails again.
+              gone: error instanceof WebPushError && (error.statusCode === 404 || error.statusCode === 410),
+              reason: error instanceof WebPushError ? `${error.statusCode} ${error.body}` : error instanceof Error ? error.message : String(error),
+            }),
+          ),
+      ),
+    );
+    const gone = pairs.filter((_, index) => !results[index].ok && (results[index] as { gone: boolean }).gone).map(({ to }) => to.pushToken);
+    if (gone.length > 0) await this.prisma.pushDevice.deleteMany({ where: { pushToken: { in: gone } } });
+    const failed = results.filter((r): r is Extract<typeof r, { ok: false }> => !r.ok && !r.gone);
+    if (failed.length > 0) this.logger.warn(`${failed.length} browser push messages refused: ${failed[0].reason}`);
   }
 
   private async deliverToApple(pairs: { message: PushMessage; to: string }[]): Promise<void> {

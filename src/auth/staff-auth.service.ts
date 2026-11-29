@@ -122,6 +122,12 @@ export class StaffAuthService {
     return { setupToken, expiresAt };
   }
 
+  /** For a password the administration sets for someone: the same policy as one they set themselves, returned hashed. */
+  async hashNewPassword(password: string, personal: { email?: string | null; fullName: string }): Promise<string> {
+    await this.passwords.assertAcceptable(password, personal);
+    return this.passwords.hash(password);
+  }
+
   /**
    * Answers the same whether or not the account exists, and doesn't wait for the mail, so neither the reply
    * nor its timing reveals who has an account. The authenticator stays in place: a new password alone doesn't sign in.

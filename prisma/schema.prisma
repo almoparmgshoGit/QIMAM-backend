@@ -95,6 +95,8 @@ enum NotificationType {
 enum PushPlatform {
   IOS
   ANDROID
+  /// A browser's Web Push subscription: push_token holds its endpoint.
+  WEB
 }
 
 enum TaskRecurrence {
@@ -547,6 +549,9 @@ model PushDevice {
   userId     String       @map("user_id") @db.VarChar(32)
   pushToken  String       @unique @map("push_token")
   platform   PushPlatform
+  /// A browser subscription's keys, which encrypt each message to it. Null for a phone.
+  webP256dh  String?      @map("web_p256dh")
+  webAuth    String?      @map("web_auth")
   lastSeenAt DateTime     @default(now()) @map("last_seen_at") @db.Timestamptz
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)

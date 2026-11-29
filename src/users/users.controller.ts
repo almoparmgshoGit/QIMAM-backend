@@ -7,8 +7,12 @@ import {
   pushDeviceSchema,
   type RemovePushDeviceDto,
   removePushDeviceSchema,
+  type RemoveWebPushDeviceDto,
+  removeWebPushDeviceSchema,
   type UpdateProfileDto,
   updateProfileSchema,
+  type WebPushDeviceDto,
+  webPushDeviceSchema,
 } from './users.schemas.js';
 import { UsersService } from './users.service.js';
 
@@ -41,6 +45,25 @@ export class UsersController {
   @HttpCode(204)
   async removePushDevice(@CurrentUserId() userId: string, @Body({ schema: removePushDeviceSchema }) body: RemovePushDeviceDto) {
     await this.push.removeDevice(userId, body.pushToken);
+  }
+
+  /** The key the website subscribes the browser with. Null while the server has no VAPID keys. */
+  @Get('web-push')
+  webPushKey() {
+    return { publicKey: this.push.webPushKey };
+  }
+
+  /** The website calls this at every sign-in and visit, as the app does with its token. */
+  @Post('web-push')
+  @HttpCode(204)
+  async registerWebPush(@CurrentUserId() userId: string, @Body({ schema: webPushDeviceSchema }) body: WebPushDeviceDto) {
+    await this.push.registerWebDevice(userId, body);
+  }
+
+  @Post('web-push/remove')
+  @HttpCode(204)
+  async removeWebPush(@CurrentUserId() userId: string, @Body({ schema: removeWebPushDeviceSchema }) body: RemoveWebPushDeviceDto) {
+    await this.push.removeDevice(userId, body.endpoint);
   }
 
   @Throttle({ default: { limit: 5, ttl: 60 * 60_000 } })
