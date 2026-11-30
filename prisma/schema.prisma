@@ -360,6 +360,8 @@ model User {
   admissionScore     Decimal?            @map("admission_score") @db.Decimal(4, 1)
   admissionNote      String?             @map("admission_note") @db.VarChar(500)
   admissionDecidedAt DateTime?           @map("admission_decided_at") @db.Timestamptz
+  /// When the student finished reading the method guide (التبيان). Her program opens only after it.
+  guideReadAt        DateTime?           @map("guide_read_at") @db.Timestamptz
   /// An IANA zone from the student's device. Null falls back to Riyadh.
   timeZone           String?             @map("time_zone") @db.VarChar(60)
   /// The daily reminder, in minutes after the student's own midnight.
@@ -1025,6 +1027,8 @@ model TrackTemplate {
   /// Null only for a track written before lengths were counted, until it is edited.
   durationMonths    Int?              @map("duration_months") @db.SmallInt
   active            Boolean           @default(true)
+  /// Where the administrator placed this track by dragging. Every list of tracks follows it. Null sorts last, oldest first.
+  position          Int?
   gateMode          GateMode          @default(ACTIVE) @map("gate_mode")
   stageExamMode     StageExamMode     @default(REQUIRED) @map("stage_exam_mode")
   /// Online voice sessions, recordings, or neither. It decides what finishes the wird's session step.

@@ -1,3 +1,4 @@
+import { TRACK_ORDER } from '../common/ordering.js';
 import { Injectable } from '@nestjs/common';
 import { isAdministration, type StaffActor } from '../auth/staff.decorators.js';
 import { ApiError } from '../common/api-error.js';
@@ -197,7 +198,7 @@ export class AdmissionService {
     const rows = await this.prisma.trackTemplate.findMany({
       // A review track is given after the test too, to a student who holds what it reviews.
       where: { active: true, kind: { in: ['MEMORIZATION', 'REVIEW'] } },
-      orderBy: { createdAt: 'asc' },
+      orderBy: TRACK_ORDER,
       select: { id: true, code: true, name: true, kind: true, recitationMode: true },
     });
     return rows.map((row) => ({

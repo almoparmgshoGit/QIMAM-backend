@@ -1,3 +1,4 @@
+import { placeChanges, TRACK_ORDER } from '../common/ordering.js';
 import { Injectable } from '@nestjs/common';
 import { parse as parseCsv } from 'csv-parse/sync';
 import { randomBytes, randomInt } from 'node:crypto';
@@ -70,7 +71,7 @@ export class AdminCurriculumService {
 
   async listTracks() {
     const [tracks, enrollment] = await Promise.all([
-      this.prisma.trackTemplate.findMany({ orderBy: { createdAt: 'asc' } }),
+      this.prisma.trackTemplate.findMany({ orderBy: TRACK_ORDER }),
       this.prisma.user.groupBy({
         by: ['trackTemplateId', 'section'],
         where: { role: 'STUDENT', status: 'ACTIVE', trackTemplateId: { not: null } },
@@ -106,6 +107,15 @@ export class AdminCurriculumService {
     });
     await this.audit.record(admin, 'track.create', { type: 'track', id: track.id });
     return track;
+  }
+
+  /** Every list of tracks, the students' included, follows this order. */
+  async reorderTracks(admin: StaffActor, trackIds: string[]): Promise<void> {
+    const tracks = await this.prisma.trackTemplate.findMany({ select: { id: true, position: true } });
+    const changes = placeChanges(tracks, trackIds);
+    if (changes.length === 0) return;
+    await this.prisma.$transaction(changes.map(({ id, position }) => this.prisma.trackTemplate.update({ where: { id }, data: { position } })));
+    await this.audit.record(admin, 'track.reorder', { type: 'track', id: trackIds[0] });
   }
 
   /** A review track moves students who pass to a main track, so it must point at an active memorization track. */
@@ -204,7 +214,7 @@ export class AdminCurriculumService {
       this.settings.get('gate'),
       this.prisma.trackTemplate.findMany({
         where: { kind: { in: ['MEMORIZATION', 'REVIEW'] } },
-        orderBy: { createdAt: 'asc' },
+        orderBy: TRACK_ORDER,
         select: { id: true, name: true, kind: true, gateMode: true, stageExamMode: true },
       }),
     ]);
@@ -665,7 +675,7 @@ export class AdminCurriculumService {
       this.prisma.user.count({ where: { role: 'TEACHER', status: 'ACTIVE' } }),
       this.prisma.user.groupBy({ by: ['country'], where: student, _count: true, orderBy: { _count: { country: 'desc' } } }),
       this.prisma.user.groupBy({ by: ['trackTemplateId'], where: student, _count: true }),
-      this.prisma.trackTemplate.findMany({ select: { id: true, name: true, kind: true } }),
+      this.prisma.trackTemplate.findMany({ orderBy: TRACK_ORDER, select: { id: true, name: true, kind: true } }),
       this.prisma.studentPlan.findMany({ select: { studentId: true } }),
     ]);
 

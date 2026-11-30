@@ -1,3 +1,4 @@
+import { TRACK_ORDER } from '../common/ordering.js';
 import { Injectable } from '@nestjs/common';
 import type { StaffActor } from '../auth/staff.decorators.js';
 import { ApiError } from '../common/api-error.js';
@@ -120,7 +121,7 @@ export class ReviewService {
     if (!session || !template) return null;
     const tracks = await this.prisma.trackTemplate.findMany({
       where: { kind: 'MEMORIZATION', active: true },
-      orderBy: { createdAt: 'asc' },
+      orderBy: TRACK_ORDER,
       select: { id: true, name: true, recitationMode: true },
     });
     return {

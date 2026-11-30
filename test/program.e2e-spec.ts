@@ -435,6 +435,26 @@ describe('program', () => {
       await admin.post('/v1/admin/tracks').send({ ...memorization, ...change }).expect(400);
     });
 
+    it('keeps the order the administrator dragged the tracks into, everywhere they are listed', async () => {
+      const listed = async () => ((await admin.get('/v1/admin/tracks').expect(200)).body as { id: string; code: string; kind: string; active: boolean }[]);
+      const before = await listed();
+      const reversed = before.map(({ id }) => id).reverse();
+
+      await admin.put('/v1/admin/tracks/order').send({ trackIds: reversed }).expect(204);
+      expect((await listed()).map(({ id }) => id)).toEqual(reversed);
+
+      // The students' list of tracks follows it too.
+      const shown = [...before].reverse().filter((track) => track.active && track.kind !== 'REVIEW').map(({ code }) => code);
+      const { body } = await t.http().get('/v1/tracks').expect(200);
+      expect((body as { code: string }[]).map(({ code }) => code)).toEqual(shown);
+
+      // A list that leaves a track out, or names one twice, came from an out-of-date page.
+      expect((await admin.put('/v1/admin/tracks/order').send({ trackIds: reversed.slice(1) }).expect(409)).body).toMatchObject({ code: 'order_out_of_date' });
+      await admin.put('/v1/admin/tracks/order').send({ trackIds: [reversed[0], reversed[0]] }).expect(400);
+
+      await admin.put('/v1/admin/tracks/order').send({ trackIds: before.map(({ id }) => id) }).expect(204);
+    });
+
     it('keeps each kind\'s fields apart', async () => {
       const { id } = (await admin.post('/v1/admin/tracks').send({ kind: 'CORRECTION', name: 'x', audience: 'x', durationMonths: 3, focus: 'x', sessionsPerWeek: 2, application: 'x' }).expect(201)).body as { id: string };
       expect((await admin.patch(`/v1/admin/tracks/${id}`).send({ dailyUnit: 'PAGE' }).expect(400)).body).toMatchObject({ code: 'field_not_for_this_track' });

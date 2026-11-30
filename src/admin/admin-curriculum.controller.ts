@@ -6,6 +6,8 @@ import { ANY_EMPLOYEE } from '../auth/permissions.js';
 import { CurrentStaff, Dashboard, Permissions, Roles, type StaffActor } from '../auth/staff.decorators.js';
 import { idSchema } from '../common/staff-api.js';
 import {
+  type ReorderTracksDto,
+  reorderTracksSchema,
   createBroadcastSchema,
   type CreateBroadcastDto,
   createTeacherIncentiveSchema,
@@ -78,6 +80,14 @@ export class AdminCurriculumController {
   @Permissions('tracks.manage')
   createTrack(@CurrentStaff() staff: StaffActor, @Body({ schema: createTrackSchema }) body: CreateTrackDto) {
     return this.admin.createTrack(staff, body);
+  }
+
+  /** Before the track routes with an id, so "order" is never read as one. */
+  @Put('tracks/order')
+  @Permissions('tracks.manage')
+  @HttpCode(204)
+  async reorderTracks(@CurrentStaff() staff: StaffActor, @Body({ schema: reorderTracksSchema }) body: ReorderTracksDto) {
+    await this.admin.reorderTracks(staff, body.trackIds);
   }
 
   @Patch('tracks/:id')

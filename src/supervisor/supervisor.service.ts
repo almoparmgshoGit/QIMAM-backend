@@ -1,3 +1,4 @@
+import { placeChanges } from '../common/ordering.js';
 import { Injectable } from '@nestjs/common';
 import type { StaffActor } from '../auth/staff.decorators.js';
 import { ApiError } from '../common/api-error.js';
@@ -524,13 +525,6 @@ export class SupervisorService {
       };
     });
   }
-}
-
-/** The rows whose place changes. A list that isn't exactly the current rows came from an out-of-date page. */
-function placeChanges(rows: { id: string; position: number | null }[], orderedIds: string[]) {
-  const current = new Map(rows.map(({ id, position }) => [id, position]));
-  if (orderedIds.length !== current.size || orderedIds.some((id) => !current.has(id))) throw new ApiError(409, 'order_out_of_date');
-  return orderedIds.flatMap((id, position) => (current.get(id) === position ? [] : [{ id, position }]));
 }
 
 function average(values: (number | null)[]): number | null {

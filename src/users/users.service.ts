@@ -27,6 +27,7 @@ const PROFILE_SELECT = {
   memberships: { where: { leftAt: null }, select: { id: true } },
   admissionStatus: true,
   admissionNote: true,
+  guideReadAt: true,
   timeZone: true,
   reminderMinutes: true,
 } as const;
@@ -85,6 +86,14 @@ export class UsersService {
       },
     });
     if (changes.track) await this.plans.startPlan(userId);
+    return this.getProfile(userId);
+  }
+
+  /** The student read the method guide to its end. Accepted students only: it opens her program. */
+  async markGuideRead(userId: string) {
+    const student = await this.prisma.user.findUnique({ where: { id: userId }, select: { admissionStatus: true, guideReadAt: true } });
+    if (student?.admissionStatus !== 'ACCEPTED') throw new ApiError(409, 'admission_pending');
+    if (!student.guideReadAt) await this.prisma.user.update({ where: { id: userId }, data: { guideReadAt: new Date() } });
     return this.getProfile(userId);
   }
 

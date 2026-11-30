@@ -55,6 +55,7 @@ export interface ProfileRecord {
   memberships: { id: string }[];
   admissionStatus: AdmissionStatus;
   admissionNote: string | null;
+  guideReadAt: Date | null;
   timeZone: string | null;
   reminderMinutes: number;
 }
@@ -74,6 +75,8 @@ export function toProfile(record: ProfileRecord) {
     trackStart: record.trackStart && START_TO_API[record.trackStart],
     hasCircle: record.memberships.length > 0,
     admission: { status: record.admissionStatus.toLowerCase(), note: record.admissionNote },
+    /** False until the student reads the method guide. The apps keep her program closed until then. */
+    guideRead: record.guideReadAt !== null,
     preferences: {
       language: LANGUAGE_TO_API[record.language],
       timeZone: record.timeZone,

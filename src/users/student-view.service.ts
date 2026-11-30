@@ -1,3 +1,4 @@
+import { TRACK_ORDER } from '../common/ordering.js';
 import { Injectable } from '@nestjs/common';
 import { BadgesService } from '../badges/badges.service.js';
 import { ApiError } from '../common/api-error.js';
@@ -537,7 +538,7 @@ export class StudentViewService {
     const tracks = await this.prisma.trackTemplate.findMany({
       // A review track is given after the admission test, so students don't see it among the tracks to choose.
       where: { active: true, kind: { not: 'REVIEW' } },
-      orderBy: { createdAt: 'asc' },
+      orderBy: TRACK_ORDER,
       select: {
         code: true,
         kind: true,

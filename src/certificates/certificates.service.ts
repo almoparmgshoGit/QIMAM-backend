@@ -1,3 +1,4 @@
+import { TRACK_ORDER } from '../common/ordering.js';
 import { Injectable } from '@nestjs/common';
 import type { StaffActor } from '../auth/staff.decorators.js';
 import { ApiError } from '../common/api-error.js';
@@ -355,7 +356,7 @@ export class CertificatesService {
         },
       }),
       this.prisma.trackTemplate.findMany({
-        orderBy: { createdAt: 'asc' },
+        orderBy: TRACK_ORDER,
         select: { id: true, name: true },
       }),
     ]);

@@ -1,3 +1,4 @@
+import { TRACK_ORDER } from '../common/ordering.js';
 import { Injectable } from '@nestjs/common';
 import type { StaffActor } from '../auth/staff.decorators.js';
 import { supervisedCircle } from '../common/supervision.js';
@@ -113,7 +114,7 @@ export class SupervisorProgramService {
       this.settings.get('permissions'),
       this.prisma.trackTemplate.findMany({
         where: { active: true },
-        orderBy: { createdAt: 'asc' },
+        orderBy: TRACK_ORDER,
         select: { id: true, name: true, kind: true, dailyUnit: true, dailyAyahs: true, duration: true },
       }),
       this.prisma.circle.findMany({

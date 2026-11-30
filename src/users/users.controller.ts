@@ -34,6 +34,13 @@ export class UsersController {
     return this.users.updateProfile(userId, body);
   }
 
+  /** The student read the method guide to its end, which opens her program. */
+  @Post('guide/read')
+  @HttpCode(200)
+  markGuideRead(@CurrentUserId() userId: string) {
+    return this.users.markGuideRead(userId);
+  }
+
   /** The app calls this at every launch, so a token that changed reaches the server by itself. */
   @Post('push-devices')
   @HttpCode(204)

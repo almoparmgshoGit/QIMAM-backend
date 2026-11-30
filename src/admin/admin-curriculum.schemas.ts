@@ -318,3 +318,13 @@ export const listBroadcastsSchema = z.strictObject({ ...pageFields, kind: z.enum
 export type ListBroadcastsDto = z.infer<typeof listBroadcastsSchema>;
 
 export const reportDaysSchema = z.strictObject({ days: z.coerce.number().int().min(1).max(365).default(30) });
+
+/** Every track, in the order the administrator dragged them into. */
+export const reorderTracksSchema = z.strictObject({
+  trackIds: z
+    .array(idSchema)
+    .min(1)
+    .max(200)
+    .refine((ids) => new Set(ids).size === ids.length, 'an id appears twice'),
+});
+export type ReorderTracksDto = z.infer<typeof reorderTracksSchema>;
