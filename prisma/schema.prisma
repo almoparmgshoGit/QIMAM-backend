@@ -343,7 +343,7 @@ model User {
   /// A resident of Saudi Arabia gives a region and a city. Other countries leave both null.
   region             String?             @db.VarChar(80)
   city               String?             @db.VarChar(80)
-  /// The value the app collects: "15" to "24", or "25+".
+  /// The student's exact age, "17" to "60". Accounts made before 2026-11-30 may still hold an old band ("15" to "24", or "25+").
   ageBand            String?             @map("age_band") @db.VarChar(3)
   trackId            TrackId?            @map("track_id")
   trackStart         StabilizationStart? @map("track_start")

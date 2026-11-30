@@ -1,7 +1,16 @@
 import { parsePhoneNumberFromString } from 'libphonenumber-js';
 import { z } from 'zod';
 
-export const AGE_BANDS = ['15', '16', '17', '18', '19', '20', '21', '22', '23', '24', '25+'] as const;
+/** The program takes students from 17 to 60. */
+export const MIN_AGE = 17;
+export const MAX_AGE = 60;
+
+/** The student's exact age in years, typed by hand. Arabic-Indic digits are accepted; it is stored as "17" to "60". */
+export const ageSchema = z
+  .union([z.string(), z.number()])
+  .transform((value) => String(value).trim().replace(/[٠-٩]/g, (digit) => String(digit.charCodeAt(0) - 0x0660)))
+  .refine((value) => /^\d{1,2}$/.test(value) && Number(value) >= MIN_AGE && Number(value) <= MAX_AGE, `age must be ${MIN_AGE} to ${MAX_AGE}`)
+  .transform((value) => String(Number(value)));
 
 /** Accepts the international format and stores E.164, so one number can only ever be one account. */
 export const phoneSchema = z
@@ -33,7 +42,7 @@ const registrationFields = {
   /** Asked of residents of Saudi Arabia only. Older copies of the app send neither. */
   region: z.string().trim().min(1).max(80).nullable().optional(),
   city: z.string().trim().min(1).max(80).nullable().optional(),
-  ageBand: z.enum(AGE_BANDS),
+  ageBand: ageSchema,
   /** The men's or the women's section. Circles never mix them, and the app's wording follows it. */
   section: z.enum(['women', 'men']),
   /**

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { AGE_BANDS } from '../auth/auth.schemas.js';
+import { ageSchema } from '../auth/auth.schemas.js';
 import { PERMISSION_KEYS } from '../auth/permissions.js';
 import { passwordSchema } from '../auth/staff-auth.schemas.js';
 import { idSchema, pageFields, phoneField, textField } from '../common/staff-api.js';
@@ -145,7 +145,7 @@ export const updateStudentSchema = z
     region: textField(80).nullable().optional(),
     city: textField(80).nullable().optional(),
     section: z.enum(['WOMEN', 'MEN']).optional(),
-    ageBand: z.enum(AGE_BANDS).nullable().optional(),
+    ageBand: ageSchema.nullable().optional(),
     trackId: idSchema.optional(),
     /** Where the stabilization track begins. Null for the other tracks. */
     trackStart: z.enum(['KAHF', 'FATIHA']).nullable().optional(),
