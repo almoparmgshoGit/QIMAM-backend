@@ -577,15 +577,15 @@ export class AdminCurriculumService {
           createdAt: true,
           circle: { select: { id: true, name: true } },
           track: { select: { id: true, name: true } },
-          targetScope: { select: { id: true, name: true } },
+          supervisor: { select: { id: true, fullName: true } },
         },
       }),
     ]);
     return {
       total,
-      items: items.map(({ circle, track, targetScope, ...item }) => ({
+      items: items.map(({ circle, track, supervisor, ...item }) => ({
         ...item,
-        audience: circle?.name ?? track?.name ?? targetScope?.name ?? null,
+        audience: circle?.name ?? track?.name ?? supervisor?.fullName ?? null,
         status: announcementStatus(item),
       })),
     };
@@ -696,7 +696,7 @@ export class AdminCurriculumService {
   }
 
   /**
-   * Program totals over the chosen days: achievement by scope, each teacher's performance, attendance and recitation
+   * Program totals over the chosen days: achievement by supervisor, each teacher's performance, attendance and recitation
    * by circle, and general activity. Everything is counted from recorded work. The growth chart always covers six months.
    */
   async programReport(days: number) {
@@ -706,23 +706,28 @@ export class AdminCurriculumService {
     const firstMonth = new Date(Date.UTC(dayStart.getUTCFullYear(), dayStart.getUTCMonth() - (GROWTH_MONTHS - 1), 1));
     const earliest = since < firstMonth ? since : firstMonth;
 
-    const scopes = await this.prisma.scope.findMany({
+    const allCircles = await this.prisma.circle.findMany({
+      where: { archivedAt: null },
       orderBy: { name: 'asc' },
       select: {
         id: true,
         name: true,
-        circles: {
-          where: { archivedAt: null },
-          orderBy: { name: 'asc' },
-          select: {
-            id: true,
-            name: true,
-            teacher: { select: { id: true, fullName: true } },
-            memberships: { where: { leftAt: null }, select: { studentId: true } },
-          },
-        },
+        teacher: { select: { id: true, fullName: true, supervisor: { select: { id: true, fullName: true } } } },
+        memberships: { where: { leftAt: null }, select: { studentId: true } },
       },
     });
+    // Each supervisor with her teachers' circles. Circles whose teacher has no supervisor are grouped on their own.
+    const groups = new Map<string | null, { id: string | null; name: string | null; circles: typeof allCircles }>();
+    for (const circle of allCircles) {
+      const supervisor = circle.teacher?.supervisor ?? null;
+      const key = supervisor?.id ?? null;
+      const group = groups.get(key) ?? { id: key, name: supervisor?.fullName ?? null, circles: [] };
+      group.circles.push(circle);
+      groups.set(key, group);
+    }
+    const supervisorGroups = [...groups.values()].sort((a, b) =>
+      a.name === null ? 1 : b.name === null ? -1 : a.name.localeCompare(b.name, 'ar'),
+    );
     const period = { createdAt: { gte: since } };
     const [attendance, teacherAttendance, recitations, teacherRecitations, sessions, gates, passedGates, exams, plans, teachers, activity] =
       await Promise.all([
@@ -749,7 +754,7 @@ export class AdminCurriculumService {
         this.prisma.user.findMany({
           where: { role: 'TEACHER', status: 'ACTIVE' },
           orderBy: { fullName: 'asc' },
-          select: { id: true, fullName: true, scope: { select: { name: true } } },
+          select: { id: true, fullName: true, supervisor: { select: { fullName: true } } },
         }),
         Promise.all([
           this.prisma.user.count({ where: { role: 'STUDENT', ...period } }),
@@ -761,7 +766,7 @@ export class AdminCurriculumService {
           this.prisma.announcement.count({ where: { publishedAt: { gte: since } } }),
         ]),
       ]);
-    const memberIds = scopes.flatMap((scope) => scope.circles.flatMap((circle) => circle.memberships.map(({ studentId }) => studentId)));
+    const memberIds = allCircles.flatMap((circle) => circle.memberships.map(({ studentId }) => studentId));
     const summaries = await this.plans.summaries(memberIds);
 
     const commitmentOf = (students: string[]) => {
@@ -818,7 +823,6 @@ export class AdminCurriculumService {
       if (bucket) bucket.surahs += 1;
     }
 
-    const allCircles = scopes.flatMap((scope) => scope.circles.map((circle) => ({ ...circle, scopeName: scope.name })));
     const totalCounts = countsFor(attendance, () => true);
     const recited = recitations.reduce((sum, row) => sum + row._count, 0);
     const scoreSum = recitations.reduce((sum, row) => sum + Number(row._avg.score ?? 0) * row._count, 0);
@@ -843,14 +847,15 @@ export class AdminCurriculumService {
       },
       stageExams: { tested: passed + failed, passed, passRate: passed + failed === 0 ? null : Math.round((passed / (passed + failed)) * 100) },
       months: [...months.values()].map((month) => ({ ...month, pages: Math.round(month.pages) })),
-      scopes: scopes.map((scope) => {
-        const students = scope.circles.flatMap((circle) => circle.memberships.map(({ studentId }) => studentId));
+      // A null id and name: the circles whose teacher has no supervisor yet.
+      supervisors: supervisorGroups.map((group) => {
+        const students = group.circles.flatMap((circle) => circle.memberships.map(({ studentId }) => studentId));
         return {
-          id: scope.id,
-          name: scope.name,
-          circles: scope.circles.length,
+          id: group.id,
+          name: group.name,
+          circles: group.circles.length,
           students: students.length,
-          attendanceRate: attendanceRate(circleCounts(new Set(scope.circles.map(({ id }) => id)))),
+          attendanceRate: attendanceRate(circleCounts(new Set(group.circles.map(({ id }) => id)))),
           commitment: commitmentOf(students),
           behind: behindOf(students),
         };
@@ -863,7 +868,7 @@ export class AdminCurriculumService {
         return {
           id: teacher.id,
           name: teacher.fullName,
-          scope: teacher.scope?.name ?? null,
+          supervisor: teacher.supervisor?.fullName ?? null,
           circles: circles.length,
           students: students.length,
           recitations: scored?._count ?? 0,
@@ -886,7 +891,7 @@ export class AdminCurriculumService {
         return {
           id: circle.id,
           name: circle.name,
-          scope: circle.scopeName,
+          supervisor: circle.teacher?.supervisor?.fullName ?? null,
           teacher: circle.teacher?.fullName ?? null,
           students: circle.memberships.length,
           attendanceRate: attendanceRate(circleCounts(new Set([circle.id]))),

@@ -223,7 +223,7 @@ export class TeacherProgramService {
     };
   }
 
-  /** The same reach a student has: everyone's, the scope's, the teacher's circles and their tracks. */
+  /** The same reach a student has: everyone's, her supervisor's, the teacher's circles and their tracks. */
   async announcements(teacher: StaffActor) {
     const circles = await this.prisma.circle.findMany({
       where: { teacherId: teacher.id, archivedAt: null },
@@ -235,7 +235,7 @@ export class TeacherProgramService {
         kind: 'ANNOUNCEMENT',
         OR: [
           { scope: 'ALL' },
-          ...(teacher.scopeId ? [{ scope: 'SCOPE' as const, scopeId: teacher.scopeId }] : []),
+          { scope: 'SCOPE', supervisor: { supervisedTeachers: { some: { id: teacher.id } } } },
           { scope: 'CIRCLE', circleId: { in: circles.map(({ id }) => id) } },
           { scope: 'TRACK', trackTemplateId: { in: tracks } },
         ],

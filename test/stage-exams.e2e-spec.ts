@@ -29,7 +29,8 @@ interface StudentExams {
 describe('stage exams', () => {
   let t: TestApp;
   let admin: Agent;
-  let scopeA: string;
+  /** Supervisor A's id: the teachers here are assigned to her. */
+  let supervisorAId: string;
   let supervisorA: Agent;
   let supervisorB: Agent;
   const agent = (): Agent => request.agent(t.app.getHttpServer()).set('Origin', ORIGIN);
@@ -41,9 +42,9 @@ describe('stage exams', () => {
     return client;
   }
 
-  async function newStaff(role: 'TEACHER' | 'SUPERVISOR', scopeId: string, section: 'WOMEN' | 'MEN' = 'WOMEN') {
+  async function newStaff(role: 'TEACHER' | 'SUPERVISOR', supervisorId?: string, section: 'WOMEN' | 'MEN' = 'WOMEN') {
     const email = uniqueEmail();
-    const { body } = await admin.post('/v1/admin/staff').send({ fullName: `${role} اختبار`, email, role, scopeId, section }).expect(201);
+    const { body } = await admin.post('/v1/admin/staff').send({ fullName: `${role} اختبار`, email, role, supervisorId, section }).expect(201);
     const created = body as { staff: { id: string }; setupToken: string };
     await agent().post('/v1/staff/auth/password/set').send({ token: created.setupToken, password: PASSWORD }).expect(204);
     if (role === 'SUPERVISOR') return { id: created.staff.id, client: await enroll(email) };
@@ -53,11 +54,11 @@ describe('stage exams', () => {
   }
 
   /**
-   * A teacher's circle in scope A with one student, on a surah-by-surah track of An-Nisa then Al-Ma'ida, so her
+   * A circle of a teacher of supervisor A with one student, on a surah-by-surah track of An-Nisa then Al-Ma'ida, so her
    * first unit finishes the first seventh. No surah gates, so only the stage exam can hold her back.
    */
   async function classroom(mode: 'OFF' | 'REQUIRED' | 'BLOCKING') {
-    const teacher = await newStaff('TEACHER', scopeA);
+    const teacher = await newStaff('TEACHER', supervisorAId);
     const { id: circleId } = (
       await supervisorA.post('/v1/supervisor/circles').send({ name: `حلقة ${randomId().slice(0, 6)}`, teacherId: teacher.id, trackId: await trackIdOf(t) }).expect(201)
     ).body as { id: string };
@@ -109,10 +110,10 @@ describe('stage exams', () => {
       },
     });
     admin = await enroll(email);
-    scopeA = ((await admin.post('/v1/admin/scopes').send({ name: `أ ${randomId()}` }).expect(201)).body as { id: string }).id;
-    const scopeB = ((await admin.post('/v1/admin/scopes').send({ name: `ب ${randomId()}` }).expect(201)).body as { id: string }).id;
-    supervisorA = (await newStaff('SUPERVISOR', scopeA)).client;
-    supervisorB = (await newStaff('SUPERVISOR', scopeB)).client;
+    const a = await newStaff('SUPERVISOR');
+    supervisorA = a.client;
+    supervisorAId = a.id;
+    supervisorB = (await newStaff('SUPERVISOR')).client;
   }, 180_000);
   afterAll(async () => {
     // The files share one schema, so the settings go back to their defaults.
@@ -127,8 +128,8 @@ describe('stage exams', () => {
 
     const [opened] = await examinerList(room.teacher.client);
     expect(opened).toMatchObject({ stage: 1, status: 'WAITING', retake: false, examiner: { id: room.teacher.id } });
-    const inScope = (await supervisorA.get('/v1/stage-exams').expect(200)).body as { items: { id: string }[] };
-    expect(inScope.items.map(({ id }) => id)).toContain(opened.id);
+    const overseen = (await supervisorA.get('/v1/stage-exams').expect(200)).body as { items: { id: string }[] };
+    expect(overseen.items.map(({ id }) => id)).toContain(opened.id);
     const outside = (await supervisorB.get('/v1/stage-exams').expect(200)).body as { items: { id: string }[] };
     expect(outside.items.map(({ id }) => id)).not.toContain(opened.id);
 
@@ -156,9 +157,11 @@ describe('stage exams', () => {
     expect((await complete(room.student.token)).status).toBe(409);
 
     // The supervisor gives the retake to another teacher, of the student's own section only.
-    const man = await newStaff('TEACHER', scopeA, 'MEN');
-    await supervisorA.put(`/v1/stage-exams/${retake.id}/arrangement`).send({ examinerId: man.id, scheduledAt: null }).expect(409);
-    const other = await newStaff('TEACHER', scopeA);
+    // A man can't be her teacher, so she doesn't reach him; the administration, who does, is refused for the section.
+    const man = await newStaff('TEACHER', undefined, 'MEN');
+    await supervisorA.put(`/v1/stage-exams/${retake.id}/arrangement`).send({ examinerId: man.id, scheduledAt: null }).expect(404);
+    expect((await admin.put(`/v1/stage-exams/${retake.id}/arrangement`).send({ examinerId: man.id, scheduledAt: null }).expect(409)).body).toMatchObject({ code: 'section_mismatch' });
+    const other = await newStaff('TEACHER', supervisorAId);
     await supervisorB.put(`/v1/stage-exams/${retake.id}/arrangement`).send({ examinerId: other.id, scheduledAt: null }).expect(404);
     const moved = (await supervisorA.put(`/v1/stage-exams/${retake.id}/arrangement`).send({ examinerId: other.id, scheduledAt: inHours(3) }).expect(200)).body as ExamSession;
     expect(moved).toMatchObject({ status: 'SCHEDULED', examiner: { id: other.id } });

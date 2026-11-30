@@ -205,7 +205,7 @@ export class StaffAuthService {
         email: true,
         role: true,
         section: true,
-        scope: { select: { id: true, name: true } },
+        supervisor: { select: { id: true, fullName: true } },
         taughtCircles: { where: { archivedAt: null }, select: { id: true, name: true } },
         rank: { select: { id: true, name: true, permissions: true, fullAccess: true } },
       },
@@ -216,7 +216,8 @@ export class StaffAuthService {
       email: user.email,
       role: user.role,
       section: user.section,
-      scope: user.scope,
+      // A teacher's supervisor. Null for everyone else.
+      supervisor: user.supervisor && { id: user.supervisor.id, name: user.supervisor.fullName },
       circles: user.taughtCircles,
       // The dashboard shows an employee only the sections their rank opens. The API checks each request itself.
       rank: user.rank

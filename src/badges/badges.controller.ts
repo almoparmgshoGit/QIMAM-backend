@@ -65,7 +65,7 @@ export class AdminBadgesController {
   }
 }
 
-/** Giving badges by hand: administrators to anyone, supervisors within their scope. Every staff member sees her own. */
+/** Giving badges by hand: administrators to anyone, supervisors to their teachers and students. Every staff member sees her own. */
 @Dashboard()
 @Permissions('badges.manage')
 @Controller('staff/badges')

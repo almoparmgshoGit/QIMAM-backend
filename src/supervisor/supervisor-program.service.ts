@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import type { StaffActor } from '../auth/staff.decorators.js';
+import { supervisedCircle } from '../common/supervision.js';
 import { ApiError } from '../common/api-error.js';
 import { ATTENDANCE_DAY, attendanceRate, riyadhDate } from '../common/staff-api.js';
 import type { AttendanceStatus } from '../generated/prisma/enums.js';
@@ -27,12 +28,11 @@ export class SupervisorProgramService {
 
   /** Who is keeping to their plan, who is behind, and each circle's commitment. */
   async planFollowUp(staff: StaffActor, filters: { circleId?: string; teacherId?: string; trackId?: string }) {
-    const scopeId = this.scopeOf(staff);
     const members = await this.prisma.circleMembership.findMany({
       where: {
         leftAt: null,
         circle: {
-          scopeId,
+          ...supervisedCircle(staff.id),
           archivedAt: null,
           ...(filters.circleId ? { id: filters.circleId } : {}),
           ...(filters.teacherId ? { teacherId: filters.teacherId } : {}),
@@ -92,7 +92,7 @@ export class SupervisorProgramService {
   /** At most one reminder per student per day, even if the button is pressed again. */
   async remindStudent(staff: StaffActor, studentId: string): Promise<{ sent: boolean }> {
     const member = await this.prisma.circleMembership.findFirst({
-      where: { studentId, leftAt: null, circle: { scopeId: this.scopeOf(staff) } },
+      where: { studentId, leftAt: null, circle: supervisedCircle(staff.id) },
       select: { id: true },
     });
     if (!member) throw notFound();
@@ -107,9 +107,8 @@ export class SupervisorProgramService {
     return { sent: sent > 0 };
   }
 
-  /** Each circle's track, and how many students are on each track in the scope. */
+  /** Each circle's track, and how many students are on each track in the supervisor's circles. */
   async templates(staff: StaffActor) {
-    const scopeId = this.scopeOf(staff);
     const [{ editTemplates }, tracks, circles, counts] = await Promise.all([
       this.settings.get('permissions'),
       this.prisma.trackTemplate.findMany({
@@ -118,7 +117,7 @@ export class SupervisorProgramService {
         select: { id: true, name: true, kind: true, dailyUnit: true, dailyAyahs: true, duration: true },
       }),
       this.prisma.circle.findMany({
-        where: { scopeId, archivedAt: null },
+        where: { ...supervisedCircle(staff.id), archivedAt: null },
         orderBy: { createdAt: 'asc' },
         select: {
           id: true,
@@ -129,7 +128,7 @@ export class SupervisorProgramService {
       }),
       this.prisma.user.groupBy({
         by: ['trackTemplateId'],
-        where: { role: 'STUDENT', memberships: { some: { leftAt: null, circle: { scopeId } } } },
+        where: { role: 'STUDENT', memberships: { some: { leftAt: null, circle: supervisedCircle(staff.id) } } },
         _count: true,
       }),
     ]);
@@ -154,7 +153,7 @@ export class SupervisorProgramService {
 
     const track = await this.prisma.trackTemplate.findFirst({ where: { id: trackId, active: true }, select: { id: true } });
     if (!track) throw notFound();
-    const circle = await this.prisma.circle.findFirst({ where: { id: circleId, scopeId: this.scopeOf(staff), archivedAt: null }, select: { id: true } });
+    const circle = await this.prisma.circle.findFirst({ where: { id: circleId, ...supervisedCircle(staff.id), archivedAt: null }, select: { id: true } });
     if (!circle) throw notFound();
     await assertTrackFitsCircle(this.prisma, circleId, trackId);
     await this.prisma.circle.update({ where: { id: circleId }, data: { trackTemplateId: trackId } });
@@ -169,7 +168,7 @@ export class SupervisorProgramService {
         finalKind: null,
         ...(filters.days ? { createdAt: { gte: new Date(Date.now() - filters.days * 24 * 60 * 60 * 1000) } } : {}),
         circle: {
-          scopeId: this.scopeOf(staff),
+          ...supervisedCircle(staff.id),
           ...(filters.circleId ? { id: filters.circleId } : {}),
           ...(filters.teacherId ? { teacherId: filters.teacherId } : {}),
         },
@@ -226,7 +225,7 @@ export class SupervisorProgramService {
   async gateReport(staff: StaffActor, filters: { circleId?: string; teacherId?: string; days?: number }) {
     const circles = await this.prisma.circle.findMany({
       where: {
-        scopeId: this.scopeOf(staff),
+        ...supervisedCircle(staff.id),
         archivedAt: null,
         ...(filters.circleId ? { id: filters.circleId } : {}),
         ...(filters.teacherId ? { teacherId: filters.teacherId } : {}),
@@ -254,7 +253,7 @@ export class SupervisorProgramService {
   async activityReport(staff: StaffActor, days: number) {
     const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
     const circles = await this.prisma.circle.findMany({
-      where: { scopeId: this.scopeOf(staff), archivedAt: null },
+      where: { ...supervisedCircle(staff.id), archivedAt: null },
       select: { id: true, name: true, teacher: { select: { id: true, fullName: true } } },
     });
     const ids = circles.map(({ id }) => id);
@@ -297,13 +296,12 @@ export class SupervisorProgramService {
     });
   }
 
-  /** What the administration sent everyone, what reached this scope's tracks, and the scope's own. */
+  /** What the administration sent everyone, what reached tracks, and what reached her circles. */
   async incomingAnnouncements(staff: StaffActor) {
-    const scopeId = this.scopeOf(staff);
     const items = await this.prisma.announcement.findMany({
       where: {
         kind: 'ANNOUNCEMENT',
-        OR: [{ scope: 'ALL' }, { scope: 'TRACK' }, { scopeId }, { circle: { scopeId } }],
+        OR: [{ scope: 'ALL' }, { scope: 'TRACK' }, { supervisorId: staff.id }, { circle: supervisedCircle(staff.id) }],
       },
       orderBy: { createdAt: 'desc' },
       take: 100,
@@ -326,8 +324,4 @@ export class SupervisorProgramService {
     }));
   }
 
-  private scopeOf(staff: StaffActor): string {
-    if (!staff.scopeId) throw new ApiError(403, 'no_scope');
-    return staff.scopeId;
-  }
 }

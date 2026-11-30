@@ -68,14 +68,13 @@ export class AccessTokenGuard implements CanActivate {
 
     // Also checks the session is live, so a reset, a role change or signing out ends it at once.
     const userId = await this.tokens.verifyDashboardAccessToken(token);
-    // The role and scope come from the database, so a change takes effect at once and no token can claim more.
+    // The role comes from the database, so a change takes effect at once and no token can claim more.
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
       select: {
         id: true,
         role: true,
         status: true,
-        scopeId: true,
         rank: { select: { permissions: true, fullAccess: true } },
       },
     });
@@ -85,7 +84,7 @@ export class AccessTokenGuard implements CanActivate {
     // treats them as one. Read on every request, so taking it away takes effect at once.
     if (user.role === 'EMPLOYEE' && actsAsAdmin(user)) {
       if (!roles.includes('ADMIN')) throw new ApiError(403, 'forbidden');
-      request.staff = { id: user.id, role: 'ADMIN', scopeId: null, permissions: [...PERMISSION_KEYS] };
+      request.staff = { id: user.id, role: 'ADMIN', permissions: [...PERMISSION_KEYS] };
       return;
     }
 
@@ -95,7 +94,7 @@ export class AccessTokenGuard implements CanActivate {
       throw new ApiError(403, 'forbidden');
     }
 
-    request.staff = { id: user.id, role: user.role, scopeId: user.scopeId, permissions: granted };
+    request.staff = { id: user.id, role: user.role, permissions: granted };
   }
 
   /**
@@ -105,7 +104,7 @@ export class AccessTokenGuard implements CanActivate {
   private async authorizeImpersonation(request: AuthenticatedRequest, roles: StaffRole[], token: string): Promise<void> {
     const claims = await this.tokens.verifyImpersonationToken(token);
     const [user, actor, sessionLive] = await Promise.all([
-      this.prisma.user.findUnique({ where: { id: claims.userId }, select: { id: true, role: true, status: true, scopeId: true } }),
+      this.prisma.user.findUnique({ where: { id: claims.userId }, select: { id: true, role: true, status: true } }),
       this.prisma.user.findUnique({ where: { id: claims.actorId }, select: ADMIN_LEVEL_SELECT }),
       this.tokens.isFamilyLive(claims.familyId, claims.actorId),
     ]);
@@ -117,6 +116,6 @@ export class AccessTokenGuard implements CanActivate {
     }
     if (!roles.includes(user.role)) throw new ApiError(403, 'forbidden');
 
-    request.staff = { id: user.id, role: user.role, scopeId: user.scopeId, permissions: [], impersonatorId: claims.actorId };
+    request.staff = { id: user.id, role: user.role, permissions: [], impersonatorId: claims.actorId };
   }
 }

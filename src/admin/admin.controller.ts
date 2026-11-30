@@ -19,8 +19,6 @@ import {
   listTransfersSchema,
   type ResetCredentialsDto,
   resetCredentialsSchema,
-  type ScopeDto,
-  scopeSchema,
   type UpdateStaffDto,
   updateStaffSchema,
 } from './admin.schemas.js';
@@ -68,26 +66,6 @@ export class AdminController {
     @Body({ schema: resetCredentialsSchema }) body: ResetCredentialsDto,
   ) {
     return this.admin.resetStaffCredentials(staff, id, body?.password);
-  }
-
-  @Get('scopes')
-  @Permissions(ANY_EMPLOYEE)
-  listScopes() {
-    return this.admin.listScopes();
-  }
-
-  @Post('scopes')
-  createScope(@CurrentStaff() staff: StaffActor, @Body({ schema: scopeSchema }) body: ScopeDto) {
-    return this.admin.createScope(staff, body.name);
-  }
-
-  @Patch('scopes/:id')
-  renameScope(
-    @CurrentStaff() staff: StaffActor,
-    @Param('id', { schema: idSchema }) id: string,
-    @Body({ schema: scopeSchema }) body: ScopeDto,
-  ) {
-    return this.admin.renameScope(staff, id, body.name);
   }
 
   // Other pages pick students from this list.

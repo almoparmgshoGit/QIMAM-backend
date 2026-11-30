@@ -51,7 +51,8 @@ class Client {
 describe('sessions, attendance, certificates', () => {
   let t: TestApp;
   let admin: Agent;
-  let scope: string;
+  /** The supervisor every teacher here is assigned to. */
+  let supervisorId: string | undefined;
   let supervisor: Agent;
   let port: number;
   const agent = (): Agent => request.agent(t.app.getHttpServer()).set('Origin', ORIGIN);
@@ -65,7 +66,7 @@ describe('sessions, attendance, certificates', () => {
 
   async function newStaff(role: 'TEACHER' | 'SUPERVISOR') {
     const email = uniqueEmail();
-    const { body } = await admin.post('/v1/admin/staff').send({ fullName: `${role} اختبار`, email, role, scopeId: scope }).expect(201);
+    const { body } = await admin.post('/v1/admin/staff').send({ fullName: `${role} اختبار`, email, role, supervisorId: role === 'TEACHER' ? supervisorId : undefined }).expect(201);
     const created = body as { staff: { id: string }; setupToken: string };
     await agent().post('/v1/staff/auth/password/set').send({ token: created.setupToken, password: PASSWORD }).expect(204);
     if (role === 'SUPERVISOR') return { id: created.staff.id, client: await enroll(email) };
@@ -139,8 +140,9 @@ describe('sessions, attendance, certificates', () => {
       },
     });
     admin = await enroll(email);
-    scope = ((await admin.post('/v1/admin/scopes').send({ name: `أ ${randomId()}` }).expect(201)).body as { id: string }).id;
-    supervisor = (await newStaff('SUPERVISOR')).client;
+    const created = await newStaff('SUPERVISOR');
+    supervisor = created.client;
+    supervisorId = created.id;
   }, 180_000);
   afterAll(async () => {
     await t.app.close();

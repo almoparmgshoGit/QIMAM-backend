@@ -3,6 +3,7 @@ import type { StaffActor } from '../auth/staff.decorators.js';
 import { ApiError } from '../common/api-error.js';
 import { assertTeacherFitsCircle } from '../common/sections.js';
 import { isUniqueViolation } from '../common/staff-api.js';
+import { supervisedCircle, supervisedTeacher } from '../common/supervision.js';
 import { AuditService } from '../prisma/audit.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { assertStudentFitsCircle, assertTrackFitsCircle } from '../supervisor/circle-track.js';
@@ -37,7 +38,7 @@ type TransferRow = {
 
 const toTransfer = ({ student, ...row }: TransferRow) => ({ ...row, student: { id: student.id, name: student.fullName } });
 
-/** The administration's view of who answers for what: supervisor, scope, teachers, circles, students. */
+/** The administration's view of who answers for what: supervisor, her teachers, their circles and students. */
 @Injectable()
 export class AdminStaffService {
   constructor(
@@ -53,19 +54,11 @@ export class AdminStaffService {
     if (!supervisor) throw notFound();
     const account = toStaff(supervisor);
 
-    // A supervisor without a scope answers for nothing yet, which the page shows rather than treats as an error.
-    const scopeId = account.scope?.id;
-    if (!scopeId) return { account, colleagues: [], stats: null, teachers: [], circles: [], transfers: [], announcements: [] };
-
-    const [overview, colleagues, teachers, transfers, announcements] = await Promise.all([
-      this.supervisors.scopeOverview(scopeId),
+    // A supervisor with no teachers yet answers for nothing, which the page shows as empty.
+    const [overview, teachers, transfers, announcements] = await Promise.all([
+      this.supervisors.supervisorOverview(supervisorId),
       this.prisma.user.findMany({
-        where: { role: 'SUPERVISOR', scopeId, id: { not: supervisorId } },
-        orderBy: { fullName: 'asc' },
-        select: { id: true, fullName: true },
-      }),
-      this.prisma.user.findMany({
-        where: { role: 'TEACHER', scopeId },
+        where: supervisedTeacher(supervisorId),
         orderBy: { fullName: 'asc' },
         select: {
           id: true,
@@ -78,12 +71,12 @@ export class AdminStaffService {
         },
       }),
       this.prisma.transferRequest.findMany({
-        where: { status: { in: [...OPEN_TRANSFER] }, OR: [{ toCircle: { scopeId } }, { fromCircle: { scopeId } }] },
+        where: { status: { in: [...OPEN_TRANSFER] }, OR: [{ toCircle: supervisedCircle(supervisorId) }, { fromCircle: supervisedCircle(supervisorId) }] },
         orderBy: { createdAt: 'desc' },
         select: TRANSFER_SELECT,
       }),
       this.prisma.announcement.findMany({
-        where: { OR: [{ scopeId }, { circle: { scopeId } }] },
+        where: { OR: [{ supervisorId }, { circle: supervisedCircle(supervisorId) }] },
         orderBy: { createdAt: 'desc' },
         take: RECENT_ANNOUNCEMENTS,
         select: {
@@ -99,7 +92,6 @@ export class AdminStaffService {
 
     return {
       account,
-      colleagues: colleagues.map(({ id, fullName }) => ({ id, name: fullName })),
       stats: overview.stats,
       circles: overview.circles,
       teachers: teachers.map(({ id, fullName, status, taughtCircles }) => ({
@@ -118,15 +110,8 @@ export class AdminStaffService {
     if (!teacher) throw notFound();
     const account = toStaff(teacher);
 
-    const [overview, supervisors, transfers] = await Promise.all([
+    const [overview, transfers] = await Promise.all([
       this.supervisors.teacherOverview(teacherId),
-      account.scope
-        ? this.prisma.user.findMany({
-            where: { role: 'SUPERVISOR', scopeId: account.scope.id },
-            orderBy: { fullName: 'asc' },
-            select: { id: true, fullName: true, status: true },
-          })
-        : [],
       this.prisma.transferRequest.findMany({
         where: {
           status: { in: [...OPEN_TRANSFER] },
@@ -139,41 +124,36 @@ export class AdminStaffService {
 
     return {
       account,
-      supervisors: supervisors.map(({ id, fullName, status }) => ({ id, name: fullName, status })),
       ...overview,
       transfers: transfers.map(toTransfer),
     };
   }
 
-  /** Moves a teacher to another supervisor's scope, and her circles and their students with her. */
-  async moveTeacher(admin: StaffActor, teacherId: string, scopeId: string): Promise<void> {
-    await this.accounts.assertScope(scopeId);
-    const teacher = await this.prisma.user.findFirst({ where: { id: teacherId, role: 'TEACHER' }, select: { scopeId: true } });
+  /** Assigns a teacher to a supervisor, or leaves her without one. Her circles and their students go with her. */
+  async moveTeacher(admin: StaffActor, teacherId: string, supervisorId: string | null): Promise<void> {
+    const teacher = await this.prisma.user.findFirst({ where: { id: teacherId, role: 'TEACHER' }, select: { supervisorId: true, section: true } });
     if (!teacher) throw notFound();
-    if (teacher.scopeId === scopeId) return;
+    if (teacher.supervisorId === supervisorId) return;
+    if (supervisorId) await this.accounts.assertSupervisor(supervisorId, teacher.section);
 
-    const [, moved] = await this.prisma.$transaction([
-      this.prisma.user.update({ where: { id: teacherId }, data: { scopeId } }),
-      this.prisma.circle.updateMany({ where: { teacherId, archivedAt: null }, data: { scopeId } }),
-    ]);
-    await this.audit.record(admin, 'teacher.move_scope', { type: 'user', id: teacherId }, { scopeId, circles: moved.count });
+    await this.prisma.user.update({ where: { id: teacherId }, data: { supervisorId } });
+    await this.audit.record(admin, 'teacher.assign_supervisor', { type: 'user', id: teacherId }, { supervisorId });
   }
 
   async updateCircle(admin: StaffActor, circleId: string, dto: UpdateAdminCircleDto): Promise<void> {
     const circle = await this.activeCircle(circleId);
-    const scopeId = dto.scopeId ?? circle.scopeId;
     const teacherId = dto.teacherId === undefined ? circle.teacherId : dto.teacherId;
     const teacherChanged = teacherId !== circle.teacherId;
 
-    if (dto.scopeId) await this.accounts.assertScope(dto.scopeId);
     if (teacherId && teacherChanged) {
-      await this.supervisors.assertAvailableTeacher(scopeId, teacherId);
+      // Any active teacher without a circle. The circle then reaches her supervisor.
+      const teacher = await this.prisma.user.findFirst({
+        where: { id: teacherId, role: 'TEACHER', status: 'ACTIVE' },
+        select: { taughtCircles: { where: { archivedAt: null }, select: { id: true } } },
+      });
+      if (!teacher) throw notFound();
+      if (teacher.taughtCircles.length > 0) throw new ApiError(409, 'teacher_busy');
       await assertTeacherFitsCircle(this.prisma, circleId, teacherId);
-    }
-    // A circle stays in its teacher's scope, so her supervisor can see it.
-    if (teacherId && !teacherChanged && scopeId !== circle.scopeId) {
-      const teacher = await this.prisma.user.findUnique({ where: { id: teacherId }, select: { scopeId: true } });
-      if (teacher?.scopeId !== scopeId) throw new ApiError(409, 'teacher_other_scope');
     }
     if (dto.capacity !== undefined) {
       const size = await this.prisma.circleMembership.count({ where: { circleId, leftAt: null } });
@@ -188,7 +168,7 @@ export class AdminStaffService {
     await this.prisma.$transaction([
       this.prisma.circle.update({
         where: { id: circleId },
-        data: { name: dto.name, capacity: dto.capacity, scopeId, teacherId, trackTemplateId: dto.trackId },
+        data: { name: dto.name, capacity: dto.capacity, teacherId, trackTemplateId: dto.trackId },
       }),
       // The previous teacher can no longer reach these students, so her upcoming sessions can't take place.
       ...(teacherChanged && circle.teacherId
@@ -247,7 +227,7 @@ export class AdminStaffService {
   private async activeCircle(circleId: string) {
     const circle = await this.prisma.circle.findFirst({
       where: { id: circleId, archivedAt: null },
-      select: { id: true, scopeId: true, teacherId: true },
+      select: { id: true, teacherId: true },
     });
     if (!circle) throw notFound();
     return circle;

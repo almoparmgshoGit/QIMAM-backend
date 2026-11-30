@@ -8,7 +8,6 @@ export type StaffRole = Exclude<Role, 'STUDENT'>;
 export interface StaffActor {
   id: string;
   role: StaffRole;
-  scopeId: string | null;
   /** An employee's permissions, from their rank. Empty for every other role. */
   permissions: Permission[];
   /** Set when an admin is using this account from the dashboard. */
@@ -46,7 +45,7 @@ export const actsAsAdmin = (user: { role: Role; rank?: { fullAccess: boolean } |
 /** Read with the account to tell whether it acts as an administrator. */
 export const ADMIN_LEVEL_SELECT = { role: true, status: true, rank: { select: { fullAccess: true } } } as const;
 
-/** Administrators and employees: the administration, which works program-wide and has no scope. */
+/** Administrators and employees: the administration, which works program-wide. */
 export const isAdministrationRole = (role: Role) => role === 'ADMIN' || role === 'EMPLOYEE';
 
 /** The administration acting program-wide: an administrator, or an employee a route let through. */

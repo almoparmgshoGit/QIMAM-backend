@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { z } from 'zod';
 import type { StaffActor } from '../auth/staff.decorators.js';
 import { ApiError } from '../common/api-error.js';
+import { supervisedCircle } from '../common/supervision.js';
 import { assertTrackFitsSection } from '../common/sections.js';
 import { idSchema, isUniqueViolation, phoneField, textField } from '../common/staff-api.js';
 import type { StudentSection } from '../generated/prisma/enums.js';
@@ -45,12 +46,11 @@ export class StudentIntakeService {
     return this.createInCircle(teacher, circleId, dto);
   }
 
-  /** Into a circle of the supervisor's scope. */
+  /** Into a circle of one of the supervisor's teachers. */
   async addBySupervisor(supervisor: StaffActor, dto: IntakeStudentDto) {
-    if (!supervisor.scopeId) throw new ApiError(403, 'no_scope');
     if (!dto.circleId) throw new ApiError(400, 'circle_required');
     const circle = await this.prisma.circle.findFirst({
-      where: { id: dto.circleId, scopeId: supervisor.scopeId, archivedAt: null },
+      where: { id: dto.circleId, ...supervisedCircle(supervisor.id), archivedAt: null },
       select: { id: true },
     });
     if (!circle) throw notFound();

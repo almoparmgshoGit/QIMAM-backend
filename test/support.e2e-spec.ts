@@ -41,11 +41,10 @@ describe('support conversations', () => {
   }
 
   async function createTeacher() {
-    const scope = await admin.post('/v1/admin/scopes').send({ name: `نطاق ${randomId()}` }).expect(201);
     const email = uniqueEmail();
     const { body } = await admin
       .post('/v1/admin/staff')
-      .send({ fullName: 'معلمة', email, role: 'TEACHER', scopeId: (scope.body as { id: string }).id })
+      .send({ fullName: 'معلمة', email, role: 'TEACHER' })
       .expect(201);
     const created = body as { staff: { id: string }; setupToken: string };
     await agent().post('/v1/staff/auth/password/set').send({ token: created.setupToken, password: PASSWORD }).expect(204);

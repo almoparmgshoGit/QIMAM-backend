@@ -72,7 +72,7 @@ export class SupervisorController {
     await this.supervisor.assignStudent(staff, id, body.studentId);
   }
 
-  /** A new student, straight into a circle of the supervisor's scope. She signs in with this number by code. */
+  /** A new student, straight into a circle of one of the supervisor's teachers. She signs in with this number by code. */
   @Post('students')
   addStudent(@CurrentStaff() staff: StaffActor, @Body({ schema: intakeStudentSchema }) body: IntakeStudentDto) {
     return this.intake.addBySupervisor(staff, body);

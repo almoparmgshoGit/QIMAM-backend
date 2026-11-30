@@ -14,7 +14,8 @@ const uniqueEmail = () => `${randomId().replace(/[^A-Za-z0-9]/g, 'x').toLowerCas
 describe('teacher and supervisor against the functional map', () => {
   let t: TestApp;
   let admin: Agent;
-  let scope: string;
+  /** The supervisor every teacher here is assigned to. */
+  let supervisorId: string | undefined;
   let supervisor: Agent;
   const agent = (): Agent => request.agent(t.app.getHttpServer()).set('Origin', ORIGIN);
   const bearer = (token: string) => ({ Authorization: `Bearer ${token}` });
@@ -27,7 +28,7 @@ describe('teacher and supervisor against the functional map', () => {
 
   async function newStaff(role: 'TEACHER' | 'SUPERVISOR') {
     const email = uniqueEmail();
-    const { body } = await admin.post('/v1/admin/staff').send({ fullName: `${role} اختبار`, email, role, scopeId: scope }).expect(201);
+    const { body } = await admin.post('/v1/admin/staff').send({ fullName: `${role} اختبار`, email, role, supervisorId: role === 'TEACHER' ? supervisorId : undefined }).expect(201);
     const created = body as { staff: { id: string }; setupToken: string };
     await agent().post('/v1/staff/auth/password/set').send({ token: created.setupToken, password: PASSWORD }).expect(204);
     if (role === 'SUPERVISOR') return { id: created.staff.id, client: await enroll(email) };
@@ -73,8 +74,9 @@ describe('teacher and supervisor against the functional map', () => {
       },
     });
     admin = await enroll(email);
-    scope = ((await admin.post('/v1/admin/scopes').send({ name: `أ ${randomId()}` }).expect(201)).body as { id: string }).id;
-    supervisor = (await newStaff('SUPERVISOR')).client;
+    const created = await newStaff('SUPERVISOR');
+    supervisor = created.client;
+    supervisorId = created.id;
   }, 180_000);
   afterAll(async () => {
     await t.app.close();
@@ -140,8 +142,8 @@ describe('teacher and supervisor against the functional map', () => {
 
     const pending = (await room.teacher.client.get('/v1/teacher/track-changes').expect(200)).body as { id: string }[];
     expect(pending).toHaveLength(1);
-    const scoped = (await supervisor.get('/v1/supervisor/track-changes').expect(200)).body as { id: string; status: string }[];
-    expect(scoped.find(({ id }) => id === pending[0].id)?.status).toBe('PENDING');
+    const overseen = (await supervisor.get('/v1/supervisor/track-changes').expect(200)).body as { id: string; status: string }[];
+    expect(overseen.find(({ id }) => id === pending[0].id)?.status).toBe('PENDING');
 
     await room.teacher.client.post(`/v1/teacher/track-changes/${pending[0].id}/approve`).expect(204);
     const user = await t.prisma.user.findUniqueOrThrow({ where: { id: room.student.id }, select: { trackTemplateId: true, trackId: true } });
@@ -181,7 +183,7 @@ describe('teacher and supervisor against the functional map', () => {
     expect(await t.prisma.surahGate.count({ where: { studentId: room.student.id, surah: first } })).toBe(0);
   });
 
-  it('opens a student\'s file and record to the supervisor of the scope, and filters the gate report by period', async () => {
+  it('opens a student\'s file and record to the supervisor of the circle, and filters the gate report by period', async () => {
     const room = await classroom();
     await recite(room);
     const file = (await supervisor.get(`/v1/supervisor/students/${room.student.id}`).expect(200)).body as { circle: { id: string } };

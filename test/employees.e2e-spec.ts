@@ -1,7 +1,7 @@
 import argon2 from 'argon2';
 import request from 'supertest';
 import { randomId } from '../src/common/ids.js';
-import { createTestApp, keepStaffSignedIn, type TestApp } from './helpers.js';
+import { createTestApp, keepStaffSignedIn, type TestApp, trackIdOf } from './helpers.js';
 
 const ORIGIN = 'http://localhost:3000';
 const PASSWORD = 'Sturdy-Pass-9271-xyz';
@@ -16,7 +16,8 @@ describe('employees and ranks', () => {
 
   let admin: Agent;
   let adminId: string;
-  let scopeId: string;
+  /** A supervisor that new teachers are assigned to. */
+  let supervisorId: string;
 
   async function loginWithEnrollment(email: string): Promise<Agent> {
     const client = agent();
@@ -51,7 +52,9 @@ describe('employees and ranks', () => {
     });
     adminId = user.id;
     admin = await loginWithEnrollment(email);
-    scopeId = ((await admin.post('/v1/admin/scopes').send({ name: `نطاق ${randomId()}` }).expect(201)).body as { id: string }).id;
+    supervisorId = (
+      (await admin.post('/v1/admin/staff').send({ fullName: 'مشرفة', email: uniqueEmail(), role: 'SUPERVISOR' }).expect(201)).body as { staff: { id: string } }
+    ).staff.id;
   });
   afterAll(async () => {
     await t.app.close();
@@ -87,9 +90,9 @@ describe('employees and ranks', () => {
       const rank = await createRank(['students.manage']);
       await admin
         .post('/v1/admin/staff')
-        .send({ fullName: 'معلمة', email: uniqueEmail(), role: 'TEACHER', scopeId, rankId: rank.id })
+        .send({ fullName: 'معلمة', email: uniqueEmail(), role: 'TEACHER', supervisorId, rankId: rank.id })
         .expect(400);
-      await admin.post('/v1/admin/staff').send({ fullName: 'موظفة', email: uniqueEmail(), role: 'EMPLOYEE', rankId: rank.id, scopeId }).expect(400);
+      await admin.post('/v1/admin/staff').send({ fullName: 'موظفة', email: uniqueEmail(), role: 'EMPLOYEE', rankId: rank.id, supervisorId }).expect(400);
     });
   });
 
@@ -142,7 +145,7 @@ describe('employees and ranks', () => {
       const rank = await createRank(['audit.view', 'reports.view']);
       const { client } = await createEmployee(rank.id);
       const { body } = await client.get('/v1/staff/auth/me').expect(200);
-      expect(body).toMatchObject({ role: 'EMPLOYEE', scope: null, rank: { id: rank.id, name: rank.name } });
+      expect(body).toMatchObject({ role: 'EMPLOYEE', supervisor: null, rank: { id: rank.id, name: rank.name } });
       expect((body as { rank: Rank }).rank.permissions.sort()).toEqual(['audit.view', 'reports.view']);
     });
 
@@ -175,7 +178,7 @@ describe('employees and ranks', () => {
       // What the rank does open: teachers' and supervisors' accounts.
       const { body } = await client
         .post('/v1/admin/staff')
-        .send({ fullName: 'معلمة جديدة', email: uniqueEmail(), role: 'TEACHER', scopeId })
+        .send({ fullName: 'معلمة جديدة', email: uniqueEmail(), role: 'TEACHER', supervisorId })
         .expect(201);
       const teacherId = (body as { staff: { id: string } }).staff.id;
       await client.post(`/v1/staff/auth/impersonate/${teacherId}`).expect(403);
@@ -184,14 +187,15 @@ describe('employees and ranks', () => {
     it('is recorded in the audit log as an employee', async () => {
       const rank = await createRank(['students.manage']);
       const { id, client } = await createEmployee(rank.id);
-      await client.post('/v1/admin/scopes').send({ name: `لا ${randomId()}` }).expect(403);
+      const circle = { name: `حلقة ${randomId().slice(0, 6)}`, trackId: await trackIdOf(t) };
+      await client.post('/v1/admin/circles').send(circle).expect(403);
       await client.get('/v1/admin/students').expect(200);
 
       const before = await t.prisma.auditLog.count({ where: { actorId: id } });
       await admin.patch(`/v1/admin/ranks/${rank.id}`).send({ permissions: ['students.manage', 'accounts.manage'] }).expect(200);
-      await client.post('/v1/admin/scopes').send({ name: `نعم ${randomId()}` }).expect(201);
+      await client.post('/v1/admin/circles').send(circle).expect(201);
       const row = await t.prisma.auditLog.findFirstOrThrow({ where: { actorId: id }, orderBy: { createdAt: 'desc' } });
-      expect(row).toMatchObject({ actorRole: 'EMPLOYEE', action: 'scope.create' });
+      expect(row).toMatchObject({ actorRole: 'EMPLOYEE', action: 'circle.create' });
       expect(await t.prisma.auditLog.count({ where: { actorId: id } })).toBe(before + 1);
     });
 

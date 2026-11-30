@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
+import { supervisedCircle } from '../common/supervision.js';
 import { forSection, hasAlternatives } from '../common/sections.js';
 import { examLabel } from './review-rules.js';
 import { ATTENDANCE_DAY } from '../common/staff-api.js';
@@ -14,7 +15,7 @@ export type Audience =
   | { type: 'ALL' }
   | { type: 'TRACK'; trackTemplateId: string }
   | { type: 'CIRCLE'; circleId: string }
-  | { type: 'SCOPE'; scopeId: string };
+  | { type: 'SCOPE'; supervisorId: string };
 
 const SESSION_NOTICE_MS = 2 * 60 * 60 * 1000;
 const FALLBACK_TIME_ZONE = 'Asia/Riyadh';
@@ -105,7 +106,7 @@ export class NotificationsService {
           ? { ...student, trackTemplateId: audience.trackTemplateId }
           : audience.type === 'CIRCLE'
             ? { ...student, memberships: { some: { leftAt: null, circleId: audience.circleId } } }
-            : { ...student, memberships: { some: { leftAt: null, circle: { scopeId: audience.scopeId } } } };
+            : { ...student, memberships: { some: { leftAt: null, circle: supervisedCircle(audience.supervisorId) } } };
     const rows = await this.prisma.user.findMany({ where, select: { id: true } });
     return rows.map(({ id }) => id);
   }
@@ -199,13 +200,11 @@ export class NotificationsService {
     }
   }
 
-  /** Tells the active supervisors of a scope. */
-  async notifySupervisorsOf(scopeId: string, message: Message): Promise<void> {
-    const supervisors = await this.prisma.user.findMany({
-      where: { role: 'SUPERVISOR', status: 'ACTIVE', scopeId },
-      select: { id: true },
-    });
-    if (supervisors.length > 0) await this.send(supervisors.map(({ id }) => id), message);
+  /** Tells a circle's supervisor, if its teacher has one and she is active. */
+  async notifySupervisor(supervisorId: string | null | undefined, message: Message): Promise<void> {
+    if (!supervisorId) return;
+    const supervisor = await this.prisma.user.findFirst({ where: { id: supervisorId, role: 'SUPERVISOR', status: 'ACTIVE' }, select: { id: true } });
+    if (supervisor) await this.send([supervisor.id], message);
   }
 
   async inbox(userId: string) {

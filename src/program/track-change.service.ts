@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import type { StaffActor } from '../auth/staff.decorators.js';
+import { CIRCLE_SUPERVISOR_SELECT, supervisedCircle } from '../common/supervision.js';
 import { ApiError } from '../common/api-error.js';
 import { assertTrackFitsSection } from '../common/sections.js';
 import { isUniqueViolation } from '../common/staff-api.js';
@@ -109,10 +110,10 @@ export class TrackChangeService {
     return requests.map(({ student, ...request }) => ({ ...request, student: { id: student.id, name: student.fullName } }));
   }
 
-  /** The scope's requests, newest first, so the supervisor sees what is waiting and what was decided. */
-  async forScope(scopeId: string) {
+  /** The requests in a supervisor's circles, newest first, so she sees what is waiting and what was decided. */
+  async forSupervisor(supervisorId: string) {
     const requests = await this.prisma.trackChangeRequest.findMany({
-      where: { circle: { scopeId }, status: { not: 'CANCELLED' } },
+      where: { circle: supervisedCircle(supervisorId), status: { not: 'CANCELLED' } },
       orderBy: { createdAt: 'desc' },
       take: 100,
       select: {
@@ -141,7 +142,7 @@ export class TrackChangeService {
         circleId: true,
         toTrackId: true,
         toTrack: { select: { name: true, active: true, recitationMode: true } },
-        circle: { select: { scopeId: true } },
+        circle: { select: CIRCLE_SUPERVISOR_SELECT },
         student: { select: { section: true } },
       },
     });
@@ -166,7 +167,7 @@ export class TrackChangeService {
 
     if (approve) {
       await this.applyTrack(request.studentId, request.toTrackId, { startNow: false });
-      await this.notifications.notifySupervisorsOf(request.circle.scopeId, {
+      await this.notifications.notifySupervisor(request.circle.teacher?.supervisorId, {
         type: 'GENERAL',
         title: '{{طالب|طالبة}} بانتظار الإسناد',
         body: `تغيّر المسار إلى ${request.toTrack.name}، {{ويحتاج|وتحتاج}} إلى حلقة من هذا المسار.`,
@@ -191,7 +192,7 @@ export class TrackChangeService {
   async moveAfterReview(actor: StaffActor, studentId: string, trackId: string): Promise<void> {
     const membership = await this.prisma.circleMembership.findFirst({
       where: { studentId, leftAt: null },
-      select: { circleId: true, circle: { select: { scopeId: true } } },
+      select: { circleId: true, circle: { select: CIRCLE_SUPERVISOR_SELECT } },
     });
     if (membership) {
       await this.prisma.$transaction([
@@ -203,7 +204,7 @@ export class TrackChangeService {
 
     const track = await this.prisma.trackTemplate.findUniqueOrThrow({ where: { id: trackId }, select: { name: true } });
     if (membership) {
-      await this.notifications.notifySupervisorsOf(membership.circle.scopeId, {
+      await this.notifications.notifySupervisor(membership.circle.teacher?.supervisorId, {
         type: 'GENERAL',
         title: '{{طالب|طالبة}} بانتظار الإسناد',
         body: `{{اجتاز|اجتازت}} المراجعة {{وانتقل|وانتقلت}} إلى ${track.name}، {{ويحتاج|وتحتاج}} إلى حلقة من هذا المسار.`,

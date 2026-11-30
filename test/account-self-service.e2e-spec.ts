@@ -13,7 +13,6 @@ const uniqueEmail = () => `${randomId().replace(/[^A-Za-z0-9]/g, 'x').toLowerCas
 describe('account self-service and adding students from a circle', () => {
   let t: TestApp;
   let admin: Agent;
-  let scope: string;
   const agent = (): Agent => request.agent(t.app.getHttpServer()).set('Origin', ORIGIN);
 
   async function signIn(email: string): Promise<{ client: Agent }> {
@@ -22,9 +21,10 @@ describe('account self-service and adding students from a circle', () => {
     return { client };
   }
 
-  async function newStaff(role: 'TEACHER' | 'SUPERVISOR') {
+  /** A teacher may be assigned to a supervisor. */
+  async function newStaff(role: 'TEACHER' | 'SUPERVISOR', supervisorId?: string) {
     const email = uniqueEmail();
-    const { body } = await admin.post('/v1/admin/staff').send({ fullName: `${role} اختبار`, email, role, scopeId: scope }).expect(201);
+    const { body } = await admin.post('/v1/admin/staff').send({ fullName: `${role} اختبار`, email, role, supervisorId }).expect(201);
     const created = body as { staff: { id: string }; setupToken: string };
     await agent().post('/v1/staff/auth/password/set').send({ token: created.setupToken, password: PASSWORD }).expect(204);
     return { id: created.staff.id, email, ...(await signIn(email)) };
@@ -44,7 +44,6 @@ describe('account self-service and adding students from a circle', () => {
       },
     });
     admin = (await signIn(email)).client;
-    scope = ((await admin.post('/v1/admin/scopes').send({ name: `أ ${randomId()}` }).expect(201)).body as { id: string }).id;
   }, 180_000);
   afterAll(async () => {
     await t.app.close();
@@ -52,10 +51,10 @@ describe('account self-service and adding students from a circle', () => {
   keepStaffSignedIn(() => [admin]);
 
   describe('a teacher or a supervisor adding a student', () => {
-    async function circleWithTeacher(supervisor: Agent) {
-      const teacher = await newStaff('TEACHER');
+    async function circleWithTeacher(supervisor: { id: string; client: Agent }) {
+      const teacher = await newStaff('TEACHER', supervisor.id);
       const { id: circleId } = (
-        await supervisor
+        await supervisor.client
           .post('/v1/supervisor/circles')
           .send({ name: `حلقة ${randomId().slice(0, 6)}`, teacherId: teacher.id, trackId: await trackIdOf(t) })
           .expect(201)
@@ -65,7 +64,7 @@ describe('account self-service and adding students from a circle', () => {
 
     it('puts the teacher’s new student in her circle, on its track, ready to sign in by code', async () => {
       const supervisor = await newStaff('SUPERVISOR');
-      const { teacher, circleId } = await circleWithTeacher(supervisor.client);
+      const { teacher, circleId } = await circleWithTeacher(supervisor);
       const data = student();
       const { id } = (await teacher.client.post('/v1/teacher/students').send(data).expect(201)).body as { id: string };
 
@@ -80,28 +79,31 @@ describe('account self-service and adding students from a circle', () => {
       expect((await lonely.client.post('/v1/teacher/students').send(student()).expect(409)).body).toMatchObject({ code: 'no_circle' });
 
       const supervisor = await newStaff('SUPERVISOR');
-      const { teacher } = await circleWithTeacher(supervisor.client);
-      const { circleId: other } = await circleWithTeacher(supervisor.client);
+      const { teacher } = await circleWithTeacher(supervisor);
+      const { circleId: other } = await circleWithTeacher(supervisor);
       await teacher.client.post('/v1/teacher/students').send({ ...student(), circleId: other }).expect(404);
     });
 
-    it('lets the supervisor add into a circle of her scope only', async () => {
+    it('lets the supervisor add into a circle of her teachers only', async () => {
       const supervisor = await newStaff('SUPERVISOR');
-      const { circleId } = await circleWithTeacher(supervisor.client);
+      const { circleId } = await circleWithTeacher(supervisor);
       expect((await supervisor.client.post('/v1/supervisor/students').send(student()).expect(400)).body).toMatchObject({ code: 'circle_required' });
       const { id } = (await supervisor.client.post('/v1/supervisor/students').send({ ...student(), circleId }).expect(201)).body as { id: string };
       expect(await t.prisma.circleMembership.count({ where: { studentId: id, circleId, leftAt: null } })).toBe(1);
 
-      const otherScope = ((await admin.post('/v1/admin/scopes').send({ name: `ب ${randomId()}` }).expect(201)).body as { id: string }).id;
-      const outsider = (
-        await admin.post('/v1/admin/circles').send({ name: `حلقة ${randomId().slice(0, 6)}`, scopeId: otherScope, trackId: await trackIdOf(t) }).expect(201)
+      // A circle of another supervisor's teacher, and a circle with no teacher at all.
+      const other = await newStaff('SUPERVISOR');
+      const { circleId: othersCircle } = await circleWithTeacher(other);
+      await supervisor.client.post('/v1/supervisor/students').send({ ...student(), circleId: othersCircle }).expect(404);
+      const teacherless = (
+        await admin.post('/v1/admin/circles').send({ name: `حلقة ${randomId().slice(0, 6)}`, trackId: await trackIdOf(t) }).expect(201)
       ).body as { id: string };
-      await supervisor.client.post('/v1/supervisor/students').send({ ...student(), circleId: outsider.id }).expect(404);
+      await supervisor.client.post('/v1/supervisor/students').send({ ...student(), circleId: teacherless.id }).expect(404);
     });
 
     it('keeps no student when the circle is full, and refuses a number already taken', async () => {
       const supervisor = await newStaff('SUPERVISOR');
-      const { teacher, circleId } = await circleWithTeacher(supervisor.client);
+      const { teacher, circleId } = await circleWithTeacher(supervisor);
       await t.prisma.circle.update({ where: { id: circleId }, data: { capacity: 1 } });
       const first = student();
       await teacher.client.post('/v1/teacher/students').send(first).expect(201);

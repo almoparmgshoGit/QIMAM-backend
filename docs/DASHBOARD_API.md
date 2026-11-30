@@ -31,7 +31,7 @@
 |---|---|
 | `POST /staff/auth/refresh` | يجدد الجلسة من الكوكي |
 | `POST /staff/auth/logout` | يسجل الخروج |
-| `GET /staff/auth/me` | `{ id, name, email, role, section, scope, circles, rank, impersonatedBy }`. `section`: `WOMEN` أو `MEN`، وتتبعه صياغة اللوحة. `impersonatedBy`: `{ id, name }` للمديرة الداخلة بالحساب، أو `null` |
+| `GET /staff/auth/me` | `{ id, name, email, role, section, supervisor, circles, rank, impersonatedBy }`. `supervisor`: `{ id, name }` مشرفة المعلمة، أو `null`. `rank.fullAccess`: رتبة بصلاحيات شاملة تعمل مثل الإدارة العامة تمامًا. `section`: `WOMEN` أو `MEN`، وتتبعه صياغة اللوحة. `impersonatedBy`: `{ id, name }` للمديرة الداخلة بالحساب، أو `null` |
 | `POST /staff/auth/password/set` | `{ token, password }` من رابط الإعداد |
 | `POST /staff/auth/password/change` | `{ currentPassword, newPassword }` ويخرج الأجهزة الأخرى. يُرفض بـ 403 من داخل حساب فتحته المديرة |
 | `POST /staff/auth/impersonate/:id` | ADMIN فقط. `{ ticket, expiresAt }`: رابط لمرة واحدة (3 دقائق) لدخول المديرة بحساب معلمة أو مشرفة نشطة دون كلمة مرورها ولا رمز تحققها |
@@ -238,7 +238,7 @@
 
 | المسار | الوظيفة |
 |---|---|
-| `GET /supervisor/home` | `scope` و`stats` و`circles` |
+| `GET /supervisor/home` | `stats` و`circles`: حلقات المعلمات المسندات إليها |
 | `GET /supervisor/circles` | لكل حلقة: `teacher` و`students` و`capacity` و`attendance` و`commitment` و`weeklyRecitations` |
 | `POST /supervisor/circles` | `{ name, teacherId, trackId, capacity? }`. لكل حلقة مسار واحد، وللمسار عدة حلقات حسب عدد الطالبات. الكودان: `teacher_busy` و`unknown_track` |
 | `PATCH /supervisor/circles/:id` | `{ name?, teacherId?, capacity? }`، و`null` في المعلمة يزيلها. عند تغيير المعلمة تُلغى جلسات السابقة القادمة. الأكواد: `teacher_busy` و`capacity_below_students` |
@@ -279,11 +279,10 @@
 | المسار | الوظيفة |
 |---|---|
 | `GET /admin/staff?role&page&limit` | الموظفات |
-| `POST /admin/staff` | `{ fullName, email?, phone?, role, section, scopeId?, circleId?, password? }`. مع `password` تضبط الإدارة كلمة المرور ولا يصدر رابط (اللوحة ترسلها دائمًا)؛ بدونها يعيد `setupToken` يظهر مرة واحدة |
-| `PATCH /admin/staff/:id` | `{ fullName?, scopeId?, status? }` |
+| `POST /admin/staff` | `{ fullName, email?, phone?, role, section, supervisorId?, circleId?, password? }`. `supervisorId` للمعلمة فقط: مشرفة نشطة من القسم نفسه (`unknown_supervisor` و`section_mismatch`). مع `password` تضبط الإدارة كلمة المرور ولا يصدر رابط (اللوحة ترسلها دائمًا)؛ بدونها يعيد `setupToken` يظهر مرة واحدة |
+| `PATCH /admin/staff/:id` | `{ fullName?, email?, phone?, role?, section?, status?, rankId? }`. تحويل مشرفة إلى معلمة يُرفض بـ`supervisor_has_teachers` ما دامت لها معلمات |
 | `POST /admin/staff/:id/reset-credentials` | `{ password? }`. ينهي الجلسات؛ مع `password` تُستبدل كلمة المرور بها، وبدونها تُمسح ويعيد `setupToken` جديدًا |
-| `GET /admin/scopes` و`POST` و`PATCH /admin/scopes/:id` | النطاقات: `{ name }` |
-| `GET /admin/circles` و`POST` | `{ name, scopeId, teacherId?, capacity?, trackId? }` |
+| `GET /admin/circles` و`POST` | `{ name, teacherId?, capacity?, trackId }`. كل حلقة في القائمة معها `supervisor`: مشرفة معلمتها |
 | `GET /admin/students?search&country&trackId&section&status&page&limit` | الطالبات بأرقام مقنّعة. `status`: `active` أو `awaitingAssignment` أو `suspended` |
 | `POST /admin/students` | `{ fullName, phone, country, trackId, section }` |
 | `PATCH /admin/students/:id` | `{ status }` |
@@ -294,15 +293,15 @@
 
 **إدارة المشرفات والمعلمات**
 
-المشرفة مسؤولة عن نطاقها كله، والمعلمة عن حلقتها. وصفوف `GET /admin/staff` فيها أيضًا `circles` و`students` و`teachers` و`supervisors`، ويقبل المسار فلتر `scopeId`.
+تُسند كل معلمة إلى مشرفة، فترى المشرفة معلماتها وحلقاتهن وطالباتهن، والمعلمة مسؤولة عن حلقتها. الحلقة بلا معلمة لا تتبع مشرفة. وصفوف `GET /admin/staff` فيها أيضًا `supervisor` و`circles` و`students` و`teachers`، ويقبل المسار فلتر `supervisorId` (معلمات مشرفة).
 
 | المسار | الوظيفة |
 |---|---|
 | `GET /admin/supervisors/:id` | `account` و`colleagues` و`stats` و`teachers` و`circles` و`transfers` المفتوحة و`announcements`. وبلا نطاق: `stats: null` والقوائم فارغة |
 | `GET /admin/teachers/:id` | `account` و`supervisors` و`stats` و`nextSession` و`circles` و`students` و`transfers` المفتوحة |
 | `PATCH /admin/staff/:id` | يقبل أيضًا `email` و`phone`. الكود: `identity_taken` |
-| `POST /admin/teachers/:id/move` | `{ scopeId }` ينقل المعلمة إلى نطاق آخر مع حلقتها وطالباتها |
-| `PATCH /admin/circles/:id` | `{ name?, capacity?, scopeId?, teacherId?, trackId? }`، و`null` في المعلمة يزيلها، أما المسار فيُستبدل ولا يُزال. عند تغيير المعلمة تُلغى جلسات السابقة القادمة. الأكواد: `teacher_busy` و`teacher_other_scope` و`capacity_below_students` و`unknown_track` و`circle_has_other_track` |
+| `POST /admin/teachers/:id/move` | `{ supervisorId }` يسند المعلمة إلى مشرفة أخرى مع حلقتها وطالباتها، و`null` يتركها بلا مشرفة |
+| `PATCH /admin/circles/:id` | `{ name?, capacity?, teacherId?, trackId? }`، و`null` في المعلمة يزيلها، أما المسار فيُستبدل ولا يُزال. عند تغيير المعلمة تُلغى جلسات السابقة القادمة. الأكواد: `teacher_busy` و`capacity_below_students` و`unknown_track` و`circle_has_other_track` |
 | `DELETE /admin/circles/:id` | أرشفة حلقة فارغة، وتُلغى جلساتها القادمة وطلبات النقل إليها. الكود: `circle_not_empty` |
 | `POST /admin/circles/:id/students` | `{ studentId }`. الأكواد: `circle_full` و`already_assigned` |
 | `DELETE /admin/circles/:id/students/:studentId` | تعود الطالبة إلى انتظار الإسناد وتبقى خطتها، وتُلغى جلساتها القادمة وطلب نقلها المفتوح |

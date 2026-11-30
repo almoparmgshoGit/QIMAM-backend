@@ -18,7 +18,7 @@ import {
 
 const notFound = () => new ApiError(404, 'not_found');
 
-/** What the staff may reach: the students of a teacher's circles, or of a supervisor's scope, as they are now. */
+/** What the staff may reach: the students of a teacher's circles, or of a supervisor's teachers' circles, as they are now. */
 type Reach = Prisma.CircleWhereInput;
 
 const RECORDING_SELECT = {

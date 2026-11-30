@@ -7,6 +7,7 @@ import { CurrentUserId } from '../auth/current-user.decorator.js';
 import { CurrentStaff, Dashboard, Roles, type StaffActor } from '../auth/staff.decorators.js';
 import { ApiError } from '../common/api-error.js';
 import { idSchema } from '../common/staff-api.js';
+import { supervisedCircle } from '../common/supervision.js';
 import {
   type EvaluateRecordingDto,
   evaluateRecordingSchema,
@@ -87,7 +88,7 @@ export class TeacherRecordingsController {
   }
 }
 
-/** The recordings of the students in the supervisor's scope: she can hear and evaluate them as their teacher does. */
+/** The recordings of the students in her teachers' circles: she can hear and evaluate them as their teacher does. */
 @Dashboard()
 @Roles('SUPERVISOR')
 @Controller('supervisor/recordings')
@@ -96,12 +97,12 @@ export class SupervisorRecordingsController {
 
   @Get()
   list(@CurrentStaff() staff: StaffActor, @Query({ schema: listRecordingsSchema }) query: ListRecordingsDto) {
-    return this.recordings.list(scopeReach(staff), query);
+    return this.recordings.list(supervisorReach(staff), query);
   }
 
   @Get(':id/audio')
   async audio(@CurrentStaff() staff: StaffActor, @Param('id', { schema: idSchema }) id: string, @Res({ passthrough: true }) response: Response) {
-    return sendAudio(response, await this.recordings.staffAudio(scopeReach(staff), id));
+    return sendAudio(response, await this.recordings.staffAudio(supervisorReach(staff), id));
   }
 
   @Post(':id/evaluation')
@@ -110,13 +111,10 @@ export class SupervisorRecordingsController {
     @Param('id', { schema: idSchema }) id: string,
     @Body({ schema: evaluateRecordingSchema }) body: EvaluateRecordingDto,
   ) {
-    return this.recordings.evaluate(staff, scopeReach(staff), id, body);
+    return this.recordings.evaluate(staff, supervisorReach(staff), id, body);
   }
 }
 
 const teacherReach = (staff: StaffActor) => ({ teacherId: staff.id, archivedAt: null });
 
-function scopeReach(staff: StaffActor) {
-  if (!staff.scopeId) throw new ApiError(403, 'no_scope');
-  return { scopeId: staff.scopeId, archivedAt: null };
-}
+const supervisorReach = (staff: StaffActor) => ({ ...supervisedCircle(staff.id), archivedAt: null });

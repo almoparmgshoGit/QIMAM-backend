@@ -279,10 +279,9 @@ describe('the student\'s own app data', () => {
       return client;
     };
     const admin = await enroll(adminEmail);
-    const { id: scopeId } = (await admin.post('/v1/admin/scopes').send({ name: `نطاق ${randomId()}` }).expect(201)).body as { id: string };
     const makeTeacher = async () => {
       const email = uniqueEmail();
-      const { body } = await admin.post('/v1/admin/staff').send({ fullName: 'معلمة الحلقة', email, role: 'TEACHER', scopeId }).expect(201);
+      const { body } = await admin.post('/v1/admin/staff').send({ fullName: 'معلمة الحلقة', email, role: 'TEACHER', supervisorId }).expect(201);
       const created = body as { staff: { id: string }; setupToken: string };
       await agent().post('/v1/staff/auth/password/set').send({ token: created.setupToken, password: PASSWORD }).expect(204);
       const client = agent();
@@ -290,7 +289,8 @@ describe('the student\'s own app data', () => {
       return { id: created.staff.id, client };
     };
     const supervisorEmail = uniqueEmail();
-    const { body: supBody } = await admin.post('/v1/admin/staff').send({ fullName: 'مشرفة', email: supervisorEmail, role: 'SUPERVISOR', scopeId }).expect(201);
+    const { body: supBody } = await admin.post('/v1/admin/staff').send({ fullName: 'مشرفة', email: supervisorEmail, role: 'SUPERVISOR' }).expect(201);
+    const supervisorId = (supBody as { staff: { id: string } }).staff.id;
     await agent().post('/v1/staff/auth/password/set').send({ token: (supBody as { setupToken: string }).setupToken, password: PASSWORD }).expect(204);
     const supervisor = await enroll(supervisorEmail);
 

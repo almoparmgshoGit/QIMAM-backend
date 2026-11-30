@@ -348,8 +348,8 @@ model User {
   trackId            TrackId?            @map("track_id")
   trackStart         StabilizationStart? @map("track_start")
   language           Language            @default(AR)
-  /// The supervision scope of a supervisor or teacher. Students have none.
-  scopeId            String?             @map("scope_id") @db.VarChar(32)
+  /// The supervisor a teacher is assigned to. She sees this teacher, her circles and their students.
+  supervisorId       String?             @map("supervisor_id") @db.VarChar(32)
   /// An employee's rank, which says what they may do. Every employee has one, and no one else does.
   rankId             String?             @map("rank_id") @db.VarChar(32)
   section            StudentSection      @default(WOMEN)
@@ -367,63 +367,66 @@ model User {
   createdAt          DateTime            @default(now()) @map("created_at") @db.Timestamptz
   updatedAt          DateTime            @updatedAt @map("updated_at") @db.Timestamptz
 
-  scope                  Scope?                   @relation(fields: [scopeId], references: [id], onDelete: SetNull)
-  rank                   StaffRank?               @relation(fields: [rankId], references: [id], onDelete: Restrict)
-  trackTemplate          TrackTemplate?           @relation(fields: [trackTemplateId], references: [id], onDelete: SetNull)
-  plan                   StudentPlan?
-  dayCompletions         DayCompletion[]
-  reflections            TadabburReflection[]
-  gates                  SurahGate[]              @relation("GateStudent")
-  gatesDecided           SurahGate[]              @relation("GateDecider")
-  skipRequests           SkipRequest[]            @relation("SkipStudent")
-  skipsDecided           SkipRequest[]            @relation("SkipDecider")
-  trackChanges           TrackChangeRequest[]     @relation("TrackChangeStudent")
-  trackChangesDecided    TrackChangeRequest[]     @relation("TrackChangeDecider")
-  gateExceptions         GateException[]          @relation("ExceptionStudent")
-  exceptionsCreated      GateException[]          @relation("ExceptionCreator")
-  stageExams             StageExam[]              @relation("ExamStudent")
-  examsGiven             StageExam[]              @relation("ExamTeacher")
-  practicalsDone         PracticalCompletion[]
-  notifications          Notification[]
-  teacherIncentives      TeacherIncentive[]       @relation("TeacherIncentives")
-  staffCredential        StaffCredential?
-  staffTokens            StaffSecurityToken[]
-  consents               UserConsent[]
-  refreshTokens          RefreshToken[]
-  notificationPrefs      NotificationPreference[]
-  pushDevices            PushDevice[]
-  taughtCircles          Circle[]                 @relation("CircleTeacher")
-  memberships            CircleMembership[]
-  createdTasks           Task[]                   @relation("TaskCreator")
-  assignedTasks          Task[]                   @relation("TaskStudent")
-  transfers              TransferRequest[]        @relation("TransferStudent")
-  transfersRequested     TransferRequest[]        @relation("TransferRequester")
-  taskCompletions        TaskCompletion[]
-  evaluationsGiven       Evaluation[]             @relation("EvaluationTeacher")
-  evaluationsGot         Evaluation[]             @relation("EvaluationStudent")
-  sessionsTaught         LiveSession[]            @relation("SessionTeacher")
-  sessionsAttended       LiveSession[]            @relation("SessionStudent")
-  ismaTurns              IsmaTurn[]               @relation("IsmaTurnStudent")
-  absenceWarnings        AbsenceWarning[]         @relation("WarningStudent")
-  warningsIssued         AbsenceWarning[]         @relation("WarningIssuer")
-  announcements          Announcement[]
-  badges                 StudentBadge[]           @relation("BadgeStudent")
-  badgesAwarded          StudentBadge[]           @relation("BadgeAwarder")
-  admissionTests         AdmissionTest[]          @relation("AdmissionTestStudent")
-  admissionsTesting      AdmissionTest[]          @relation("AdmissionTestTeacher")
-  admissionSlots         AdmissionSlot[]
-  stageSessions          StageExamSession[]       @relation("StageSessionStudent")
-  stageSessionsExamining StageExamSession[]       @relation("StageSessionExaminer")
-  certificates           IssuedCertificate[]      @relation("CertificateStudent")
-  certificatesIssued     IssuedCertificate[]      @relation("CertificateIssuer")
-  recordings             RecitationRecording[]
-  supportTickets         SupportTicket[]          @relation("SupportRequester")
-  supportAssigned        SupportTicket[]          @relation("SupportAssignee")
-  supportMessages        SupportMessage[]         @relation("SupportMessageAuthor")
+  supervisor              User?                    @relation("TeacherSupervisor", fields: [supervisorId], references: [id], onDelete: SetNull)
+  supervisedTeachers      User[]                   @relation("TeacherSupervisor")
+  rank                    StaffRank?               @relation(fields: [rankId], references: [id], onDelete: Restrict)
+  trackTemplate           TrackTemplate?           @relation(fields: [trackTemplateId], references: [id], onDelete: SetNull)
+  plan                    StudentPlan?
+  dayCompletions          DayCompletion[]
+  reflections             TadabburReflection[]
+  gates                   SurahGate[]              @relation("GateStudent")
+  gatesDecided            SurahGate[]              @relation("GateDecider")
+  skipRequests            SkipRequest[]            @relation("SkipStudent")
+  skipsDecided            SkipRequest[]            @relation("SkipDecider")
+  trackChanges            TrackChangeRequest[]     @relation("TrackChangeStudent")
+  trackChangesDecided     TrackChangeRequest[]     @relation("TrackChangeDecider")
+  gateExceptions          GateException[]          @relation("ExceptionStudent")
+  exceptionsCreated       GateException[]          @relation("ExceptionCreator")
+  stageExams              StageExam[]              @relation("ExamStudent")
+  examsGiven              StageExam[]              @relation("ExamTeacher")
+  practicalsDone          PracticalCompletion[]
+  notifications           Notification[]
+  teacherIncentives       TeacherIncentive[]       @relation("TeacherIncentives")
+  staffCredential         StaffCredential?
+  staffTokens             StaffSecurityToken[]
+  consents                UserConsent[]
+  refreshTokens           RefreshToken[]
+  notificationPrefs       NotificationPreference[]
+  pushDevices             PushDevice[]
+  taughtCircles           Circle[]                 @relation("CircleTeacher")
+  memberships             CircleMembership[]
+  createdTasks            Task[]                   @relation("TaskCreator")
+  assignedTasks           Task[]                   @relation("TaskStudent")
+  transfers               TransferRequest[]        @relation("TransferStudent")
+  transfersRequested      TransferRequest[]        @relation("TransferRequester")
+  taskCompletions         TaskCompletion[]
+  evaluationsGiven        Evaluation[]             @relation("EvaluationTeacher")
+  evaluationsGot          Evaluation[]             @relation("EvaluationStudent")
+  sessionsTaught          LiveSession[]            @relation("SessionTeacher")
+  sessionsAttended        LiveSession[]            @relation("SessionStudent")
+  ismaTurns               IsmaTurn[]               @relation("IsmaTurnStudent")
+  absenceWarnings         AbsenceWarning[]         @relation("WarningStudent")
+  warningsIssued          AbsenceWarning[]         @relation("WarningIssuer")
+  announcements           Announcement[]           @relation("AnnouncementAuthor")
+  supervisorAnnouncements Announcement[]           @relation("AnnouncementSupervisor")
+  badges                  StudentBadge[]           @relation("BadgeStudent")
+  badgesAwarded           StudentBadge[]           @relation("BadgeAwarder")
+  admissionTests          AdmissionTest[]          @relation("AdmissionTestStudent")
+  admissionsTesting       AdmissionTest[]          @relation("AdmissionTestTeacher")
+  admissionSlots          AdmissionSlot[]
+  stageSessions           StageExamSession[]       @relation("StageSessionStudent")
+  stageSessionsExamining  StageExamSession[]       @relation("StageSessionExaminer")
+  certificates            IssuedCertificate[]      @relation("CertificateStudent")
+  certificatesIssued      IssuedCertificate[]      @relation("CertificateIssuer")
+  recordings              RecitationRecording[]
+  supportTickets          SupportTicket[]          @relation("SupportRequester")
+  supportAssigned         SupportTicket[]          @relation("SupportAssignee")
+  supportMessages         SupportMessage[]         @relation("SupportMessageAuthor")
 
   @@index([role, status])
   @@index([admissionStatus])
   @@index([rankId])
+  @@index([supervisorId])
   @@map("users")
 }
 
@@ -446,12 +449,12 @@ model StaffRank {
 
 /// Staff only: students have no password. Argon2id hash.
 model StaffCredential {
-  userId              String    @id @map("user_id") @db.VarChar(32)
+  userId            String    @id @map("user_id") @db.VarChar(32)
   /// Null until a password is set, by the administration or through a setup link.
-  passwordHash        String?   @map("password_hash")
-  passwordChangedAt   DateTime  @default(now()) @map("password_changed_at") @db.Timestamptz
-  failedAttempts      Int       @default(0) @map("failed_attempts")
-  lockedUntil         DateTime? @map("locked_until") @db.Timestamptz
+  passwordHash      String?   @map("password_hash")
+  passwordChangedAt DateTime  @default(now()) @map("password_changed_at") @db.Timestamptz
+  failedAttempts    Int       @default(0) @map("failed_attempts")
+  lockedUntil       DateTime? @map("locked_until") @db.Timestamptz
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
@@ -559,22 +562,9 @@ model PushDevice {
 // ---------- Circles ----------
 
 /// A supervisor's area, such as a region. It groups a supervisor's teachers and circles.
-model Scope {
-  id        String   @id @default(nanoid(32)) @db.VarChar(32)
-  name      String   @unique @db.VarChar(80)
-  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
-
-  members       User[]
-  circles       Circle[]
-  announcements Announcement[]
-
-  @@map("scopes")
-}
-
 model Circle {
   id              String    @id @default(nanoid(32)) @db.VarChar(32)
   name            String    @db.VarChar(80)
-  scopeId         String    @map("scope_id") @db.VarChar(32)
   capacity        Int       @default(25) @db.SmallInt
   /// The track this circle presents. Null means no track is set.
   trackTemplateId String?   @map("track_template_id") @db.VarChar(32)
@@ -592,7 +582,6 @@ model Circle {
   trackTemplate TrackTemplate?        @relation(fields: [trackTemplateId], references: [id], onDelete: SetNull)
   stageExams    StageExam[]
   stageSessions StageExamSession[]
-  scope         Scope                 @relation(fields: [scopeId], references: [id], onDelete: Restrict)
   memberships   CircleMembership[]
   tasks         Task[]
   sessions      LiveSession[]
@@ -605,7 +594,6 @@ model Circle {
   recordings    RecitationRecording[]
 
   @@index([teacherId])
-  @@index([scopeId])
   @@map("circles")
 }
 
@@ -920,7 +908,8 @@ model Announcement {
   endsAt          DateTime?         @map("ends_at") @db.Timestamptz
   /// How many students an alert reached.
   recipients      Int?
-  scopeId         String?           @map("scope_id") @db.VarChar(32)
+  /// For SCOPE: the supervisor whose teachers' circles it reaches.
+  supervisorId    String?           @map("supervisor_id") @db.VarChar(32)
   circleId        String?           @map("circle_id") @db.VarChar(32)
   authorId        String?           @map("author_id") @db.VarChar(32)
   title           String            @db.VarChar(160)
@@ -928,13 +917,13 @@ model Announcement {
   publishedAt     DateTime?         @map("published_at") @db.Timestamptz
   createdAt       DateTime          @default(now()) @map("created_at") @db.Timestamptz
 
-  targetScope Scope?         @relation(fields: [scopeId], references: [id], onDelete: Cascade)
-  track       TrackTemplate? @relation(fields: [trackTemplateId], references: [id], onDelete: Cascade)
-  circle      Circle?        @relation(fields: [circleId], references: [id], onDelete: Cascade)
-  author      User?          @relation(fields: [authorId], references: [id], onDelete: SetNull)
+  supervisor User?          @relation("AnnouncementSupervisor", fields: [supervisorId], references: [id], onDelete: Cascade)
+  track      TrackTemplate? @relation(fields: [trackTemplateId], references: [id], onDelete: Cascade)
+  circle     Circle?        @relation(fields: [circleId], references: [id], onDelete: Cascade)
+  author     User?          @relation("AnnouncementAuthor", fields: [authorId], references: [id], onDelete: SetNull)
 
   @@index([scope, publishedAt])
-  @@index([scopeId, publishedAt])
+  @@index([supervisorId, publishedAt])
   @@index([circleId, publishedAt])
   @@map("announcements")
 }
@@ -1088,15 +1077,15 @@ model TrackTemplate {
   createdAt         DateTime          @default(now()) @map("created_at") @db.Timestamptz
   updatedAt         DateTime          @updatedAt @map("updated_at") @db.Timestamptz
 
-  students      User[]
-  circles       Circle[]
-  plans         StudentPlan[]
-  announcements Announcement[]
-  certificates  CertificateTemplate[]
-  changesFrom   TrackChangeRequest[]  @relation("TrackChangeFrom")
-  changesTo     TrackChangeRequest[]  @relation("TrackChangeTo")
-  reviewNextTrack TrackTemplate?      @relation("ReviewNextTrack", fields: [reviewNextTrackId], references: [id], onDelete: SetNull)
-  reviewFrom      TrackTemplate[]     @relation("ReviewNextTrack")
+  students        User[]
+  circles         Circle[]
+  plans           StudentPlan[]
+  announcements   Announcement[]
+  certificates    CertificateTemplate[]
+  changesFrom     TrackChangeRequest[]  @relation("TrackChangeFrom")
+  changesTo       TrackChangeRequest[]  @relation("TrackChangeTo")
+  reviewNextTrack TrackTemplate?        @relation("ReviewNextTrack", fields: [reviewNextTrackId], references: [id], onDelete: SetNull)
+  reviewFrom      TrackTemplate[]       @relation("ReviewNextTrack")
 
   @@map("track_templates")
 }
@@ -1291,17 +1280,17 @@ model GateException {
 }
 
 model StageExam {
-  id        String   @id @default(nanoid(32)) @db.VarChar(32)
-  studentId String   @map("student_id") @db.VarChar(32)
-  teacherId String?  @map("teacher_id") @db.VarChar(32)
-  circleId  String?  @map("circle_id") @db.VarChar(32)
+  id        String           @id @default(nanoid(32)) @db.VarChar(32)
+  studentId String           @map("student_id") @db.VarChar(32)
+  teacherId String?          @map("teacher_id") @db.VarChar(32)
+  circleId  String?          @map("circle_id") @db.VarChar(32)
   /// 0 for a review track's final test.
-  stage     Int      @db.SmallInt
+  stage     Int              @db.SmallInt
   /// Set for a review track's final test.
   finalKind ReviewFinalKind? @map("final_kind")
-  score     Decimal  @db.Decimal(4, 1)
+  score     Decimal          @db.Decimal(4, 1)
   passed    Boolean
-  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  createdAt DateTime         @default(now()) @map("created_at") @db.Timestamptz
 
   student User              @relation("ExamStudent", fields: [studentId], references: [id], onDelete: Cascade)
   teacher User?             @relation("ExamTeacher", fields: [teacherId], references: [id], onDelete: SetNull)

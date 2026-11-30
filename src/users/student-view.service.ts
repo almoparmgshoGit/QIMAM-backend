@@ -600,7 +600,7 @@ export class StudentViewService {
       where: { id: studentId },
       select: {
         trackTemplateId: true,
-        memberships: { where: { leftAt: null }, select: { circleId: true, circle: { select: { scopeId: true } } } },
+        memberships: { where: { leftAt: null }, select: { circleId: true } },
       },
     });
     const membership = student.memberships.at(0);
@@ -614,7 +614,8 @@ export class StudentViewService {
           ...(membership
             ? [
                 { scope: 'CIRCLE' as const, circleId: membership.circleId },
-                { scope: 'SCOPE' as const, scopeId: membership.circle.scopeId },
+                // What the supervisor of the circle's teacher sent her circles.
+                { scope: 'SCOPE' as const, supervisor: { supervisedTeachers: { some: { taughtCircles: { some: { id: membership.circleId } } } } } },
               ]
             : []),
         ],

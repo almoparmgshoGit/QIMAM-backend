@@ -34,7 +34,7 @@ export class AdminStaffController {
     @Param('id', { schema: idSchema }) id: string,
     @Body({ schema: moveTeacherSchema }) body: MoveTeacherDto,
   ) {
-    await this.staff.moveTeacher(admin, id, body.scopeId);
+    await this.staff.moveTeacher(admin, id, body.supervisorId);
   }
 
   @Patch('circles/:id')

@@ -278,13 +278,13 @@ export class StudentProgramService {
     await this.prisma.notification.updateMany({ where: { id, userId: studentId, readAt: null }, data: { readAt: new Date() } });
   }
 
-  /** What's showing now for this student's track, circle and scope. */
+  /** What's showing now for this student's track, circle and supervisor. */
   async announcements(studentId: string) {
     const student = await this.prisma.user.findUniqueOrThrow({
       where: { id: studentId },
       select: {
         trackTemplateId: true,
-        memberships: { where: { leftAt: null }, select: { circleId: true, circle: { select: { scopeId: true } } } },
+        memberships: { where: { leftAt: null }, select: { circleId: true } },
       },
     });
     const membership = student.memberships.at(0);
@@ -298,7 +298,8 @@ export class StudentProgramService {
           ...(membership
             ? [
                 { scope: 'CIRCLE' as const, circleId: membership.circleId },
-                { scope: 'SCOPE' as const, scopeId: membership.circle.scopeId },
+                // What the supervisor of the circle's teacher sent her circles.
+                { scope: 'SCOPE' as const, supervisor: { supervisedTeachers: { some: { taughtCircles: { some: { id: membership.circleId } } } } } },
               ]
             : []),
         ],

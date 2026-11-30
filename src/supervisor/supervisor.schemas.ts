@@ -12,8 +12,8 @@ export const createCircleSchema = z.strictObject({
 export type CreateCircleDto = z.infer<typeof createCircleSchema>;
 
 export const updateCircleSchema = z
-  // A null teacher leaves the circle without one, which frees her to take another circle.
-  .strictObject({ name: textField(80).optional(), teacherId: idSchema.nullable().optional(), capacity: capacity.optional() })
+  // A supervisor's circle always has a teacher: without one it would leave her oversight.
+  .strictObject({ name: textField(80).optional(), teacherId: idSchema.optional(), capacity: capacity.optional() })
   .refine((value) => Object.keys(value).length > 0, 'nothing to update');
 export type UpdateCircleDto = z.infer<typeof updateCircleSchema>;
 

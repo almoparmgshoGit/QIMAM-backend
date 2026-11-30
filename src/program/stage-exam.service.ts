@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { isAdministration, type StaffActor } from '../auth/staff.decorators.js';
+import { CIRCLE_SUPERVISOR_SELECT, supervisedCircle } from '../common/supervision.js';
 import { ApiError } from '../common/api-error.js';
 import { SURAH_PAGES } from '../common/mushaf.js';
 import { seventhOf, seventhsFinished, surahsOfSeventh } from '../common/sevenths.js';
@@ -125,7 +126,7 @@ function describeItems(items: ItemRow[], rules: ScoringRules) {
 
 /**
  * The live test of each seventh of the Quran. The program opens one when a student finishes a seventh, and tells
- * the examiner (the circle's teacher by default) and the scope's supervisors. The time is set by whoever the
+ * the examiner (the circle's teacher by default) and the circle's supervisor. The time is set by whoever the
  * settings name, the examiner tests the student alone in a voice room, and records the result. A failed try opens
  * a retake. A track may hold back new memorization until the exam is passed.
  */
@@ -170,7 +171,7 @@ export class StageExamService {
 
     const membership = await this.prisma.circleMembership.findFirst({
       where: { studentId, leftAt: null },
-      select: { circle: { select: { id: true, teacherId: true, scopeId: true } } },
+      select: { circle: { select: { id: true, teacherId: true, ...CIRCLE_SUPERVISOR_SELECT } } },
     });
     const circle = membership?.circle ?? null;
     // A final exam is given by whoever the supervisor picks. Everything else goes to the circle's teacher by default.
@@ -209,7 +210,7 @@ export class StageExamService {
       });
     }
     if (circle) {
-      await this.notifications.notifySupervisorsOf(circle.scopeId, {
+      await this.notifications.notifySupervisor(circle.teacher?.supervisorId, {
         type: 'GENERAL',
         title: finalKind ? `طلب ${label}` : retake ? 'إعادة اختبار مرحلي' : 'اختبار مرحلي جديد',
         body: `${student.fullName} · ${label}${examiner ? '' : ' · بلا {{معلم|معلمة}} {{يختبره|يختبرها}}'}`,
@@ -221,9 +222,9 @@ export class StageExamService {
 
   // ---------- Supervisor and administration ----------
 
-  /** A supervisor sees her scope's exams. The administration sees all. */
+  /** A supervisor sees the exams of her teachers' circles. The administration sees all. */
   private inReach(staff: StaffActor): Prisma.StageExamSessionWhereInput {
-    return isAdministration(staff) ? {} : { circle: { scopeId: staff.scopeId ?? '' } };
+    return isAdministration(staff) ? {} : { circle: supervisedCircle(staff.id) };
   }
 
   /** Open exams, those waiting for a time first. Or the finished and cancelled ones, newest first. */
@@ -252,14 +253,14 @@ export class StageExamService {
     };
   }
 
-  /** Teachers who may examine: the supervisor's own scope's. The administration sees every active teacher. */
+  /** Teachers who may examine: those assigned to the supervisor. The administration sees every active teacher. */
   async examiners(staff: StaffActor) {
     const rows = await this.prisma.user.findMany({
-      where: { role: 'TEACHER', status: 'ACTIVE', ...(isAdministration(staff) ? {} : { scopeId: staff.scopeId ?? '' }) },
+      where: { role: 'TEACHER', status: 'ACTIVE', ...(isAdministration(staff) ? {} : { supervisorId: staff.id }) },
       orderBy: { fullName: 'asc' },
-      select: { id: true, fullName: true, section: true, scope: { select: { name: true } } },
+      select: { id: true, fullName: true, section: true, supervisor: { select: { fullName: true } } },
     });
-    return rows.map((row) => ({ id: row.id, name: row.fullName, section: row.section, scope: row.scope?.name ?? null }));
+    return rows.map((row) => ({ id: row.id, name: row.fullName, section: row.section, supervisor: row.supervisor?.fullName ?? null }));
   }
 
   /** Picks the examiner, the circle's teacher or another, and sets or moves the time. An exam in progress can't move. */
@@ -273,7 +274,7 @@ export class StageExamService {
         select: { status: true, stage: true, finalKind: true, examinerId: true, studentId: true, student: { select: { fullName: true, section: true, timeZone: true } } },
       }),
       this.prisma.user.findFirst({
-        where: { id: examinerId, role: 'TEACHER', status: 'ACTIVE', ...(isAdministration(staff) ? {} : { scopeId: staff.scopeId ?? '' }) },
+        where: { id: examinerId, role: 'TEACHER', status: 'ACTIVE', ...(isAdministration(staff) ? {} : { supervisorId: staff.id }) },
         select: { id: true, section: true },
       }),
     ]);
@@ -382,7 +383,7 @@ export class StageExamService {
       if (count !== 1) throw await this.stateError(teacher, sessionId);
       return tx.stageExamSession.findUniqueOrThrow({
         where: { id: sessionId },
-        select: { ...SESSION_SELECT, studentId: true, circle: { select: { scopeId: true } }, student: { select: { fullName: true, timeZone: true } } },
+        select: { ...SESSION_SELECT, studentId: true, circle: { select: CIRCLE_SUPERVISOR_SELECT }, student: { select: { fullName: true, timeZone: true } } },
       });
     });
 
@@ -394,7 +395,7 @@ export class StageExamService {
       dedupeKey: `stage-exam-time:${sessionId}:${at.getTime()}`,
     });
     if (row.circle) {
-      await this.notifications.notifySupervisorsOf(row.circle.scopeId, {
+      await this.notifications.notifySupervisor(row.circle.teacher?.supervisorId, {
         type: 'GENERAL',
         title: 'تحدد موعد اختبار مرحلي',
         body: `${row.student.fullName} · ${label} · ${formatTime(at, null)}`,
@@ -545,7 +546,7 @@ export class StageExamService {
         finalKind: true,
         status: true,
         student: { select: { fullName: true } },
-        circle: { select: { teacherId: true, scopeId: true } },
+        circle: { select: { teacherId: true, ...CIRCLE_SUPERVISOR_SELECT } },
         items: ITEMS_SELECT,
       },
     });
@@ -593,7 +594,7 @@ export class StageExamService {
       dedupeKey: `stage-exam-result:${exam.id}`,
     };
     if (session.circle?.teacherId && session.circle.teacherId !== teacher.id) await this.notifications.send([session.circle.teacherId], staffMessage);
-    if (session.circle) await this.notifications.notifySupervisorsOf(session.circle.scopeId, staffMessage);
+    if (session.circle) await this.notifications.notifySupervisor(session.circle.teacher?.supervisorId, staffMessage);
     await this.audit.record(teacher, 'stage_exam.result', { type: 'student', id: session.studentId }, { sessionId, stage: session.stage, score });
 
     if (!passed && !session.finalKind) await this.open(session.studentId, session.stage, true, teacher.id);
@@ -697,13 +698,13 @@ export class StageExamService {
       return tx.stageExamSession.update({
         where: { id: sessionId },
         data: { scheduledAt: slot.startsAt, status: 'SCHEDULED' },
-        select: { ...SESSION_SELECT, student: { select: { fullName: true } }, circle: { select: { scopeId: true } } },
+        select: { ...SESSION_SELECT, student: { select: { fullName: true } }, circle: { select: CIRCLE_SUPERVISOR_SELECT } },
       });
     });
 
     const body = `${booked.student.fullName} · ${examLabel(booked.stage, booked.finalKind)} · ${formatTime(booked.scheduledAt!, null)}`;
     if (booked.examiner) await this.notifications.send([booked.examiner.id], { type: 'GENERAL', title: 'حُجز موعد اختبار مرحلي', body });
-    if (booked.circle) await this.notifications.notifySupervisorsOf(booked.circle.scopeId, { type: 'GENERAL', title: 'حُجز موعد اختبار مرحلي', body });
+    if (booked.circle) await this.notifications.notifySupervisor(booked.circle.teacher?.supervisorId, { type: 'GENERAL', title: 'حُجز موعد اختبار مرحلي', body });
     const { student: _student, circle: _circle, ...session } = booked;
     return toSession(session);
   }

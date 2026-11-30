@@ -33,11 +33,10 @@ export class SupervisorProgramController {
     private readonly trackChanges: TrackChangeService,
   ) {}
 
-  /** Track changes asked for in the scope's circles, and who still waits to be placed. */
+  /** Track changes asked for in the supervisor's circles, and who still waits to be placed. */
   @Get('track-changes')
   listTrackChanges(@CurrentStaff() staff: StaffActor) {
-    if (!staff.scopeId) throw new ApiError(403, 'no_scope');
-    return this.trackChanges.forScope(staff.scopeId);
+    return this.trackChanges.forSupervisor(staff.id);
   }
 
   @Get('plans')

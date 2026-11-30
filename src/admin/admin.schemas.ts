@@ -6,8 +6,6 @@ import { idSchema, pageFields, phoneField, textField } from '../common/staff-api
 
 const accountStatus = z.enum(['ACTIVE', 'SUSPENDED']);
 const staffRole = z.enum(['TEACHER', 'SUPERVISOR', 'ADMIN', 'EMPLOYEE']);
-/** The administration works program-wide, so it has no scope. */
-const hasNoScope = (role: z.infer<typeof staffRole>) => role === 'ADMIN' || role === 'EMPLOYEE';
 const capacity = z.number().int().min(1).max(200);
 /** Men teach and supervise the men's section, and women the women's. */
 const section = z.enum(['WOMEN', 'MEN']);
@@ -25,18 +23,16 @@ export const createStaffSchema = z
     role: staffRole,
     // The column's own default, for clients that predate the men's section.
     section: section.default('WOMEN'),
-    scopeId: idSchema.optional(),
-    /** A free circle in the scope for a new teacher to take. */
+    /** A teacher's supervisor. She may start without one and be assigned later. */
+    supervisorId: idSchema.optional(),
+    /** A free circle for a new teacher to take. */
     circleId: idSchema.optional(),
     /** An employee's rank. */
     rankId: idSchema.optional(),
     /** Set by the administration, who hands it to the account holder. Without it a one-time setup link is issued instead. */
     password: passwordSchema.optional(),
   })
-  .refine((value) => hasNoScope(value.role) === (value.scopeId === undefined), {
-    message: 'teachers and supervisors need a scope, and the administration has none',
-    path: ['scopeId'],
-  })
+  .refine((value) => !value.supervisorId || value.role === 'TEACHER', { message: 'only a teacher has a supervisor', path: ['supervisorId'] })
   .refine((value) => (value.role === 'EMPLOYEE') === (value.rankId !== undefined), {
     message: 'an employee needs a rank, and no one else has one',
     path: ['rankId'],
@@ -58,7 +54,6 @@ export const updateStaffSchema = z
     /** Between teacher and supervisor only. An administrator's role is not changed here. */
     role: z.enum(['TEACHER', 'SUPERVISOR']).optional(),
     section: section.optional(),
-    scopeId: idSchema.optional(),
     status: accountStatus.optional(),
     /** An employee's rank. Only an administrator changes it. */
     rankId: idSchema.optional(),
@@ -85,16 +80,14 @@ export type UpdateRankDto = z.infer<typeof updateRankSchema>;
 export const listStaffSchema = z.strictObject({
   ...pageFields,
   role: staffRole.optional(),
-  scopeId: idSchema.optional(),
+  /** The teachers assigned to this supervisor. */
+  supervisorId: idSchema.optional(),
   status: accountStatus.optional(),
   section: section.optional(),
   /** Matches the name, email or phone. */
   search: z.string().trim().max(120).optional(),
 });
 export type ListStaffDto = z.infer<typeof listStaffSchema>;
-
-export const scopeSchema = z.strictObject({ name: textField(80) });
-export type ScopeDto = z.infer<typeof scopeSchema>;
 
 export const listStudentsSchema = z.strictObject({
   ...pageFields,
@@ -120,7 +113,6 @@ export type CreateStudentDto = z.infer<typeof createStudentSchema>;
 
 export const createCircleSchema = z.strictObject({
   name: textField(80),
-  scopeId: idSchema,
   teacherId: idSchema.optional(),
   capacity: capacity.optional(),
   trackId: idSchema,
@@ -131,7 +123,6 @@ export type CreateAdminCircleDto = z.infer<typeof createCircleSchema>;
 export const updateCircleSchema = z
   .strictObject({
     name: textField(80).optional(),
-    scopeId: idSchema.optional(),
     teacherId: idSchema.nullable().optional(),
     capacity: capacity.optional(),
     trackId: idSchema.optional(),
@@ -139,7 +130,8 @@ export const updateCircleSchema = z
   .refine((value) => Object.keys(value).length > 0, 'nothing to update');
 export type UpdateAdminCircleDto = z.infer<typeof updateCircleSchema>;
 
-export const moveTeacherSchema = z.strictObject({ scopeId: idSchema });
+/** Assigns a teacher to a supervisor, or with null leaves her without one. Her circles and students go with her. */
+export const moveTeacherSchema = z.strictObject({ supervisorId: idSchema.nullable() });
 export type MoveTeacherDto = z.infer<typeof moveTeacherSchema>;
 
 /** Anything the administration can correct on a student's account. A new track restarts the plan on it. */

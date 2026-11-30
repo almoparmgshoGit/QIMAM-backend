@@ -204,7 +204,79 @@ ufw allow 49152:65535/udp
 systemctl enable --now coturn
 ```
 
-## 7.1 إشعارات موقع الطالبات (Web Push)
+## 7.1 الغرف الصوتية الجماعية (LiveKit)
+
+لدروس التدبر وتصحيح التلاوة. يشتغل على نفس السيرفر وبيوصله الناس عن طريق `wss://qimam1.tech/livekit`، من غير دومين فرعي. كله كـ root.
+
+**١. التثبيت والمفاتيح**
+
+```bash
+curl -sSL https://get.livekit.io | bash
+livekit-server generate-keys     # بيطبع API Key و API Secret، احتفظ بيهم
+```
+
+**٢. الإعداد** في `/etc/livekit.yaml`. نطاق المنافذ 40000–48000 مختار عشان ما يتعارضش مع coturn (49152–65535):
+
+```yaml
+port: 7880
+rtc:
+  tcp_port: 7881
+  port_range_start: 40000
+  port_range_end: 48000
+  use_external_ip: true
+keys:
+  API_KEY_هنا: API_SECRET_هنا
+logging:
+  level: info
+```
+
+**٣. تشغيله كخدمة** في `/etc/systemd/system/livekit.service`:
+
+```ini
+[Unit]
+Description=LiveKit server
+After=network.target
+
+[Service]
+ExecStart=/usr/local/bin/livekit-server --config /etc/livekit.yaml
+Restart=always
+RestartSec=3
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+systemctl daemon-reload && systemctl enable --now livekit
+systemctl status livekit         # لازم يبقى active (running)
+```
+
+**٤. الجدار الناري.** المنفذ 7880 يفضل مقفول من بره، Nginx بس اللي بيوصله:
+
+```bash
+ufw allow 7881/tcp
+ufw allow 40000:48000/udp
+```
+
+لو جدار hPanel مفعّل، افتح نفس المنافذ فيه كمان.
+
+**٥. Nginx.** في `/etc/nginx/sites-available/qimam-api` حط بلوك `location /livekit/` (موجود في `deploy/nginx-qimam-api.conf`) جوه بلوك `server` اللي فيه `listen 443`، قبل `location /`، وبعدين:
+
+```bash
+nginx -t && systemctl reload nginx
+curl https://qimam1.tech/livekit/    # لازم يرد OK
+```
+
+**٦. `.env` الباك إند**، وبعدها `pm2 reload qimam-api --update-env`:
+
+```
+LIVEKIT_URL="wss://qimam1.tech/livekit"
+LIVEKIT_API_KEY="..."
+LIVEKIT_API_SECRET="..."
+```
+
+## 7.2 إشعارات موقع الطالبات (Web Push)
 
 مرة واحدة بس، كـ qimam:
 

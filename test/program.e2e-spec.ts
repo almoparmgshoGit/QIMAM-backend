@@ -17,8 +17,9 @@ const dateOnly = (daysFromToday: number) => new Date(Date.now() + daysFromToday 
 describe('program', () => {
   let t: TestApp;
   let admin: Agent;
-  let scopeA: string;
-  let scopeB: string;
+  /** The supervisors' ids: a teacher is assigned to one of them. */
+  let supervisorAId: string;
+  let supervisorBId: string;
   let supervisorA: Agent;
   let supervisorB: Agent;
   const agent = (): Agent => request.agent(t.app.getHttpServer()).set('Origin', ORIGIN);
@@ -29,9 +30,9 @@ describe('program', () => {
     return client;
   }
 
-  async function newStaff(role: 'TEACHER' | 'SUPERVISOR', scopeId: string, section: 'WOMEN' | 'MEN' = 'WOMEN') {
+  async function newStaff(role: 'TEACHER' | 'SUPERVISOR', supervisorId?: string, section: 'WOMEN' | 'MEN' = 'WOMEN') {
     const email = uniqueEmail();
-    const { body } = await admin.post('/v1/admin/staff').send({ fullName: `${role} اختبار`, email, role, scopeId, section }).expect(201);
+    const { body } = await admin.post('/v1/admin/staff').send({ fullName: `${role} اختبار`, email, role, supervisorId, section }).expect(201);
     const created = body as { staff: { id: string }; setupToken: string };
     await agent().post('/v1/staff/auth/password/set').send({ token: created.setupToken, password: PASSWORD }).expect(204);
     if (role === 'SUPERVISOR') return { id: created.staff.id, client: await enroll(email), email };
@@ -58,9 +59,9 @@ describe('program', () => {
     });
   }
 
-  /** A teacher and circle in scope A, with one student on a plan. */
+  /** A teacher of supervisor A and her circle, with one student on a plan. */
   async function classroom() {
-    const teacher = await newStaff('TEACHER', scopeA);
+    const teacher = await newStaff('TEACHER', supervisorAId);
     const { id: circleId } = (await supervisorA.post('/v1/supervisor/circles').send({ name: `حلقة ${randomId().slice(0, 6)}`, teacherId: teacher.id, trackId: await trackIdOf(t) }).expect(201)).body as { id: string };
     const student = await newStudent();
     await supervisorA.post(`/v1/supervisor/circles/${circleId}/students`).send({ studentId: student.id }).expect(204);
@@ -102,10 +103,12 @@ describe('program', () => {
       },
     });
     admin = await enroll(email);
-    scopeA = ((await admin.post('/v1/admin/scopes').send({ name: `أ ${randomId()}` }).expect(201)).body as { id: string }).id;
-    scopeB = ((await admin.post('/v1/admin/scopes').send({ name: `ب ${randomId()}` }).expect(201)).body as { id: string }).id;
-    supervisorA = (await newStaff('SUPERVISOR', scopeA)).client;
-    supervisorB = (await newStaff('SUPERVISOR', scopeB)).client;
+    const a = await newStaff('SUPERVISOR');
+    const b = await newStaff('SUPERVISOR');
+    supervisorA = a.client;
+    supervisorAId = a.id;
+    supervisorB = b.client;
+    supervisorBId = b.id;
   }, 180_000);
   afterAll(async () => {
     await t.app.close();
@@ -580,7 +583,7 @@ describe('program', () => {
       expect(plan.logs.map(({ unitIndex }) => unitIndex)).toEqual([0]);
     });
 
-    it('lets a supervisor set a circle\'s track only while allowed, and only in scope', async () => {
+    it('lets a supervisor set a circle\'s track only while allowed, and only for her teachers\' circles', async () => {
       const room = await classroom();
       const { canEdit } = (await supervisorA.get('/v1/supervisor/templates').expect(200)).body as { canEdit: boolean };
       expect(canEdit).toBe(true);
@@ -820,7 +823,7 @@ describe('program', () => {
         await admin.post(`/v1/admissions/${student.id}/decision`).send({ accepted: true, score: 8, note: null }).expect(204);
         expect(await t.prisma.studentPlan.count({ where: { studentId: student.id } })).toBe(1);
         await admin.post(`/v1/admissions/${student.id}/decision`).send({ accepted: false, score: 1, note: null }).expect(404);
-        const teacher = await newStaff('TEACHER', scopeA);
+        const teacher = await newStaff('TEACHER', supervisorAId);
         await teacher.client.get('/v1/admissions').expect(403);
       } finally {
         await setAdmission(false);
@@ -884,8 +887,8 @@ describe('program', () => {
       try {
         const student = await newStudent();
         const other = await newStudent();
-        const teacher = await newStaff('TEACHER', scopeA);
-        const outsider = await newStaff('TEACHER', scopeB);
+        const teacher = await newStaff('TEACHER', supervisorAId);
+        const outsider = await newStaff('TEACHER', supervisorBId);
         const me = (path: string) => t.http().get(path).set(bearer(student.accessToken));
 
         const teachers = (await supervisorA.get('/v1/admissions/teachers').expect(200)).body as { id: string }[];
@@ -1035,7 +1038,7 @@ describe('program', () => {
       expect(record.attendance).toHaveLength(1);
       expect(record.tasks[0].done).toBe(true);
 
-      const stranger = await newStaff('TEACHER', scopeA);
+      const stranger = await newStaff('TEACHER', supervisorAId);
       await stranger.client.get(`/v1/teacher/students/${room.student.id}/record`).expect(404);
     });
 
@@ -1045,13 +1048,13 @@ describe('program', () => {
       await supervisorA.post('/v1/supervisor/announcements').send({ audience: 'CIRCLE', circleId: room.circleId, title, body: 'نص' }).expect(201);
       const seen = (await room.teacher.client.get('/v1/teacher/announcements').expect(200)).body as { title: string }[];
       expect(seen.some((item) => item.title === title)).toBe(true);
-      const other = await newStaff('TEACHER', scopeB);
+      const other = await newStaff('TEACHER', supervisorBId);
       const hidden = (await other.client.get('/v1/teacher/announcements').expect(200)).body as { title: string }[];
       expect(hidden.some((item) => item.title === title)).toBe(false);
     });
 
     it('recovers a password by mail, without revealing who has an account', async () => {
-      const staff = await newStaff('TEACHER', scopeA);
+      const staff = await newStaff('TEACHER', supervisorAId);
       const before = t.mails.length;
       await agent().post('/v1/staff/auth/password/forgot').send({ email: 'nobody-here@qimam.test' }).expect(204);
       await agent().post('/v1/staff/auth/password/forgot').send({ email: staff.email }).expect(204);
@@ -1100,17 +1103,21 @@ describe('program', () => {
 
       // A woman's circle takes no man, and a man can't teach it.
       const { circleId, student: woman } = await classroom();
-      const womenTeacher = await newStaff('TEACHER', scopeA);
+      const womenTeacher = await newStaff('TEACHER', supervisorAId);
       const { id: womenCircle } = (await supervisorA.post('/v1/supervisor/circles').send({ name: `حلقة ${randomId().slice(0, 6)}`, teacherId: womenTeacher.id, trackId: recorded.id }).expect(201)).body as { id: string };
       const placed = await supervisorA.post(`/v1/supervisor/circles/${womenCircle}/students`).send({ studentId: man.id }).expect(409);
       expect(placed.body).toMatchObject({ code: 'section_mismatch' });
-      const maleTeacher = await newStaff('TEACHER', scopeA, 'MEN');
-      const swapped = await supervisorA.patch(`/v1/supervisor/circles/${circleId}`).send({ teacherId: maleTeacher.id }).expect(409);
+      // A man is supervised in the men's section only.
+      const menSupervisor = await newStaff('SUPERVISOR', undefined, 'MEN');
+      const maleTeacher = await newStaff('TEACHER', menSupervisor.id, 'MEN');
+      expect((await admin.post(`/v1/admin/teachers/${maleTeacher.id}/move`).send({ supervisorId: supervisorAId }).expect(409)).body).toMatchObject({ code: 'section_mismatch' });
+      await supervisorA.patch(`/v1/supervisor/circles/${circleId}`).send({ teacherId: maleTeacher.id }).expect(404);
+      const swapped = await admin.patch(`/v1/admin/circles/${circleId}`).send({ teacherId: maleTeacher.id }).expect(409);
       expect(swapped.body).toMatchObject({ code: 'section_mismatch' });
 
       // His own section's circle takes him.
-      const { id: menCircle } = (await supervisorA.post('/v1/supervisor/circles').send({ name: `حلقة ${randomId().slice(0, 6)}`, teacherId: maleTeacher.id, trackId: recorded.id }).expect(201)).body as { id: string };
-      await supervisorA.post(`/v1/supervisor/circles/${menCircle}/students`).send({ studentId: man.id }).expect(204);
+      const { id: menCircle } = (await menSupervisor.client.post('/v1/supervisor/circles').send({ name: `حلقة ${randomId().slice(0, 6)}`, teacherId: maleTeacher.id, trackId: recorded.id }).expect(201)).body as { id: string };
+      await menSupervisor.client.post(`/v1/supervisor/circles/${menCircle}/students`).send({ studentId: man.id }).expect(204);
       const profile = (await admin.get('/v1/staff/auth/me').expect(200)).body as { section: string };
       expect(profile.section).toBe('WOMEN');
 
@@ -1179,7 +1186,7 @@ describe('program', () => {
       await t.prisma.badge.delete({ where: { id } });
     });
 
-    it('lets a supervisor give a badge in her scope only, once, and take back only her own', async () => {
+    it('lets a supervisor give a badge to her own teachers and students only, once, and take back only her own', async () => {
       const { teacher, student } = await classroom();
       const outsider = await newStudent();
       const id = await create({ audience: 'EVERYONE' });
@@ -1188,7 +1195,7 @@ describe('program', () => {
       await supervisorA.post('/v1/staff/badges/awards').send({ badgeId: id, userId: student.id, note: 'تميز' }).expect(204);
       expect((await supervisorA.post('/v1/staff/badges/awards').send({ badgeId: id, userId: student.id }).expect(409)).body).toMatchObject({ code: 'badge_already_held' });
       await supervisorA.post('/v1/staff/badges/awards').send({ badgeId: id, userId: teacher.id }).expect(204);
-      // Outside her scope, or a badge she may not give.
+      // Outside her oversight, or a badge she may not give.
       await supervisorA.post('/v1/staff/badges/awards').send({ badgeId: id, userId: outsider.id }).expect(404);
       await supervisorB.post('/v1/staff/badges/awards').send({ badgeId: id, userId: outsider.id }).expect(404);
       await supervisorA.post('/v1/staff/badges/awards').send({ badgeId: adminOnly, userId: outsider.id }).expect(404);
@@ -1464,7 +1471,7 @@ describe('program', () => {
   });
 
   describe('supervisor follow-up', () => {
-    it('sends one reminder a day, and only within the scope', async () => {
+    it('sends one reminder a day, and only to her teachers\' students', async () => {
       const room = await classroom();
       expect((await supervisorA.post(`/v1/supervisor/students/${room.student.id}/remind`).expect(200)).body).toEqual({ sent: true });
       expect((await supervisorA.post(`/v1/supervisor/students/${room.student.id}/remind`).expect(200)).body).toEqual({ sent: false });
@@ -1606,25 +1613,38 @@ describe('program', () => {
 
     it('lets staff sign in by phone, with no email', async () => {
       const phone = newPhone();
-      const { body } = await admin.post('/v1/admin/staff').send({ fullName: 'معلمة بالجوال', phone, role: 'TEACHER', scopeId: scopeA }).expect(201);
+      const { body } = await admin.post('/v1/admin/staff').send({ fullName: 'معلمة بالجوال', phone, role: 'TEACHER' }).expect(201);
       await agent().post('/v1/staff/auth/password/set').send({ token: (body as { setupToken: string }).setupToken, password: PASSWORD }).expect(204);
       await agent().post('/v1/staff/auth/login').send({ identifier: phone, password: PASSWORD }).expect(200);
-      await admin.post('/v1/admin/staff').send({ fullName: 'لا شيء', role: 'TEACHER', scopeId: scopeA }).expect(400);
+      await admin.post('/v1/admin/staff').send({ fullName: 'لا شيء', role: 'TEACHER' }).expect(400);
     });
 
     it('creates a circle with no teacher, for one new teacher to take', async () => {
-      const { id } = (await admin.post('/v1/admin/circles').send({ name: `حلقة ${randomId().slice(0, 5)}`, scopeId: scopeA, trackId: await trackIdOf(t) }).expect(201)).body as { id: string };
-      const list = (await admin.get('/v1/admin/circles').expect(200)).body as { id: string; teacher: object | null }[];
-      expect(list.find((circle) => circle.id === id)?.teacher).toBeNull();
+      const { id } = (await admin.post('/v1/admin/circles').send({ name: `حلقة ${randomId().slice(0, 5)}`, trackId: await trackIdOf(t) }).expect(201)).body as { id: string };
+      type CircleRow = { id: string; teacher: object | null; supervisor: { id: string; name: string } | null };
+      const list = (await admin.get('/v1/admin/circles').expect(200)).body as CircleRow[];
+      expect(list.find((circle) => circle.id === id)).toMatchObject({ teacher: null, supervisor: null });
+      // With no teacher it has no supervisor either.
+      const ownCircles = async () => ((await supervisorA.get('/v1/supervisor/circles').expect(200)).body as { id: string }[]).map((circle) => circle.id);
+      expect(await ownCircles()).not.toContain(id);
 
-      await admin.post('/v1/admin/staff').send({ fullName: 'أ', email: uniqueEmail(), role: 'TEACHER', scopeId: scopeA, circleId: id }).expect(201);
-      expect((await admin.post('/v1/admin/staff').send({ fullName: 'ب', email: uniqueEmail(), role: 'TEACHER', scopeId: scopeA, circleId: id }).expect(409)).body).toMatchObject({ code: 'circle_not_free' });
-      await admin.post('/v1/admin/staff').send({ fullName: 'ج', email: uniqueEmail(), role: 'SUPERVISOR', scopeId: scopeA, circleId: id }).expect(400);
+      await admin.post('/v1/admin/staff').send({ fullName: 'أ', email: uniqueEmail(), role: 'TEACHER', supervisorId: supervisorAId, circleId: id }).expect(201);
+      expect((await admin.post('/v1/admin/staff').send({ fullName: 'ب', email: uniqueEmail(), role: 'TEACHER', circleId: id }).expect(409)).body).toMatchObject({ code: 'circle_not_free' });
+      await admin.post('/v1/admin/staff').send({ fullName: 'ج', email: uniqueEmail(), role: 'SUPERVISOR', circleId: id }).expect(400);
+      // The circle now reaches her teacher's supervisor.
+      const after = (await admin.get('/v1/admin/circles').expect(200)).body as CircleRow[];
+      expect(after.find((circle) => circle.id === id)?.supervisor?.id).toBe(supervisorAId);
+      expect(await ownCircles()).toContain(id);
     });
 
-    it('will not hand a new teacher a circle in another scope', async () => {
-      const { id } = (await admin.post('/v1/admin/circles').send({ name: `حلقة ${randomId().slice(0, 5)}`, scopeId: scopeB, trackId: await trackIdOf(t) }).expect(201)).body as { id: string };
-      await admin.post('/v1/admin/staff').send({ fullName: 'أ', email: uniqueEmail(), role: 'TEACHER', scopeId: scopeA, circleId: id }).expect(409);
+    it('assigns a new teacher only to an active supervisor of her own section', async () => {
+      const create = (body: object) => admin.post('/v1/admin/staff').send({ fullName: 'أ', email: uniqueEmail(), ...body });
+      const teacher = await newStaff('TEACHER');
+      expect((await create({ role: 'TEACHER', supervisorId: teacher.id }).expect(400)).body).toMatchObject({ code: 'unknown_supervisor' });
+      expect((await create({ role: 'TEACHER', section: 'MEN', supervisorId: supervisorAId }).expect(409)).body).toMatchObject({ code: 'section_mismatch' });
+      await create({ role: 'SUPERVISOR', supervisorId: supervisorAId }).expect(400);
+      const { body } = await create({ role: 'TEACHER', supervisorId: supervisorAId }).expect(201);
+      expect((body as { staff: { supervisor: { id: string } | null } }).staff.supervisor?.id).toBe(supervisorAId);
     });
 
     it('gives the overview real totals', async () => {
@@ -1633,8 +1653,8 @@ describe('program', () => {
       expect(stats.students).toBe(students);
       expect(byCountry.reduce((sum, row) => sum + row.students, 0)).toBe(students);
       expect(byTrack.length).toBeGreaterThanOrEqual(4);
-      const report = (await admin.get('/v1/admin/reports/program').expect(200)).body as { scopes: { id: string }[] };
-      expect(report.scopes.map(({ id }) => id)).toContain(scopeA);
+      const report = (await admin.get('/v1/admin/reports/program').expect(200)).body as { supervisors: { id: string | null }[] };
+      expect(report.supervisors.map(({ id }) => id)).toContain(supervisorAId);
     });
 
     it('fills every section of the program report', async () => {

@@ -131,14 +131,14 @@ export class AdmissionService {
     };
   }
 
-  /** Teachers a supervisor may give a test to: her own scope's. The administration sees every active teacher. */
+  /** Teachers a supervisor may give a test to: those assigned to her. The administration sees every active teacher. */
   async teachers(staff: StaffActor) {
     const rows = await this.prisma.user.findMany({
-      where: { role: 'TEACHER', status: 'ACTIVE', ...(isAdministration(staff) ? {} : { scopeId: staff.scopeId ?? '' }) },
+      where: { role: 'TEACHER', status: 'ACTIVE', ...(isAdministration(staff) ? {} : { supervisorId: staff.id }) },
       orderBy: { fullName: 'asc' },
-      select: { id: true, fullName: true, section: true, scope: { select: { name: true } } },
+      select: { id: true, fullName: true, section: true, supervisor: { select: { fullName: true } } },
     });
-    return rows.map((row) => ({ id: row.id, name: row.fullName, section: row.section, scope: row.scope?.name ?? null }));
+    return rows.map((row) => ({ id: row.id, name: row.fullName, section: row.section, supervisor: row.supervisor?.fullName ?? null }));
   }
 
   /** Gives the test to a teacher, or moves it to another teacher or time. A test in progress can't move. */
@@ -154,7 +154,7 @@ export class AdmissionService {
         select: { id: true, fullName: true, timeZone: true, section: true },
       }),
       this.prisma.user.findFirst({
-        where: { id: teacherId, role: 'TEACHER', status: 'ACTIVE', ...(isAdministration(staff) ? {} : { scopeId: staff.scopeId ?? '' }) },
+        where: { id: teacherId, role: 'TEACHER', status: 'ACTIVE', ...(isAdministration(staff) ? {} : { supervisorId: staff.id }) },
         select: { id: true, section: true },
       }),
     ]);

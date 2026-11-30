@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { isAdministration, type StaffActor } from '../auth/staff.decorators.js';
 import { ApiError } from '../common/api-error.js';
+import { supervisedCircle, supervisedTeacher } from '../common/supervision.js';
 import { randomId } from '../common/ids.js';
 import { pageArgs } from '../common/staff-api.js';
 import type { Prisma } from '../generated/prisma/client.js';
@@ -143,25 +144,21 @@ export class BadgesService {
 
   // ---------- Giving badges (administrators and supervisors) ----------
 
-  /** Administrators reach everyone. A supervisor reaches the students in her scope's circles and its teachers. */
+  /** Administrators reach everyone. A supervisor reaches her teachers and the students in their circles. */
   private studentsOf(staff: StaffActor): Prisma.UserWhereInput {
     if (isAdministration(staff)) return { role: 'STUDENT', status: 'ACTIVE' };
     return {
       role: 'STUDENT',
       status: 'ACTIVE',
-      memberships: { some: { leftAt: null, circle: { scopeId: this.scopeOf(staff), archivedAt: null } } },
+      memberships: { some: { leftAt: null, circle: { ...supervisedCircle(staff.id), archivedAt: null } } },
     };
   }
 
   private staffOf(staff: StaffActor): Prisma.UserWhereInput {
     if (isAdministration(staff)) return { role: { in: ['TEACHER', 'SUPERVISOR'] }, status: 'ACTIVE' };
-    return { role: 'TEACHER', scopeId: this.scopeOf(staff), status: 'ACTIVE' };
+    return { ...supervisedTeacher(staff.id), status: 'ACTIVE' };
   }
 
-  private scopeOf(staff: StaffActor): string {
-    if (!staff.scopeId) throw new ApiError(403, 'no_scope');
-    return staff.scopeId;
-  }
 
   private canGive(staff: StaffActor): Prisma.BadgeWhereInput {
     return isAdministration(staff) ? { active: true } : { active: true, supervisorCanAward: true };
@@ -186,7 +183,7 @@ export class BadgesService {
         id: true,
         fullName: true,
         role: true,
-        scope: { select: { name: true } },
+        supervisor: { select: { fullName: true } },
         memberships: { where: { leftAt: null }, take: 1, select: { circle: { select: { name: true } } } },
         badges: { select: { badgeId: true } },
       },
@@ -195,7 +192,7 @@ export class BadgesService {
       id: user.id,
       name: user.fullName,
       role: user.role,
-      detail: user.role === 'STUDENT' ? (user.memberships[0]?.circle.name ?? null) : (user.scope?.name ?? null),
+      detail: user.role === 'STUDENT' ? (user.memberships[0]?.circle.name ?? null) : (user.supervisor?.fullName ?? null),
       heldBadgeIds: user.badges.map(({ badgeId }) => badgeId),
     }));
   }
@@ -327,8 +324,8 @@ export class BadgesService {
   }
 
   /**
-   * Whose badges a staff member may look at. The administration: everyone. A supervisor: herself, her scope's
-   * students and teachers. A teacher: herself, her circles' students, and her scope's supervisors.
+   * Whose badges a staff member may look at. The administration: everyone. A supervisor: herself, her
+   * teachers and their students. A teacher: herself, her circles' students, and her supervisor.
    */
   private visibleTo(staff: StaffActor): Prisma.UserWhereInput {
     if (isAdministration(staff)) return {};
@@ -337,7 +334,7 @@ export class BadgesService {
       OR: [
         { id: staff.id },
         { role: 'STUDENT', memberships: { some: { leftAt: null, circle: { teacherId: staff.id, archivedAt: null } } } },
-        ...(staff.scopeId ? [{ role: 'SUPERVISOR' as const, scopeId: staff.scopeId }] : []),
+        { role: 'SUPERVISOR', supervisedTeachers: { some: { id: staff.id } } },
       ],
     };
   }

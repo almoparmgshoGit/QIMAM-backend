@@ -5,6 +5,7 @@ import { TokensService } from '../auth/tokens.service.js';
 import { ApiError } from '../common/api-error.js';
 import { assertStudentsOfSection, assertTrackFitsSection } from '../common/sections.js';
 import { isUniqueViolation, pageArgs } from '../common/staff-api.js';
+import type { StudentSection } from '../generated/prisma/enums.js';
 import { AuditService } from '../prisma/audit.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { NotificationsService } from '../program/notifications.service.js';
@@ -31,7 +32,7 @@ export const STAFF_SELECT = {
   role: true,
   status: true,
   section: true,
-  scope: { select: { id: true, name: true } },
+  supervisor: { select: { id: true, fullName: true } },
   rank: { select: { id: true, name: true } },
   createdAt: true,
   staffCredential: { select: { passwordHash: true } },
@@ -45,7 +46,7 @@ type StaffRow = {
   role: string;
   status: string;
   section: string;
-  scope: { id: string; name: string } | null;
+  supervisor: { id: string; fullName: string } | null;
   rank: { id: string; name: string } | null;
   createdAt: Date;
   staffCredential: { passwordHash: string | null } | null;
@@ -54,9 +55,10 @@ type StaffRow = {
 /** Lists show a masked number: enough to recognize it, and useless if the screen is seen or copied. */
 const maskPhone = (phone: string | null) => (phone ? `${phone.slice(0, 4)} ••• ••${phone.slice(-2)}` : null);
 
-export const toStaff = ({ staffCredential, fullName, ...row }: StaffRow) => ({
+export const toStaff = ({ staffCredential, fullName, supervisor, ...row }: StaffRow) => ({
   ...row,
   name: fullName,
+  supervisor: supervisor && { id: supervisor.id, name: supervisor.fullName },
   // Whether a password exists, never the hash.
   passwordSet: Boolean(staffCredential?.passwordHash),
 });
@@ -75,7 +77,7 @@ export class AdminService {
   async listStaff(query: ListStaffDto) {
     const where = {
       role: query.role ?? { not: 'STUDENT' as const },
-      ...(query.scopeId ? { scopeId: query.scopeId } : {}),
+      ...(query.supervisorId ? { supervisorId: query.supervisorId } : {}),
       ...(query.status ? { status: query.status } : {}),
       ...(query.section ? { section: query.section } : {}),
       ...(query.search
@@ -95,36 +97,33 @@ export class AdminService {
     return { total, items: await this.withAssignments(items.map(toStaff)) };
   }
 
-  /** What each account answers for: a supervisor for her whole scope, a teacher for her own circles. */
+  /** What each account answers for: a supervisor for her teachers' circles, a teacher for her own. */
   private async withAssignments(rows: ReturnType<typeof toStaff>[]) {
     const teacherIds = rows.filter(({ role }) => role === 'TEACHER').map(({ id }) => id);
-    const scopeIds = [...new Set(rows.flatMap(({ scope }) => (scope ? [scope.id] : [])))];
-    const [circles, teachers, supervisors] = await Promise.all([
+    const supervisorIds = rows.filter(({ role }) => role === 'SUPERVISOR').map(({ id }) => id);
+    const [circles, teachers] = await Promise.all([
       this.prisma.circle.findMany({
-        where: { archivedAt: null, OR: [{ teacherId: { in: teacherIds } }, { scopeId: { in: scopeIds } }] },
+        where: { archivedAt: null, OR: [{ teacherId: { in: teacherIds } }, { teacher: { is: { supervisorId: { in: supervisorIds } } } }] },
         orderBy: { createdAt: 'asc' },
-        select: { id: true, name: true, scopeId: true, teacherId: true, _count: { select: { memberships: { where: { leftAt: null } } } } },
+        select: {
+          id: true,
+          name: true,
+          teacherId: true,
+          teacher: { select: { supervisorId: true } },
+          _count: { select: { memberships: { where: { leftAt: null } } } },
+        },
       }),
-      this.prisma.user.groupBy({ by: ['scopeId'], where: { role: 'TEACHER', scopeId: { in: scopeIds } }, _count: true }),
-      this.prisma.user.findMany({
-        where: { role: 'SUPERVISOR', scopeId: { in: scopeIds } },
-        orderBy: { fullName: 'asc' },
-        select: { id: true, fullName: true, scopeId: true },
-      }),
+      this.prisma.user.groupBy({ by: ['supervisorId'], where: { role: 'TEACHER', supervisorId: { in: supervisorIds } }, _count: true }),
     ]);
 
     return rows.map((row) => {
       const isSupervisor = row.role === 'SUPERVISOR';
-      const own = circles.filter(({ scopeId, teacherId }) => (isSupervisor ? scopeId === row.scope?.id : teacherId === row.id));
+      const own = circles.filter(({ teacher, teacherId }) => (isSupervisor ? teacher?.supervisorId === row.id : teacherId === row.id));
       return {
         ...row,
         circles: own.map(({ id, name, _count }) => ({ id, name, students: _count.memberships })),
         students: own.reduce((sum, { _count }) => sum + _count.memberships, 0),
-        teachers: isSupervisor ? (teachers.find(({ scopeId }) => scopeId === row.scope?.id)?._count ?? 0) : null,
-        supervisors:
-          row.role === 'TEACHER'
-            ? supervisors.filter(({ scopeId }) => scopeId === row.scope?.id).map(({ id, fullName }) => ({ id, name: fullName }))
-            : [],
+        teachers: isSupervisor ? (teachers.find(({ supervisorId }) => supervisorId === row.id)?._count ?? 0) : null,
       };
     });
   }
@@ -137,10 +136,10 @@ export class AdminService {
     // Only an administrator makes administration accounts, so no employee can make one above their own rank.
     if (admin.role !== 'ADMIN' && isAdministrationRole(dto.role)) throw new ApiError(403, 'forbidden');
     if (dto.rankId) await this.assertRank(dto.rankId);
-    if (dto.scopeId) await this.assertScope(dto.scopeId);
+    if (dto.supervisorId) await this.assertSupervisor(dto.supervisorId, dto.section);
     const passwordHash = password ? await this.staffAuth.hashNewPassword(password, dto) : undefined;
     if (dto.circleId) {
-      const free = await this.prisma.circle.findFirst({ where: { id: dto.circleId, scopeId: dto.scopeId, teacherId: null, archivedAt: null }, select: { id: true } });
+      const free = await this.prisma.circle.findFirst({ where: { id: dto.circleId, teacherId: null, archivedAt: null }, select: { id: true } });
       if (!free) throw new ApiError(409, 'circle_not_free');
       await assertStudentsOfSection(this.prisma, dto.circleId, dto.section);
     }
@@ -152,7 +151,7 @@ export class AdminService {
           phone: dto.phone,
           role: dto.role,
           section: dto.section,
-          scopeId: dto.scopeId,
+          supervisorId: dto.supervisorId,
           rankId: dto.rankId,
           staffCredential: { create: passwordHash ? { passwordHash, passwordChangedAt: new Date() } : {} },
         },
@@ -170,7 +169,7 @@ export class AdminService {
         admin,
         'staff.create',
         { type: 'user', id: user.id },
-        { role: dto.role, rankId: dto.rankId ?? null, passwordSetByAdmin: Boolean(passwordHash) },
+        { role: dto.role, rankId: dto.rankId ?? null, supervisorId: dto.supervisorId ?? null, passwordSetByAdmin: Boolean(passwordHash) },
       );
       if (passwordHash) return { staff: toStaff(user) };
       return { staff: toStaff(user), ...(await this.staffAuth.issueSetupToken(user.id)) };
@@ -195,20 +194,15 @@ export class AdminService {
       // A supervisor has no circle of her own, so a teacher hands hers over first.
       const circles = await this.prisma.circle.count({ where: { teacherId: staffId, archivedAt: null } });
       if (circles > 0) throw new ApiError(409, 'teacher_has_circles');
+      // A supervisor's teachers go to another supervisor first, so none is left unseen by mistake.
+      const teachers = await this.prisma.user.count({ where: { supervisorId: staffId } });
+      if (teachers > 0) throw new ApiError(409, 'supervisor_has_teachers');
     }
     // An account keeps at least one way to sign in.
     const email = dto.email === undefined ? staff.email : dto.email;
     const phone = dto.phone === undefined ? staff.phone : dto.phone;
     if (!email && !phone) throw new ApiError(400, 'identity_required');
 
-    if (dto.scopeId) {
-      if (isAdministrationRole(staff.role)) throw new ApiError(400, 'admin_has_no_scope');
-      await this.assertScope(dto.scopeId);
-      if (dto.scopeId !== staff.scopeId) {
-        const circles = await this.prisma.circle.count({ where: { teacherId: staffId, archivedAt: null } });
-        if (circles > 0) throw new ApiError(409, 'teacher_has_circles');
-      }
-    }
     if (dto.status === 'SUSPENDED') {
       const circles = await this.prisma.circle.count({ where: { teacherId: staffId, archivedAt: null } });
       if (circles > 0) throw new ApiError(409, 'teacher_has_circles');
@@ -221,7 +215,9 @@ export class AdminService {
     }
 
     try {
-      const updated = await this.prisma.user.update({ where: { id: staffId }, data: dto, select: STAFF_SELECT });
+      // A supervisor has no supervisor of her own.
+      const data = roleChanged && dto.role === 'SUPERVISOR' ? { ...dto, supervisorId: null } : dto;
+      const updated = await this.prisma.user.update({ where: { id: staffId }, data, select: STAFF_SELECT });
       // A new role signs in again, so a new supervisor meets the two-step check her role requires.
       if (dto.status === 'SUSPENDED' || roleChanged) await this.tokens.revokeAllForUser(staffId);
       // Which contact details changed, not their values.
@@ -232,7 +228,6 @@ export class AdminService {
         {
           status: dto.status ?? null,
           role: roleChanged ? dto.role : null,
-          scopeId: dto.scopeId ?? null,
           section: dto.section ?? null,
           rankId: dto.rankId !== undefined && dto.rankId !== staff.rankId ? dto.rankId : null,
           emailChanged: dto.email !== undefined,
@@ -288,33 +283,6 @@ export class AdminService {
     await this.audit.record(admin, 'staff.reset_credentials', { type: 'user', id: staffId }, { passwordSetByAdmin: Boolean(passwordHash) });
     if (passwordHash) return {};
     return this.staffAuth.issueSetupToken(staffId);
-  }
-
-  listScopes() {
-    return this.prisma.scope.findMany({ orderBy: { name: 'asc' }, select: { id: true, name: true, createdAt: true } });
-  }
-
-  async createScope(admin: StaffActor, name: string) {
-    try {
-      const scope = await this.prisma.scope.create({ data: { name }, select: { id: true, name: true } });
-      await this.audit.record(admin, 'scope.create', { type: 'scope', id: scope.id });
-      return scope;
-    } catch (error) {
-      if (isUniqueViolation(error)) throw new ApiError(409, 'name_taken');
-      throw error;
-    }
-  }
-
-  async renameScope(admin: StaffActor, scopeId: string, name: string) {
-    await this.assertScope(scopeId);
-    try {
-      const scope = await this.prisma.scope.update({ where: { id: scopeId }, data: { name }, select: { id: true, name: true } });
-      await this.audit.record(admin, 'scope.rename', { type: 'scope', id: scopeId });
-      return scope;
-    } catch (error) {
-      if (isUniqueViolation(error)) throw new ApiError(409, 'name_taken');
-      throw error;
-    }
   }
 
   async listStudents(query: ListStudentsDto) {
@@ -397,8 +365,7 @@ export class AdminService {
         id: true,
         name: true,
         capacity: true,
-        scope: { select: { id: true, name: true } },
-        teacher: { select: { id: true, fullName: true } },
+        teacher: { select: { id: true, fullName: true, supervisor: { select: { id: true, fullName: true } } } },
         trackTemplate: { select: { id: true, name: true } },
         _count: { select: { memberships: { where: { leftAt: null } } } },
       },
@@ -406,24 +373,24 @@ export class AdminService {
     return circles.map(({ _count, teacher, trackTemplate, ...circle }) => ({
       ...circle,
       teacher: teacher && { id: teacher.id, name: teacher.fullName },
+      supervisor: teacher?.supervisor ? { id: teacher.supervisor.id, name: teacher.supervisor.fullName } : null,
       track: trackTemplate,
       students: _count.memberships,
     }));
   }
 
   async createCircle(admin: StaffActor, dto: CreateAdminCircleDto) {
-    await this.assertScope(dto.scopeId);
     await assertOpenTrack(this.prisma, dto.trackId);
     if (dto.teacherId) {
       const teacher = await this.prisma.user.findFirst({
-        where: { id: dto.teacherId, role: 'TEACHER', scopeId: dto.scopeId, status: 'ACTIVE' },
+        where: { id: dto.teacherId, role: 'TEACHER', status: 'ACTIVE' },
         select: { taughtCircles: { where: { archivedAt: null }, select: { id: true } } },
       });
       if (!teacher) throw notFound();
       if (teacher.taughtCircles.length > 0) throw new ApiError(409, 'teacher_busy');
     }
     const circle = await this.prisma.circle.create({
-      data: { name: dto.name, scopeId: dto.scopeId, teacherId: dto.teacherId, capacity: dto.capacity, trackTemplateId: dto.trackId },
+      data: { name: dto.name, teacherId: dto.teacherId, capacity: dto.capacity, trackTemplateId: dto.trackId },
       select: { id: true },
     });
     await this.audit.record(admin, 'circle.create', { type: 'circle', id: circle.id });
@@ -487,7 +454,7 @@ export class AdminService {
   private async staffOrThrow(staffId: string, actor: StaffActor) {
     const staff = await this.prisma.user.findFirst({
       where: { id: staffId, role: { not: 'STUDENT' } },
-      select: { id: true, fullName: true, role: true, scopeId: true, section: true, email: true, phone: true, rankId: true },
+      select: { id: true, fullName: true, role: true, supervisorId: true, section: true, email: true, phone: true, rankId: true },
     });
     if (!staff) throw notFound();
     if (actor.role !== 'ADMIN' && isAdministrationRole(staff.role)) throw new ApiError(403, 'forbidden');
@@ -499,8 +466,13 @@ export class AdminService {
     if (!rank) throw new ApiError(404, 'rank_not_found');
   }
 
-  async assertScope(scopeId: string): Promise<void> {
-    const scope = await this.prisma.scope.findUnique({ where: { id: scopeId }, select: { id: true } });
-    if (!scope) throw new ApiError(400, 'unknown_scope');
+  /** An active supervisor of the teacher's section: men supervise the men's section, and women the women's. */
+  async assertSupervisor(supervisorId: string, section: StudentSection): Promise<void> {
+    const supervisor = await this.prisma.user.findFirst({
+      where: { id: supervisorId, role: 'SUPERVISOR', status: 'ACTIVE' },
+      select: { section: true },
+    });
+    if (!supervisor) throw new ApiError(400, 'unknown_supervisor');
+    if (supervisor.section !== section) throw new ApiError(409, 'section_mismatch');
   }
 }

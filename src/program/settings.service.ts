@@ -48,7 +48,7 @@ export const stageExamSettingsSchema = z.strictObject({
   /** Where the sevenths begin: at the surahs of «فمي بشوق», or every 86 pages or so. */
   division: z.enum(['SURAHS', 'PAGES']),
   /**
-   * Who sets the exam's time. TEACHER: the examiner. SUPERVISOR: the scope's supervisor. STUDENT: she books one of
+   * Who sets the exam's time. TEACHER: the examiner. SUPERVISOR: the supervisor of the circle's teacher. STUDENT: she books one of
    * the examiner's offered times. The supervisor may set or move it in every case.
    */
   scheduling: z.enum(['TEACHER', 'SUPERVISOR', 'STUDENT']),
