@@ -212,11 +212,17 @@ export class AdminService {
     if (dto.section && dto.section !== staff.section) {
       const circles = await this.prisma.circle.findMany({ where: { teacherId: staffId, archivedAt: null }, select: { id: true } });
       for (const { id } of circles) await assertStudentsOfSection(this.prisma, id, dto.section);
+      // A supervisor serves her own section, so her teachers go to another supervisor before she moves.
+      if (staff.role === 'SUPERVISOR' && (await this.prisma.user.count({ where: { supervisorId: staffId } })) > 0) {
+        throw new ApiError(409, 'supervisor_has_teachers');
+      }
     }
+    // A teacher who moves to the other section leaves her supervisor, who serves the section she left.
+    const leavesSupervisor = staff.role === 'TEACHER' && staff.supervisorId !== null && dto.section !== undefined && dto.section !== staff.section;
 
     try {
       // A supervisor has no supervisor of her own.
-      const data = roleChanged && dto.role === 'SUPERVISOR' ? { ...dto, supervisorId: null } : dto;
+      const data = (roleChanged && dto.role === 'SUPERVISOR') || leavesSupervisor ? { ...dto, supervisorId: null } : dto;
       const updated = await this.prisma.user.update({ where: { id: staffId }, data, select: STAFF_SELECT });
       // A new role signs in again, so a new supervisor meets the two-step check her role requires.
       if (dto.status === 'SUSPENDED' || roleChanged) await this.tokens.revokeAllForUser(staffId);

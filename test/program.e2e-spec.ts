@@ -1247,12 +1247,13 @@ describe('program', () => {
       await t.prisma.badge.deleteMany({ where: { id: { in: [...ids, staffBadge] } } });
     });
 
-    it('manages encouragement messages, and sends them on Saturday only when on, to all but those who declined', async () => {
+    it('manages encouragement messages, and sends them on Saturday only when on, to every student, an old opt-out included', async () => {
       const text = `رسالة ${randomId().slice(0, 6)}`;
       await admin.post('/v1/admin/encouragement-messages').send({ text }).expect(204);
       await admin.post('/v1/admin/encouragement-messages').send({ text }).expect(409);
 
       const wants = await newStudent();
+      // Notifications can no longer be turned off: a student who asked to is sent it too.
       const declines = await newStudent();
       await t.http().patch('/v1/me').set(bearer(declines.accessToken)).send({ preferences: { notifications: { encouragement: false } } }).expect(200);
       const saturday = new Date('2026-11-14T09:00:00Z');
@@ -1269,7 +1270,7 @@ describe('program', () => {
       await service.sendWeeklyEncouragement(saturday);
       await service.sendWeeklyEncouragement(saturday);
       expect(await countFor(wants.id)).toBe(1);
-      expect(await countFor(declines.id)).toBe(0);
+      expect(await countFor(declines.id)).toBe(1);
     });
 
     it('honors a circle once a month, and tells its students and its teacher', async () => {
@@ -1410,11 +1411,13 @@ describe('program', () => {
       expect((await list(inside.student.accessToken))[0].readAt).not.toBeNull();
     });
 
-    it('respects a student who turned that notification off', async () => {
+    it('reaches a student who tried to turn that notification off, since notifications can no longer be turned off', async () => {
       const room = await classroom();
       await t.http().patch('/v1/me').set(bearer(room.student.accessToken)).send({ preferences: { notifications: { general: false } } }).expect(200);
       const { recipients } = (await broadcast({ kind: 'ALERT', audience: { type: 'CIRCLE', circleId: room.circleId } }).expect(201)).body as { recipients: number };
-      expect(recipients).toBe(0);
+      expect(recipients).toBe(1);
+      const me = (await t.http().get('/v1/me').set(bearer(room.student.accessToken)).expect(200)).body as { preferences: { notifications: { general: boolean } } };
+      expect(me.preferences.notifications.general).toBe(true);
     });
 
     it('shows an announcement through its period, to its audience', async () => {

@@ -96,6 +96,30 @@ describe('employees and ranks', () => {
     });
   });
 
+  describe('changing the section of a supervisor or her teacher', () => {
+    it('keeps a supervisor and her teachers in one section', async () => {
+      const make = async (body: Record<string, unknown>) =>
+        ((await admin.post('/v1/admin/staff').send({ fullName: 'حساب', email: uniqueEmail(), section: 'WOMEN', ...body }).expect(201)).body as {
+          staff: { id: string };
+        }).staff.id;
+      const supervisorId = await make({ role: 'SUPERVISOR' });
+      const teacherId = await make({ role: 'TEACHER', supervisorId });
+
+      // Her teachers first go to another supervisor.
+      expect((await admin.patch(`/v1/admin/staff/${supervisorId}`).send({ section: 'MEN' }).expect(409)).body).toMatchObject({
+        code: 'supervisor_has_teachers',
+      });
+
+      // A teacher who moves to the other section leaves the supervisor of the one she left.
+      const { body: moved } = (await admin.patch(`/v1/admin/staff/${teacherId}`).send({ section: 'MEN' }).expect(200)) as {
+        body: { section: string; supervisor: unknown };
+      };
+      expect(moved).toMatchObject({ section: 'MEN', supervisor: null });
+
+      await admin.patch(`/v1/admin/staff/${supervisorId}`).send({ section: 'MEN' }).expect(200);
+    });
+  });
+
   describe('a rank with full access', () => {
     it('acts exactly as an administrator, and loses it the moment the rank does', async () => {
       const { body: rank } = (await admin.post('/v1/admin/ranks').send({ name: `شاملة ${randomId().slice(0, 8)}`, permissions: [], fullAccess: true }).expect(201)) as {

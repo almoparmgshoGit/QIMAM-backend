@@ -1053,7 +1053,7 @@ describe('dashboard', () => {
         expect(ofSupervisor).not.toHaveProperty('colleagues');
 
         const { body: listed } = await admin.get(`/v1/admin/staff?role=SUPERVISOR&search=${encodeURIComponent(supervisor.email)}`).expect(200);
-        expect((listed as { items: object[] }).items).toEqual([expect.objectContaining({ id: supervisor.id, supervisor: null, circles: 1, teachers: 1, students: 1 })]);
+        expect((listed as { items: object[] }).items).toEqual([expect.objectContaining({ id: supervisor.id, supervisor: null, circles: [expect.objectContaining({ id: w.circleId })], teachers: 1, students: 1 })]);
         const { body: hers } = await admin.get(`/v1/admin/staff?supervisorId=${supervisor.id}`).expect(200);
         expect((hers as { items: object[] }).items).toEqual([expect.objectContaining({ id: w.teacher.id, supervisor: { id: supervisor.id, name: expect.any(String) } })]);
         expect((hers as { items: object[] }).items[0]).not.toHaveProperty('supervisors');
@@ -1169,16 +1169,20 @@ describe('dashboard', () => {
         await admin.post('/v1/admin/transfers').send({ studentId: w.studentId, toCircleId: (body as { id: string }).id }).expect(409);
       });
 
-      it('archives only an empty circle, ending what was waiting on it', async () => {
+      it('deletes only the circle: its students wait for a new one, and what was waiting on it ends', async () => {
         const from = await world();
         const to = await world();
-        await admin.delete(`/v1/admin/circles/${to.circleId}`).expect(409);
         const { body } = await admin.post('/v1/admin/transfers').send({ studentId: from.studentId, toCircleId: to.circleId }).expect(201);
 
-        await admin.delete(`/v1/admin/circles/${to.circleId}/students/${to.studentId}`).expect(204);
         await admin.delete(`/v1/admin/circles/${to.circleId}`).expect(204);
         await admin.patch(`/v1/admin/circles/${to.circleId}`).send({ name: 'x' }).expect(404);
         await to.teacher.client.post(`/v1/teacher/transfers/${(body as { id: string }).id}/accept`).expect(404);
+
+        // Her account and record stay; she is only out of the circle.
+        expect(await t.prisma.circleMembership.count({ where: { studentId: to.studentId, leftAt: null } })).toBe(0);
+        expect(await t.prisma.user.count({ where: { id: to.studentId } })).toBe(1);
+        // A supervisor still can't remove a circle that has students.
+        await from.supervisor.delete(`/v1/supervisor/circles/${from.circleId}`).expect(409);
       });
     });
 

@@ -111,15 +111,12 @@ export class NotificationsService {
     return rows.map(({ id }) => id);
   }
 
-  /** Stores what each person sees in the app, pushes it to their phones, and returns how many it reached. */
+  /**
+   * Stores what each person sees in the app, pushes it to their phones, and returns how many it reached.
+   * Every kind always goes out: students can't turn notifications off, only their device can block them.
+   */
   async send(userIds: string[], message: Message): Promise<number> {
-    if (userIds.length === 0) return 0;
-    const optedOut = await this.prisma.notificationPreference.findMany({
-      where: { userId: { in: userIds }, type: message.type, enabled: false },
-      select: { userId: true },
-    });
-    const skip = new Set(optedOut.map(({ userId }) => userId));
-    const recipients = userIds.filter((id) => !skip.has(id));
+    const recipients = [...new Set(userIds)];
     if (recipients.length === 0) return 0;
     // Each reader gets the wording of her own section.
     const gendered = hasAlternatives(message.title) || hasAlternatives(message.body);

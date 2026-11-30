@@ -29,6 +29,7 @@ export const updateProfileSchema = z
         language: z.enum(['ar', 'en']).optional(),
         timeZone: timeZoneSchema.optional(),
         reminderMinutes: z.number().int().min(0).max(1439).optional(),
+        // Sent by app versions that had switches for each kind. Accepted and ignored: notifications are always on.
         notifications: z
           .strictObject({
             dailyWird: z.boolean().optional(),

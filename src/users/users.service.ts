@@ -5,11 +5,9 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { PlanService } from '../program/plan.service.js';
 import {
   toLanguage,
-  toNotificationType,
   toProfile,
   toStabilizationStart,
   toTrackId,
-  type ApiNotificationType,
 } from './profile.mapper.js';
 import type { UpdateProfileDto } from './users.schemas.js';
 
@@ -47,8 +45,6 @@ export class UsersService {
   }
 
   async updateProfile(userId: string, changes: UpdateProfileDto) {
-    const notifications = Object.entries(changes.preferences?.notifications ?? {}) as [ApiNotificationType, boolean][];
-
     let trackTemplateId: string | undefined;
     if (changes.track) {
       // The track is chosen after the admission test is passed, never before.
@@ -86,12 +82,6 @@ export class UsersService {
         ...(changes.preferences?.language && { language: toLanguage(changes.preferences.language) }),
         ...(changes.preferences?.timeZone && { timeZone: changes.preferences.timeZone }),
         ...(changes.preferences?.reminderMinutes !== undefined && { reminderMinutes: changes.preferences.reminderMinutes }),
-        notificationPrefs: {
-          upsert: notifications.map(([key, enabled]) => {
-            const type = toNotificationType(key);
-            return { where: { userId_type: { userId, type } }, create: { type, enabled }, update: { enabled } };
-          }),
-        },
       },
     });
     if (changes.track) await this.plans.startPlan(userId);

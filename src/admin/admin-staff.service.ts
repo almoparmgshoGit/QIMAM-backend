@@ -178,8 +178,14 @@ export class AdminStaffService {
     await this.audit.record(admin, 'circle.update', { type: 'circle', id: circleId }, { ...dto });
   }
 
+  /**
+   * Removes the circle only: its students go back to awaiting assignment, keeping their plans and records, and the
+   * circle leaves every list. Its history stays, so marks, sessions and certificates given in it are not lost.
+   */
   async archiveCircle(admin: StaffActor, circleId: string): Promise<void> {
     await this.activeCircle(circleId);
+    const members = await this.prisma.circleMembership.findMany({ where: { circleId, leftAt: null }, select: { studentId: true } });
+    for (const { studentId } of members) await this.supervisors.removeFromCircle(admin, circleId, studentId);
     await this.supervisors.archiveEmptyCircle(admin, circleId);
   }
 

@@ -30,9 +30,7 @@ const TRACK_FROM_API = invert(TRACK_TO_API);
 const START_FROM_API = invert(START_TO_API);
 const LANGUAGE_FROM_API = invert(LANGUAGE_TO_API);
 const SECTION_FROM_API = invert(SECTION_TO_API);
-const NOTIFICATION_FROM_API = invert(NOTIFICATION_TO_API);
 
-export type ApiNotificationType = (typeof NOTIFICATION_TO_API)[NotificationType];
 
 /** Only the original tracks have an enum value. A track the administrator added is known by its template alone. */
 export const toTrackId = (code: string): TrackId | null =>
@@ -40,7 +38,6 @@ export const toTrackId = (code: string): TrackId | null =>
 export const toStabilizationStart = (value: keyof typeof START_FROM_API): StabilizationStart => START_FROM_API[value];
 export const toLanguage = (value: keyof typeof LANGUAGE_FROM_API): Language => LANGUAGE_FROM_API[value];
 export const toSection = (value: keyof typeof SECTION_FROM_API): StudentSection => SECTION_FROM_API[value];
-export const toNotificationType = (value: ApiNotificationType): NotificationType => NOTIFICATION_FROM_API[value];
 
 export interface ProfileRecord {
   id: string;
@@ -81,9 +78,8 @@ export function toProfile(record: ProfileRecord) {
       language: LANGUAGE_TO_API[record.language],
       timeZone: record.timeZone,
       reminderMinutes: record.reminderMinutes,
-      notifications: Object.fromEntries(
-        record.notificationPrefs.map((pref) => [NOTIFICATION_TO_API[pref.type], pref.enabled]),
-      ),
+      // Always on. Still sent, for app versions that show a switch per kind.
+      notifications: Object.fromEntries(Object.values(NOTIFICATION_TO_API).map((key) => [key, true])),
     },
   };
 }
