@@ -165,6 +165,8 @@ export interface PlanPosition {
   creditedDays: number;
   /** The day a gate opened and is still waiting, which stops the clock. */
   gateOpenedOn: Date | null;
+  /** Units counted as done before startOn, when the administration set where the student is. The clock starts after them. */
+  baseUnits?: number;
 }
 
 export interface PlanProgress {
@@ -188,7 +190,10 @@ function dueStepsOf(steps: PlanStep[], rules: PlanRules, position: PlanPosition,
   // Time spent waiting on a gate isn't the student's delay, so it doesn't count.
   const clock = position.gateOpenedOn && position.gateOpenedOn < today ? position.gateOpenedOn : today;
   const effective = addDays(clock, -position.creditedDays - (includeToday ? 0 : 1));
-  return Math.min(countWirdDays(position.startOn, effective, rules.wirdDays), steps.length);
+  // Steps before the set starting point were done before the clock began.
+  const base = position.baseUnits ? steps.findIndex((step) => step.type === 'unit' && step.unitIndex === position.baseUnits) : 0;
+  const done = base === -1 ? steps.length : base;
+  return Math.min(done + countWirdDays(position.startOn, effective, rules.wirdDays), steps.length);
 }
 
 /**

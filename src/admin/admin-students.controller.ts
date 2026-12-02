@@ -2,7 +2,14 @@ import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post } from '@ne
 import { CurrentStaff, Dashboard, Permissions, Roles, type StaffActor } from '../auth/staff.decorators.js';
 import { idSchema } from '../common/staff-api.js';
 import { AdminStudentsService } from './admin-students.service.js';
-import { type MoveStudentDto, moveStudentSchema, type UpdateStudentDto, updateStudentSchema } from './admin.schemas.js';
+import {
+  type MoveStudentDto,
+  moveStudentSchema,
+  type SetPlanPositionDto,
+  setPlanPositionSchema,
+  type UpdateStudentDto,
+  updateStudentSchema,
+} from './admin.schemas.js';
 
 @Dashboard()
 @Roles('ADMIN')
@@ -45,6 +52,20 @@ export class AdminStudentsController {
   @HttpCode(204)
   async resetPlan(@CurrentStaff() admin: StaffActor, @Param('id', { schema: idSchema }) id: string) {
     await this.students.resetPlan(admin, id);
+  }
+
+  @Get(':id/plan-position')
+  planPosition(@Param('id', { schema: idSchema }) id: string) {
+    return this.students.planPosition(id);
+  }
+
+  @Post(':id/plan-position')
+  setPlanPosition(
+    @CurrentStaff() admin: StaffActor,
+    @Param('id', { schema: idSchema }) id: string,
+    @Body({ schema: setPlanPositionSchema }) body: SetPlanPositionDto,
+  ) {
+    return this.students.setPlanPosition(admin, id, body);
   }
 
   @Post(':id/sign-out')

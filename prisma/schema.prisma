@@ -1107,6 +1107,9 @@ model StudentPlan {
   pageRange      Int[]      @default([]) @map("page_range")
   /// How many units are done. The next one to memorize has this index.
   completedUnits Int        @default(0) @map("completed_units")
+  /// Units the administration counted as done when it set where the student is, such as memorization from before
+  /// the app. The schedule runs on from there, so they make the student neither late nor ahead. Zero from the track's start.
+  baseUnits      Int        @default(0) @map("base_units")
   /// Days spent waiting on a gate, which don't count as falling behind.
   creditedDays   Int        @default(0) @map("credited_days")
   /// On a review track: the day its duration ends, moved on by a failed final test with EXTEND. Null otherwise.

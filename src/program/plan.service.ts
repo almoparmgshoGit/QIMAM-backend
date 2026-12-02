@@ -14,6 +14,7 @@ import {
   convertCompletedUnits,
   type DailyAmount,
   DAY_MS,
+  dailyUnitLabel,
   delayLabel,
   dueUnitsToday,
   firstOpenStep,
@@ -172,6 +173,7 @@ export class PlanService {
       const position = {
         startOn: plan.startOn,
         completedUnits: plan.completedUnits,
+        baseUnits: plan.baseUnits,
         creditedDays: plan.creditedDays,
         gateOpenedOn: gate?.openedOn ?? null,
       };
@@ -216,7 +218,7 @@ export class PlanService {
       days: buildWeek(
         units,
         rules,
-        { startOn: plan.startOn, completedUnits: plan.completedUnits, creditedDays: plan.creditedDays, gateOpenedOn: gate?.openedOn ?? null },
+        { startOn: plan.startOn, completedUnits: plan.completedUnits, baseUnits: plan.baseUnits, creditedDays: plan.creditedDays, gateOpenedOn: gate?.openedOn ?? null },
         today,
         new Set(logs.map(({ doneOn }) => doneOn.toISOString().slice(0, 10))),
       ),
@@ -252,7 +254,7 @@ export class PlanService {
     const due = dueUnitsToday(
       units,
       rules,
-      { startOn: plan.startOn, completedUnits: plan.completedUnits, creditedDays: plan.creditedDays, gateOpenedOn: gate?.openedOn ?? null },
+      { startOn: plan.startOn, completedUnits: plan.completedUnits, baseUnits: plan.baseUnits, creditedDays: plan.creditedDays, gateOpenedOn: gate?.openedOn ?? null },
       today,
     );
     const owed = Math.max(0, due - plan.completedUnits);
@@ -526,13 +528,17 @@ export class PlanService {
 
     const undone = units.slice(from, plan.completedUnits);
     const surahs = [...new Set(undone.map((unit) => unit.surah))];
+    // Going back before a set starting point moves the starting point with it, which takes the clock back by
+    // itself. Only the units done since then need credited days.
+    const baseUnits = Math.min(plan.baseUnits, from);
+    const onClock = plan.completedUnits - Math.max(from, plan.baseUnits);
     // Each unit is a wird day, and the week has only its wird days, so this many calendar days cover them.
-    const credit = Math.ceil((undone.length * 7) / Math.max(1, rules.wirdDays.length));
+    const credit = Math.ceil((Math.max(0, onClock) * 7) / Math.max(1, rules.wirdDays.length));
 
     await this.prisma.$transaction(async (tx) => {
       const moved = await tx.studentPlan.updateMany({
         where: { id: plan.id, completedUnits: plan.completedUnits },
-        data: { completedUnits: from, status: 'ACTIVE', completedAt: null, creditedDays: { increment: credit } },
+        data: { completedUnits: from, baseUnits, status: 'ACTIVE', completedAt: null, creditedDays: { increment: credit } },
       });
       if (moved.count !== 1) throw new ApiError(409, 'already_done');
       await tx.wirdLog.deleteMany({ where: { planId: plan.id, unitIndex: { gte: from } } });
@@ -540,6 +546,78 @@ export class PlanService {
       await tx.surahGate.deleteMany({ where: { studentId, surah: { in: surahs } } });
     });
     await this.audit.record(actor, 'plan.rewind', { type: 'student', id: studentId }, { surah, units: undone.length });
+  }
+
+  /** The surahs of the student's plan in order, with their ayahs, and where the student is now. Null without a plan. */
+  async positionOptions(studentId: string) {
+    const plan = await this.prisma.studentPlan.findUnique({
+      where: { studentId },
+      include: { template: { select: { dailyUnit: true, dailyAyahs: true, wirdDays: true, consolidationDays: true } } },
+    });
+    const rules = plan && this.rulesOf(plan.template);
+    if (!plan || !rules) return null;
+
+    const units = this.unitsOf(rules, plan);
+    const surahs: { surah: number; name: string; fromAyah: number; toAyah: number }[] = [];
+    for (const unit of units) {
+      const last = surahs.at(-1);
+      if (last?.surah === unit.surah) last.toAyah = unit.toAyah;
+      else surahs.push({ surah: unit.surah, name: findSurah(unit.surah)?.name ?? String(unit.surah), fromAyah: unit.fromAyah, toAyah: unit.toAyah });
+    }
+    const next = units[plan.completedUnits] as PlanUnit | undefined;
+    return {
+      dailyUnit: dailyUnitLabel(rules.dailyUnit, rules.dailyAyahs),
+      surahs,
+      current: next ? { surah: next.surah, ayah: next.fromAyah } : null,
+      completed: plan.status === 'COMPLETED',
+    };
+  }
+
+  /**
+   * Sets where the student is in the plan, such as a student who memorized before using the app. Everything
+   * before the portion that holds the ayah counts as done, without gates or stage exams, and the plan goes on
+   * from that portion at the track's own daily amount. The schedule starts from today, so the student is
+   * neither late nor ahead. Work recorded from there on is undone, with its gates.
+   */
+  async setPosition(actor: StaffActor, studentId: string, surah: number, ayah: number): Promise<{ surah: number; ayah: number }> {
+    const plan = await this.prisma.studentPlan.findUnique({
+      where: { studentId },
+      include: { template: { select: { dailyUnit: true, dailyAyahs: true, wirdDays: true, consolidationDays: true } } },
+    });
+    const rules = plan && this.rulesOf(plan.template);
+    if (!plan || !rules) throw new ApiError(404, 'no_plan');
+
+    const units = this.unitsOf(rules, plan);
+    const index = units.findIndex((unit) => unit.surah === surah && ayah >= unit.fromAyah && ayah <= unit.toAyah);
+    if (index === -1) throw new ApiError(400, 'position_outside_plan');
+    // Gates of the surahs still to memorize go, and so does any gate still waiting before them.
+    const ahead = [...new Set(units.slice(index).map((unit) => unit.surah))];
+
+    await this.prisma.$transaction(async (tx) => {
+      const moved = await tx.studentPlan.updateMany({
+        where: { id: plan.id, completedUnits: plan.completedUnits },
+        data: {
+          completedUnits: index,
+          baseUnits: index,
+          startOn: riyadhDate(),
+          creditedDays: 0,
+          status: 'ACTIVE',
+          completedAt: null,
+        },
+      });
+      if (moved.count !== 1) throw new ApiError(409, 'already_done');
+      await tx.wirdLog.deleteMany({ where: { planId: plan.id, unitIndex: { gte: index } } });
+      // Steps already ticked stay only if the student stays on the same portion.
+      if (index !== plan.completedUnits) await tx.wirdProgress.deleteMany({ where: { planId: plan.id, unitIndex: { gte: index } } });
+      await tx.surahGate.deleteMany({ where: { studentId, OR: [{ status: 'PENDING' }, { surah: { in: ahead } }] } });
+    });
+    await this.audit.record(
+      actor,
+      'plan.set_position',
+      { type: 'student', id: studentId },
+      { surah, ayah, from: plan.completedUnits, to: index },
+    );
+    return { surah, ayah: units[index].fromAyah };
   }
 
   private async closeGate(gate: GateRow, status: 'PASSED' | 'SKIPPED', actor: StaffActor, score: number | null): Promise<void> {
@@ -565,6 +643,7 @@ export class PlanService {
       select: {
         id: true,
         completedUnits: true,
+        baseUnits: true,
         completedAt: true,
         surahOrder: true,
         pageRange: true,
@@ -591,6 +670,7 @@ export class PlanService {
         where: { id: plan.id },
         data: {
           completedUnits,
+          baseUnits: Math.min(convertCompletedUnits(before, after, plan.baseUnits), completedUnits),
           status: completed ? 'COMPLETED' : 'ACTIVE',
           completedAt: completed ? (plan.completedAt ?? new Date()) : null,
         },

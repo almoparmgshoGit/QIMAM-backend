@@ -11,7 +11,7 @@ import { assertStudentFitsCircle } from '../supervisor/circle-track.js';
 import { SupervisorService } from '../supervisor/supervisor.service.js';
 import { TeacherProgramService } from '../teacher/teacher-program.service.js';
 import { TeacherService } from '../teacher/teacher.service.js';
-import type { UpdateStudentDto } from './admin.schemas.js';
+import type { SetPlanPositionDto, UpdateStudentDto } from './admin.schemas.js';
 
 const notFound = () => new ApiError(404, 'not_found');
 const OPEN_TRANSFER = ['PENDING_ADMIN', 'PENDING_TEACHER'] as const;
@@ -228,6 +228,18 @@ export class AdminStudentsService {
     await this.studentOrThrow(studentId);
     await this.restartPlan(studentId);
     await this.audit.record(admin, 'student.reset_plan', { type: 'student', id: studentId });
+  }
+
+  /** The surahs and ayahs the administration can set the student's plan to, and where it stands now. */
+  async planPosition(studentId: string) {
+    await this.studentOrThrow(studentId);
+    return { plan: await this.plans.positionOptions(studentId) };
+  }
+
+  /** Sets where the student is in their track, such as one who memorized before the app, and the plan goes on from there. */
+  async setPlanPosition(admin: StaffActor, studentId: string, dto: SetPlanPositionDto) {
+    await this.studentOrThrow(studentId);
+    return this.plans.setPosition(admin, studentId, dto.surah, dto.ayah);
   }
 
   async signOut(admin: StaffActor, studentId: string): Promise<void> {

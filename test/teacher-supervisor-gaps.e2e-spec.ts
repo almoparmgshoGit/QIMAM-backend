@@ -183,6 +183,38 @@ describe('teacher and supervisor against the functional map', () => {
     expect(await t.prisma.surahGate.count({ where: { studentId: room.student.id, surah: first } })).toBe(0);
   });
 
+  it('lets the administration set where a student who memorized before the app is, and the plan goes on from there', async () => {
+    const room = await classroom();
+    const url = `/v1/admin/students/${room.student.id}/plan-position`;
+    type Options = { plan: { surahs: { surah: number; fromAyah: number; toAyah: number }[]; current: { surah: number; ayah: number } } };
+    const { plan } = (await admin.get(url).expect(200)).body as Options;
+    expect(plan.current).toEqual({ surah: plan.surahs[0].surah, ayah: plan.surahs[0].fromAyah });
+
+    // The third surah of the plan, in its middle: the plan begins at the portion that holds the ayah.
+    const target = plan.surahs[2];
+    const ayah = Math.ceil((target.fromAyah + target.toAyah) / 2);
+    await admin.post(url).send({ surah: target.surah, ayah: 999 }).expect(400);
+    await admin.post(url).send({ surah: 115, ayah }).expect(400);
+    const set = (await admin.post(url).send({ surah: target.surah, ayah }).expect(201)).body as { surah: number; ayah: number };
+    expect(set.surah).toBe(target.surah);
+    expect(set.ayah).toBeLessThanOrEqual(ayah);
+
+    const after = ((await admin.get(url).expect(200)).body as Options).plan;
+    expect(after.current).toEqual(set);
+    const saved = await t.prisma.studentPlan.findUniqueOrThrow({ where: { studentId: room.student.id } });
+    expect(saved.baseUnits).toBe(saved.completedUnits);
+    expect(saved.completedUnits).toBeGreaterThan(0);
+    // Nothing before it opens a gate, and the student isn't counted late for it.
+    expect(await t.prisma.surahGate.count({ where: { studentId: room.student.id } })).toBe(0);
+    const file = (await room.teacher.client.get(`/v1/teacher/students/${room.student.id}`).expect(200)).body as { status: string };
+    expect(file.status).not.toBe('late');
+
+    // The teacher can still send them back to a surah before the set point.
+    await room.teacher.client.post(`/v1/teacher/students/${room.student.id}/rewind`).send({ surah: plan.surahs[0].surah }).expect(204);
+    const rewound = await t.prisma.studentPlan.findUniqueOrThrow({ where: { studentId: room.student.id } });
+    expect(rewound).toMatchObject({ completedUnits: 0, baseUnits: 0 });
+  });
+
   it('opens a student\'s file and record to the supervisor of the circle, and filters the gate report by period', async () => {
     const room = await classroom();
     await recite(room);

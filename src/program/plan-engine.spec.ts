@@ -214,6 +214,13 @@ describe('dueUnitsToday', () => {
     expect(dueUnitsToday(units, page, position(2, { gateOpenedOn: date('2026-11-10') }), date('2026-11-25'))).toBe(3);
   });
 
+  it('starts the clock after units set as done before the plan began', () => {
+    const set = position(40, { baseUnits: 40 });
+    expect(dueUnitsToday(units, page, set, SUNDAY)).toBe(41);
+    expect(computeProgress(units, page, set, SUNDAY)).toMatchObject({ expectedUnits: 40, behindUnits: 0, commitment: 100 });
+    expect(computeProgress(units, page, set, date('2026-11-10'))).toMatchObject({ expectedUnits: 42, behindUnits: 2 });
+  });
+
   it('reports progress through the whole track', () => {
     expect(computeProgress(units, page, position(Math.round(units.length / 2)), SUNDAY).progress).toBe(50);
   });

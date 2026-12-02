@@ -164,3 +164,10 @@ export type ListTransfersDto = z.infer<typeof listTransfersSchema>;
 
 export const listAuditSchema = z.strictObject({ ...pageFields, actorId: idSchema.optional() });
 export type ListAuditDto = z.infer<typeof listAuditSchema>;
+
+/** Where the student is in the plan: a surah and an ayah in it. The plan begins from the portion that holds the ayah. */
+export const setPlanPositionSchema = z.strictObject({
+  surah: z.number().int().min(1).max(114),
+  ayah: z.number().int().min(1).max(286),
+});
+export type SetPlanPositionDto = z.infer<typeof setPlanPositionSchema>;
