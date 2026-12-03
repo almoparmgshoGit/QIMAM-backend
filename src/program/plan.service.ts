@@ -638,18 +638,19 @@ export class PlanService {
 
   /**
    * The student's own choice of where her wird begins, for one who memorized before the program. She may make it
-   * once, before any portion of the plan is done and before the administration set her place.
+   * once, even after starting the wird, such as when she began from the wrong place. A finished track is left to the administration.
    */
   async ownPositionOptions(studentId: string) {
     const plan = await this.prisma.studentPlan.findUnique({
       where: { studentId },
-      select: { id: true, status: true, baseUnits: true, selfPositionedAt: true, _count: { select: { logs: true } } },
+      select: { status: true, selfPositionedAt: true },
     });
     const options = await this.positionOptions(studentId);
     if (!plan || !options) return null;
     const reason =
       plan.selfPositionedAt ? 'already_set'
-      : plan.status !== 'ACTIVE' || plan._count.logs > 0 || plan.baseUnits > 0 ? 'started'
+      // A finished track has its certificate, so moving it is for the administration.
+      : plan.status === 'COMPLETED' ? 'started'
       : null;
     return { ...options, allowed: reason === null, reason, setAt: plan.selfPositionedAt };
   }
@@ -679,8 +680,8 @@ export class PlanService {
     if (!range || fromAyah < range.fromAyah || toAyah > range.toAyah) throw new ApiError(400, 'position_outside_plan');
 
     const { plan, units, index } = await this.ownResume(studentId, surah, toAyah);
-    // Nothing done yet, and the administration hasn't set her place, are checked again in the update itself.
-    await this.moveTo(plan, units, index, { selfPositionedAt: null, baseUnits: 0, logs: { none: {} } }, { selfPositionedAt: new Date() });
+    // Once only, checked again in the update itself. Work she recorded from the new place on is undone.
+    await this.moveTo(plan, units, index, { selfPositionedAt: null }, { selfPositionedAt: new Date() });
     await this.prisma.auditLog.create({
       data: {
         actorId: studentId,
