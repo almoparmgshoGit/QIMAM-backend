@@ -1110,6 +1110,9 @@ model StudentPlan {
   /// Units the administration counted as done when it set where the student is, such as memorization from before
   /// the app. The schedule runs on from there, so they make the student neither late nor ahead. Zero from the track's start.
   baseUnits      Int        @default(0) @map("base_units")
+  /// When the student set her own starting point, such as where she stopped before the program. She may do it
+  /// once, before any portion is done. Null until then.
+  selfPositionedAt DateTime? @map("self_positioned_at") @db.Timestamptz
   /// Days spent waiting on a gate, which don't count as falling behind.
   creditedDays   Int        @default(0) @map("credited_days")
   /// On a review track: the day its duration ends, moved on by a failed final test with EXTEND. Null otherwise.

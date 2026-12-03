@@ -17,6 +17,7 @@ import {
   dueUnitsToday,
   type PlanRules,
   projectFinish,
+  resumeIndexAfter,
   sessionsOf,
   wirdConfigOf,
 } from './plan-engine.js';
@@ -448,5 +449,30 @@ describe('the wird steps', () => {
     expect(firstOpenStep(counts(), custom, true)?.id).toBe(90);
     expect(firstOpenStep(counts([90]), custom, true)).toBeNull();
     expect(wirdConfigOf({ wirdSteps: null, repeatTarget: 35, reviewTarget: 5, listenTarget: 1 }).steps).toBe(DEFAULT_WIRD_STEPS);
+  });
+});
+
+describe('resumeIndexAfter', () => {
+  // Al-Baqarah five ayahs a day: 1-5, 6-10, 11-15 ...
+  const units = buildUnits('AYAHS', [2, 3], [], 5);
+
+  it('goes on at the next portion when the last ayah memorized ends one', () => {
+    const index = resumeIndexAfter(units, 2, 10);
+    expect(units[index]).toMatchObject({ surah: 2, fromAyah: 11 });
+  });
+
+  it('starts a portion memorized only in part over from its beginning', () => {
+    const index = resumeIndexAfter(units, 2, 12);
+    expect(units[index]).toMatchObject({ surah: 2, fromAyah: 11, toAyah: 15 });
+  });
+
+  it('moves to the next surah after a surah memorized to its end', () => {
+    const index = resumeIndexAfter(units, 2, 286);
+    expect(units[index]).toMatchObject({ surah: 3, fromAyah: 1 });
+  });
+
+  it('returns the plan length after its last ayah, and -1 outside the plan', () => {
+    expect(resumeIndexAfter(units, 3, 200)).toBe(units.length);
+    expect(resumeIndexAfter(units, 4, 1)).toBe(-1);
   });
 });

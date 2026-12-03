@@ -16,6 +16,14 @@ const skipRequestSchema = z.strictObject({
   reason: textField(500),
 });
 
+const ayahNumber = z.coerce.number().int().min(1).max(286);
+const positionPreviewQuery = z.strictObject({ surah: surahParam, toAyah: ayahNumber });
+const positionSchema = z.strictObject({
+  surah: z.number().int().min(1).max(114),
+  fromAyah: z.number().int().min(1).max(286),
+  toAyah: z.number().int().min(1).max(286),
+});
+
 const trackChangeSchema = z.strictObject({ trackCode: textField(40), reason: textField(500) });
 
 const languageCode = z.enum(['ar', 'en']);
@@ -137,6 +145,25 @@ export class StudentProgramController {
   @HttpCode(204)
   async markSegmentReviewed(@CurrentUserId() id: string, @Param('evaluationId', { schema: idSchema }) evaluationId: string) {
     await this.view.markSegmentReviewed(id, evaluationId);
+  }
+
+  /** The surahs of her plan, where it stands, and whether she may still set where her wird begins. Empty without a plan. */
+  @Get('plan-position')
+  planPosition(@CurrentUserId() id: string) {
+    return this.program.planPosition(id);
+  }
+
+  /** Where her wird would begin after memorizing up to an ayah, shown before she confirms. */
+  @Get('plan-position/preview')
+  previewPlanPosition(@CurrentUserId() id: string, @Query({ schema: positionPreviewQuery }) query: { surah: number; toAyah: number }) {
+    return this.program.previewPlanPosition(id, query.surah, query.toAyah);
+  }
+
+  /** Once, before any portion is done: she memorized fromAyah to toAyah of a surah, and her wird goes on after it. */
+  @Post('plan-position')
+  @HttpCode(200)
+  setPlanPosition(@CurrentUserId() id: string, @Body({ schema: positionSchema }) body: { surah: number; fromAyah: number; toAyah: number }) {
+    return this.program.setPlanPosition(id, body);
   }
 
   @Post('wird/complete')

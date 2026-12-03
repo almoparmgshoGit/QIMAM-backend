@@ -519,6 +519,17 @@ export function firstOpenStep(counts: WirdCounts, config: WirdConfig, hasPreviou
 }
 
 /**
+ * Where the plan goes on once a student has memorized up to `toAyah` of `surah`: the portion holding the next ayah.
+ * A portion only partly memorized starts over from its beginning, so nothing is counted that wasn't done.
+ * Returns units.length when that was the plan's last ayah, and -1 when the ayah isn't in the plan.
+ */
+export function resumeIndexAfter(units: PlanUnit[], surah: number, toAyah: number): number {
+  const unit = units.find((item) => item.surah === surah && toAyah >= item.fromAyah && toAyah <= item.toAyah);
+  if (!unit) return -1;
+  return toAyah === unit.toAyah ? unit.index + 1 : unit.index;
+}
+
+/**
  * How many units of a new size are fully covered by the work already done.
  * A partly covered unit stays open, so no memorization is ever counted that wasn't done.
  */

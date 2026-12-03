@@ -25,6 +25,7 @@ import {
   type PlanProgress,
   type PlanRules,
   type PlanUnit,
+  resumeIndexAfter,
   unitLabel,
   wirdConfigOf,
   wirdCountsOf,
@@ -590,13 +591,35 @@ export class PlanService {
     const units = this.unitsOf(rules, plan);
     const index = units.findIndex((unit) => unit.surah === surah && ayah >= unit.fromAyah && ayah <= unit.toAyah);
     if (index === -1) throw new ApiError(400, 'position_outside_plan');
+    await this.moveTo(plan, units, index);
+    await this.audit.record(
+      actor,
+      'plan.set_position',
+      { type: 'student', id: studentId },
+      { surah, ayah, from: plan.completedUnits, to: index },
+    );
+    return { surah, ayah: units[index].fromAyah };
+  }
+
+  /**
+   * Puts the plan at `index`: everything before it counts as done, and the schedule starts from today, so the
+   * student is neither late nor ahead. Work recorded from there on is undone, with its gates. `extra` is written
+   * with the move, and `where` narrows when the move may happen; both are checked in the same update.
+   */
+  private async moveTo(
+    plan: { id: string; studentId: string; completedUnits: number },
+    units: PlanUnit[],
+    index: number,
+    where: Prisma.StudentPlanWhereInput = {},
+    extra: Prisma.StudentPlanUpdateManyMutationInput = {},
+  ): Promise<void> {
     // Gates of the surahs still to memorize go, and so does any gate still waiting before them.
     const ahead = [...new Set(units.slice(index).map((unit) => unit.surah))];
-
     await this.prisma.$transaction(async (tx) => {
       const moved = await tx.studentPlan.updateMany({
-        where: { id: plan.id, completedUnits: plan.completedUnits },
+        where: { ...where, id: plan.id, completedUnits: plan.completedUnits },
         data: {
+          ...extra,
           completedUnits: index,
           baseUnits: index,
           startOn: riyadhDate(),
@@ -609,15 +632,81 @@ export class PlanService {
       await tx.wirdLog.deleteMany({ where: { planId: plan.id, unitIndex: { gte: index } } });
       // Steps already ticked stay only if the student stays on the same portion.
       if (index !== plan.completedUnits) await tx.wirdProgress.deleteMany({ where: { planId: plan.id, unitIndex: { gte: index } } });
-      await tx.surahGate.deleteMany({ where: { studentId, OR: [{ status: 'PENDING' }, { surah: { in: ahead } }] } });
+      await tx.surahGate.deleteMany({ where: { studentId: plan.studentId, OR: [{ status: 'PENDING' }, { surah: { in: ahead } }] } });
     });
-    await this.audit.record(
-      actor,
-      'plan.set_position',
-      { type: 'student', id: studentId },
-      { surah, ayah, from: plan.completedUnits, to: index },
-    );
-    return { surah, ayah: units[index].fromAyah };
+  }
+
+  /**
+   * The student's own choice of where her wird begins, for one who memorized before the program. She may make it
+   * once, before any portion of the plan is done and before the administration set her place.
+   */
+  async ownPositionOptions(studentId: string) {
+    const plan = await this.prisma.studentPlan.findUnique({
+      where: { studentId },
+      select: { id: true, status: true, baseUnits: true, selfPositionedAt: true, _count: { select: { logs: true } } },
+    });
+    const options = await this.positionOptions(studentId);
+    if (!plan || !options) return null;
+    const reason =
+      plan.selfPositionedAt ? 'already_set'
+      : plan.status !== 'ACTIVE' || plan._count.logs > 0 || plan.baseUnits > 0 ? 'started'
+      : null;
+    return { ...options, allowed: reason === null, reason, setAt: plan.selfPositionedAt };
+  }
+
+  /** Where her wird would begin after memorizing up to `toAyah` of `surah`, before she confirms it. */
+  async previewOwnPosition(studentId: string, surah: number, toAyah: number) {
+    const { units, index } = await this.ownResume(studentId, surah, toAyah);
+    const next = units[index];
+    return {
+      surah: next.surah,
+      surahName: findSurah(next.surah)?.name ?? String(next.surah),
+      fromAyah: next.fromAyah,
+      toAyah: next.toAyah,
+      page: next.page,
+      /** Some of what she memorized falls in this portion, which starts before the next ayah, so she goes over it again. */
+      overlaps: next.surah === surah && next.fromAyah <= toAyah,
+    };
+  }
+
+  /** Sets where her wird begins: she memorized `fromAyah` to `toAyah` of `surah`, and goes on after it. */
+  async setOwnPosition(studentId: string, surah: number, fromAyah: number, toAyah: number) {
+    if (fromAyah > toAyah) throw new ApiError(400, 'invalid_range');
+    const options = await this.ownPositionOptions(studentId);
+    if (!options) throw new ApiError(404, 'no_plan');
+    if (!options.allowed) throw new ApiError(409, options.reason === 'already_set' ? 'position_already_set' : 'plan_started');
+    const range = options.surahs.find((item) => item.surah === surah);
+    if (!range || fromAyah < range.fromAyah || toAyah > range.toAyah) throw new ApiError(400, 'position_outside_plan');
+
+    const { plan, units, index } = await this.ownResume(studentId, surah, toAyah);
+    // Nothing done yet, and the administration hasn't set her place, are checked again in the update itself.
+    await this.moveTo(plan, units, index, { selfPositionedAt: null, baseUnits: 0, logs: { none: {} } }, { selfPositionedAt: new Date() });
+    await this.prisma.auditLog.create({
+      data: {
+        actorId: studentId,
+        actorRole: 'STUDENT',
+        action: 'plan.self_position',
+        targetType: 'student',
+        targetId: studentId,
+        metadata: { surah, fromAyah, toAyah, to: index },
+      },
+    });
+    return this.previewOwnPosition(studentId, surah, toAyah);
+  }
+
+  private async ownResume(studentId: string, surah: number, toAyah: number) {
+    const plan = await this.prisma.studentPlan.findUnique({
+      where: { studentId },
+      include: { template: { select: { dailyUnit: true, dailyAyahs: true, wirdDays: true, consolidationDays: true } } },
+    });
+    const rules = plan && this.rulesOf(plan.template);
+    if (!plan || !rules) throw new ApiError(404, 'no_plan');
+    const units = this.unitsOf(rules, plan);
+    const index = resumeIndexAfter(units, surah, toAyah);
+    if (index === -1) throw new ApiError(400, 'position_outside_plan');
+    // Memorizing the whole track already is for the administration to record, with its certificate.
+    if (index >= units.length) throw new ApiError(409, 'position_completes_plan');
+    return { plan, units, index };
   }
 
   private async closeGate(gate: GateRow, status: 'PASSED' | 'SKIPPED', actor: StaffActor, score: number | null): Promise<void> {

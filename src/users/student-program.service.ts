@@ -43,6 +43,18 @@ export class StudentProgramService {
     return this.plans.completeNextUnit(studentId, 'STUDENT');
   }
 
+  planPosition(studentId: string) {
+    return this.plans.ownPositionOptions(studentId);
+  }
+
+  previewPlanPosition(studentId: string, surah: number, toAyah: number) {
+    return this.plans.previewOwnPosition(studentId, surah, toAyah);
+  }
+
+  setPlanPosition(studentId: string, body: { surah: number; fromAyah: number; toAyah: number }) {
+    return this.plans.setOwnPosition(studentId, body.surah, body.fromAyah, body.toAyah);
+  }
+
   async markTafsirRead(studentId: string, surah: number): Promise<void> {
     await this.openGateOrThrow(studentId, surah);
     await this.prisma.surahGate.updateMany({
