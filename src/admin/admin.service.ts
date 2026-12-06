@@ -374,6 +374,7 @@ export class AdminService {
         name: true,
         capacity: true,
         hasRecitation: true,
+        consolidationDays: true,
         teacher: { select: { id: true, fullName: true, supervisor: { select: { id: true, fullName: true } } } },
         trackTemplate: { select: { id: true, name: true } },
         _count: { select: { memberships: { where: { leftAt: null } } } },
@@ -399,7 +400,7 @@ export class AdminService {
       if (teacher.taughtCircles.length > 0) throw new ApiError(409, 'teacher_busy');
     }
     const circle = await this.prisma.circle.create({
-      data: { name: dto.name, teacherId: dto.teacherId, capacity: dto.capacity, trackTemplateId: dto.trackId, hasRecitation: dto.hasRecitation },
+      data: { name: dto.name, teacherId: dto.teacherId, capacity: dto.capacity, trackTemplateId: dto.trackId, hasRecitation: dto.hasRecitation, consolidationDays: dto.consolidationDays },
       select: { id: true },
     });
     await this.audit.record(admin, 'circle.create', { type: 'circle', id: circle.id });

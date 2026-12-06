@@ -165,7 +165,7 @@ export class AdminCurriculumService {
       }
     }
 
-    const memorizationOnly = dto.dailyUnit ?? dto.dailyAyahs ?? dto.dailySessions ?? dto.wirdDays ?? dto.consolidationDays ?? dto.wirdSteps ?? dto.recitationMode ?? dto.repeatTarget ?? dto.reviewTarget ?? dto.listenTarget ?? dto.encouragements ?? dto.memorizationOrder ?? dto.startSurah;
+    const memorizationOnly = dto.dailyUnit ?? dto.dailyAyahs ?? dto.dailySessions ?? dto.wirdDays ?? dto.consolidationDays ?? dto.consolidationEnd ?? dto.wirdSteps ?? dto.recitationMode ?? dto.repeatTarget ?? dto.reviewTarget ?? dto.listenTarget ?? dto.encouragements ?? dto.memorizationOrder ?? dto.startSurah;
     const correctionOnly = dto.focus ?? dto.sessionsPerWeek ?? dto.application;
     if (track.kind === 'CORRECTION' ? memorizationOnly !== undefined : correctionOnly !== undefined) {
       throw new ApiError(400, 'field_not_for_this_track');
@@ -422,17 +422,18 @@ export class AdminCurriculumService {
   // ---------- Settings ----------
 
   async settingsOverview() {
-    const [features, permissions, pledges, admission, stageExam, contact, pages, packs] = await Promise.all([
+    const [features, permissions, pledges, admission, stageExam, contact, supportGroups, pages, packs] = await Promise.all([
       this.settings.get('features'),
       this.settings.get('permissions'),
       this.settings.get('pledges'),
       this.settings.get('admission'),
       this.settings.get('stageExam'),
       this.settings.get('contact'),
+      this.settings.get('supportGroups'),
       this.prisma.infoPage.findMany({ orderBy: { slug: 'asc' } }),
       this.prisma.languagePack.findMany({ select: { code: true, updatedAt: true } }),
     ]);
-    return { features, permissions, pledges, admission, stageExam, contact, pages, languagePacks: packs };
+    return { features, permissions, pledges, admission, stageExam, contact, supportGroups, pages, languagePacks: packs };
   }
 
   async saveSetting<K extends SettingKey>(admin: StaffActor, key: K, value: SettingValue<K>): Promise<void> {

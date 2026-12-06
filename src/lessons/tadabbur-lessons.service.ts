@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import type { StaffActor } from '../auth/staff.decorators.js';
@@ -20,6 +21,10 @@ const REMIND_BEFORE_MS = 15 * MINUTE;
 const ROOM_GRACE_MS = 2 * 60 * MINUTE;
 /** A student may say she attended a link lesson from its start until this long after its end. */
 const DECLARE_WINDOW_MS = 7 * 24 * 60 * MINUTE;
+/** A guest sheikh's link opens the room from this long before the lesson, not days ahead. */
+const GUEST_EARLY_MS = 30 * MINUTE;
+/** The guest sheikh's identity in the room. There is one per lesson, and every lesson has its own room. */
+const GUEST_IDENTITY = 'guest-sheikh';
 
 const STAFF_ROLES = ['TEACHER', 'SUPERVISOR', 'ADMIN', 'EMPLOYEE'] as const;
 
@@ -41,6 +46,7 @@ const LESSON_SELECT = {
   mode: true,
   link: true,
   sheikhId: true,
+  guestSheikhName: true,
   scheduledAt: true,
   durationMinutes: true,
   status: true,
@@ -69,8 +75,19 @@ const describe = (lesson: LessonRow) => ({
   startedAt: lesson.startedAt,
   endedAt: lesson.endedAt,
   sheikh: lesson.sheikh,
+  /** A sheikh from outside the platform, by name. Then sheikh is null. */
+  guestSheikh: lesson.guestSheikhName,
   hosts: lesson.hosts.map(({ user }) => user),
 });
+
+const sheikhName = (lesson: { sheikh: { fullName: string } | null; guestSheikhName: string | null }) =>
+  lesson.sheikh?.fullName ?? lesson.guestSheikhName ?? null;
+
+/** The secret of a guest sheikh's invite link: 32 URL-safe characters. */
+const newInviteToken = () => randomBytes(24).toString('base64url');
+
+/** A guest sheikh only has a link to a lesson in the app's room: a link lesson has its own meeting link. */
+const takesInvite = (lesson: { mode: string; guestSheikhName: string | null }) => lesson.mode === 'LIVE' && lesson.guestSheikhName !== null;
 
 /** Administration that manages tadabbur content runs every lesson, as its sheikh does. */
 const managesContent = (staff: StaffActor) =>
@@ -93,9 +110,13 @@ export class TadabburLessonsService {
     const lessons = await this.prisma.tadabburLesson.findMany({
       where: { surah },
       orderBy: { scheduledAt: 'desc' },
-      select: { ...LESSON_SELECT, _count: { select: { attendance: { where: { OR: [{ joinedAt: { not: null } }, { confirmedAt: { not: null } }] } } } } },
+      select: {
+        ...LESSON_SELECT,
+        inviteToken: true,
+        _count: { select: { attendance: { where: { OR: [{ joinedAt: { not: null } }, { confirmedAt: { not: null } }] } } } },
+      },
     });
-    return lessons.map((lesson) => ({ ...describe(lesson), attended: lesson._count.attendance }));
+    return lessons.map((lesson) => ({ ...describe(lesson), inviteToken: lesson.inviteToken, attended: lesson._count.attendance }));
   }
 
   /** Everyone who may give or run a lesson. */
@@ -112,6 +133,7 @@ export class TadabburLessonsService {
     const lesson = await this.prisma.tadabburLesson.create({
       data: {
         ...this.fields(dto),
+        inviteToken: takesInvite(dto) ? newInviteToken() : null,
         createdById: admin.id,
         hosts: { create: this.hostIds(dto).map((userId) => ({ userId })) },
       },
@@ -119,11 +141,11 @@ export class TadabburLessonsService {
     });
     await this.audit.record(admin, 'tadabbur.lesson_create', { type: 'tadabbur_lesson', id: lesson.id }, { surah: dto.surah });
     await this.announce(lesson, 'new');
-    return describe(lesson);
+    return this.withInvite(lesson);
   }
 
   async update(admin: StaffActor, id: string, dto: LessonDto) {
-    const current = await this.prisma.tadabburLesson.findUnique({ where: { id }, select: { status: true, scheduledAt: true } });
+    const current = await this.prisma.tadabburLesson.findUnique({ where: { id }, select: { status: true, scheduledAt: true, inviteToken: true } });
     if (!current) throw notFound();
     if (current.status !== 'SCHEDULED') throw new ApiError(409, 'lesson_not_editable');
     await this.assertParts(dto);
@@ -133,6 +155,8 @@ export class TadabburLessonsService {
         where: { id },
         data: {
           ...this.fields(dto),
+          // The guest keeps the link already sent; a lesson without a guest has none.
+          inviteToken: takesInvite(dto) ? (current.inviteToken ?? newInviteToken()) : null,
           // A new time earns a new "starting soon".
           ...(new Date(dto.scheduledAt).getTime() !== current.scheduledAt.getTime() ? { remindedAt: null } : {}),
           hosts: { create: this.hostIds(dto).map((userId) => ({ userId })) },
@@ -142,7 +166,25 @@ export class TadabburLessonsService {
     });
     await this.audit.record(admin, 'tadabbur.lesson_update', { type: 'tadabbur_lesson', id }, { surah: dto.surah });
     if (lesson.scheduledAt.getTime() !== current.scheduledAt.getTime()) await this.announce(lesson, 'moved');
-    return describe(lesson);
+    return this.withInvite(lesson);
+  }
+
+  /** A new link for the guest sheikh. The old one stops working, and whoever is in the room with it leaves. */
+  async renewInvite(admin: StaffActor, id: string): Promise<{ inviteToken: string }> {
+    const lesson = await this.prisma.tadabburLesson.findUnique({ where: { id }, select: { mode: true, guestSheikhName: true, status: true } });
+    if (!lesson) throw notFound();
+    if (!takesInvite(lesson)) throw new ApiError(409, 'no_guest_sheikh');
+    if (lesson.status === 'ENDED' || lesson.status === 'CANCELLED') throw new ApiError(409, 'lesson_over');
+    const inviteToken = newInviteToken();
+    await this.prisma.tadabburLesson.update({ where: { id }, data: { inviteToken } });
+    if (lesson.status === 'LIVE') await this.livekit.remove(id, GUEST_IDENTITY).catch(() => undefined);
+    await this.audit.record(admin, 'tadabbur.lesson_invite_renew', { type: 'tadabbur_lesson', id });
+    return { inviteToken };
+  }
+
+  private async withInvite(lesson: LessonRow) {
+    const { inviteToken } = await this.prisma.tadabburLesson.findUniqueOrThrow({ where: { id: lesson.id }, select: { inviteToken: true } });
+    return { ...describe(lesson), inviteToken };
   }
 
   async cancel(admin: StaffActor, id: string): Promise<void> {
@@ -166,6 +208,7 @@ export class TadabburLessonsService {
       mode: dto.mode,
       link: dto.mode === 'LINK' ? dto.link : null,
       sheikhId: dto.sheikhId,
+      guestSheikhName: dto.sheikhId ? null : dto.guestSheikhName,
       scheduledAt: new Date(dto.scheduledAt),
       durationMinutes: dto.durationMinutes,
     };
@@ -179,7 +222,7 @@ export class TadabburLessonsService {
   private async assertParts(dto: LessonDto): Promise<void> {
     const track = await this.prisma.trackTemplate.findUnique({ where: { id: dto.trackTemplateId }, select: { id: true } });
     if (!track) throw new ApiError(400, 'unknown_track');
-    const people = [...new Set([dto.sheikhId, ...dto.hostIds])];
+    const people = [...new Set([dto.sheikhId, ...dto.hostIds].filter((id): id is string => id !== null))];
     const staff = await this.prisma.user.count({ where: { id: { in: people }, role: { in: [...STAFF_ROLES] }, status: 'ACTIVE' } });
     if (staff !== people.length) throw new ApiError(400, 'unknown_staff');
   }
@@ -242,20 +285,27 @@ export class TadabburLessonsService {
 
   async start(staff: StaffActor, id: string) {
     const lesson = await this.runnable(staff, id);
+    await this.open(lesson, staff);
+    return this.ticketFor(staff, id);
+  }
+
+  /** Opens a scheduled room and tells the students. An open room stays as it is. `actor` is null for a guest sheikh. */
+  private async open(lesson: LessonRow, actor: StaffActor | null): Promise<void> {
     if (lesson.mode !== 'LIVE') throw new ApiError(409, 'not_a_live_lesson');
     if (!this.livekit.enabled) throw new ApiError(503, 'voice_rooms_unavailable');
-    if (lesson.status === 'SCHEDULED') {
-      await this.prisma.tadabburLesson.updateMany({ where: { id, status: 'SCHEDULED' }, data: { status: 'LIVE', startedAt: new Date() } });
-      await this.audit.record(staff, 'tadabbur.lesson_start', { type: 'tadabbur_lesson', id });
-      await this.notifyStudents(lesson, null, {
-        title: `بدأ درس التدبر: ${lesson.title}`,
-        body: '{{ادخل|ادخلي}} الآن إلى الدرس المباشر.',
-        dedupeKey: `lesson-live:${id}`,
-      });
-    } else if (lesson.status !== 'LIVE') {
-      throw new ApiError(409, 'lesson_over');
-    }
-    return this.ticketFor(staff, id);
+    if (lesson.status === 'LIVE') return;
+    if (lesson.status !== 'SCHEDULED') throw new ApiError(409, 'lesson_over');
+    const { count } = await this.prisma.tadabburLesson.updateMany({
+      where: { id: lesson.id, status: 'SCHEDULED' },
+      data: { status: 'LIVE', startedAt: new Date() },
+    });
+    if (count !== 1) return;
+    if (actor) await this.audit.record(actor, 'tadabbur.lesson_start', { type: 'tadabbur_lesson', id: lesson.id });
+    await this.notifyStudents(lesson, null, {
+      title: `بدأ درس التدبر: ${lesson.title}`,
+      body: '{{ادخل|ادخلي}} الآن إلى الدرس المباشر.',
+      dedupeKey: `lesson-live:${lesson.id}`,
+    });
   }
 
   /** The host's way back into a room already open, after a reload. */
@@ -267,11 +317,15 @@ export class TadabburLessonsService {
 
   async end(staff: StaffActor, id: string): Promise<void> {
     await this.runnable(staff, id);
+    await this.finish(id, staff);
+  }
+
+  private async finish(id: string, actor: StaffActor | null): Promise<void> {
     const { count } = await this.prisma.tadabburLesson.updateMany({
       where: { id, status: { in: ['SCHEDULED', 'LIVE'] } },
       data: { status: 'ENDED', endedAt: new Date() },
     });
-    if (count === 1) await this.audit.record(staff, 'tadabbur.lesson_end', { type: 'tadabbur_lesson', id });
+    if (count === 1 && actor) await this.audit.record(actor, 'tadabbur.lesson_end', { type: 'tadabbur_lesson', id });
     await this.livekit.close(id);
   }
 
@@ -288,6 +342,10 @@ export class TadabburLessonsService {
   /** Every student's microphone is taken. Hosts keep theirs. */
   async muteAll(staff: StaffActor, id: string): Promise<void> {
     await this.liveRoom(staff, id);
+    await this.muteStudents(id);
+  }
+
+  private async muteStudents(id: string): Promise<void> {
     const students = await this.livekit.studentsInRoom(id);
     await Promise.all(students.map((studentId) => this.livekit.setSpeaking(id, studentId, false).catch(() => undefined)));
   }
@@ -370,9 +428,7 @@ export class TadabburLessonsService {
   }
 
   private async liveRoom(staff: StaffActor, id: string): Promise<LessonRow> {
-    const lesson = await this.runnable(staff, id);
-    if (lesson.mode !== 'LIVE' || lesson.status !== 'LIVE') throw new ApiError(409, 'lesson_not_live');
-    return lesson;
+    return assertLive(await this.runnable(staff, id));
   }
 
   private async ticketFor(staff: StaffActor, id: string) {
@@ -380,6 +436,72 @@ export class TadabburLessonsService {
     const person = await this.prisma.user.findUniqueOrThrow({ where: { id: staff.id }, select: { fullName: true } });
     const role: RoomRole = lesson.sheikhId === staff.id ? 'SHEIKH' : 'HOST';
     return this.livekit.ticket(id, { id: staff.id, name: person.fullName, role });
+  }
+
+  // ---------- The guest sheikh, by invite link ----------
+  // Whoever holds the link is the lesson's sheikh in its room: no account, no session. The link reaches this one
+  // lesson's room and nothing else: no student list, no notifications, no attendance.
+
+  /** What the invite page shows before entering. */
+  async invite(token: string) {
+    const lesson = await this.invited(token);
+    return {
+      title: lesson.title,
+      surah: lesson.surah,
+      surahName: findSurah(lesson.surah)?.name ?? null,
+      trackName: lesson.track.name,
+      section: lesson.section,
+      scheduledAt: lesson.scheduledAt,
+      durationMinutes: lesson.durationMinutes,
+      status: lesson.status,
+      sheikhName: lesson.guestSheikhName,
+      opensAt: new Date(lesson.scheduledAt.getTime() - GUEST_EARLY_MS),
+      /** Whether the link may open the room now, by the server's clock. */
+      canEnter: lesson.status === 'LIVE' || (lesson.status === 'SCHEDULED' && lesson.scheduledAt.getTime() - Date.now() <= GUEST_EARLY_MS),
+    };
+  }
+
+  /** Into the room as its sheikh, opening it if it is time. */
+  async guestEnter(token: string) {
+    const lesson = await this.invited(token);
+    if (lesson.status === 'SCHEDULED' && lesson.scheduledAt.getTime() - Date.now() > GUEST_EARLY_MS) {
+      throw new ApiError(409, 'lesson_too_early');
+    }
+    await this.open(lesson, null);
+    return this.livekit.ticket(lesson.id, { id: GUEST_IDENTITY, name: lesson.guestSheikhName!, role: 'SHEIKH' });
+  }
+
+  async guestEnd(token: string): Promise<void> {
+    const lesson = await this.invited(token);
+    await this.finish(lesson.id, null);
+  }
+
+  async guestMuteAll(token: string): Promise<void> {
+    const lesson = assertLive(await this.invited(token));
+    await this.muteStudents(lesson.id);
+  }
+
+  async guestSetSpeaking(token: string, studentId: string, speaking: boolean): Promise<void> {
+    const lesson = assertLive(await this.invited(token));
+    await this.livekit.setSpeaking(lesson.id, studentId, speaking);
+  }
+
+  async guestLowerHand(token: string, studentId: string): Promise<void> {
+    const lesson = assertLive(await this.invited(token));
+    await this.livekit.lowerHand(lesson.id, studentId);
+  }
+
+  async guestRemove(token: string, studentId: string): Promise<void> {
+    const lesson = assertLive(await this.invited(token));
+    await this.livekit.remove(lesson.id, studentId);
+  }
+
+  /** A link renewed, a sheikh changed to one of the staff, or a lesson moved to a meeting link: the old link is dead. */
+  private async invited(token: string): Promise<LessonRow> {
+    const lesson = await this.prisma.tadabburLesson.findUnique({ where: { inviteToken: token }, select: LESSON_SELECT });
+    if (!lesson || !takesInvite(lesson)) throw new ApiError(404, 'invite_not_found');
+    if (lesson.status === 'CANCELLED') throw new ApiError(409, 'lesson_over');
+    return lesson;
   }
 
   // ---------- Students ----------
@@ -412,7 +534,7 @@ export class TadabburLessonsService {
         scheduledAt: lesson.scheduledAt,
         durationMinutes: lesson.durationMinutes,
         status: lesson.status,
-        sheikh: lesson.sheikh?.fullName ?? null,
+        sheikh: sheikhName(lesson),
         attended: Boolean(record?.joinedAt || record?.declaredAt),
         confirmed: Boolean(record?.joinedAt || record?.confirmedAt),
       };
@@ -488,7 +610,8 @@ export class TadabburLessonsService {
       hour: 'numeric',
       minute: '2-digit',
     });
-    const sheikh = lesson.sheikh ? ` مع ${lesson.sheikh.fullName}` : '';
+    const name = sheikhName(lesson);
+    const sheikh = name ? ` مع ${name}` : '';
     const message =
       what === 'new'
         ? { title: `درس تدبر جديد: ${lesson.title}`, body: `سورة ${findSurah(lesson.surah)?.name ?? lesson.surah}${sheikh}، ${when}.` }
@@ -556,4 +679,9 @@ export class TadabburLessonsService {
       this.logger.error(`Tadabbur lesson upkeep failed: ${(error as Error).message}`);
     }
   }
+}
+
+function assertLive(lesson: LessonRow): LessonRow {
+  if (lesson.mode !== 'LIVE' || lesson.status !== 'LIVE') throw new ApiError(409, 'lesson_not_live');
+  return lesson;
 }

@@ -108,8 +108,37 @@ export const contactSettingsSchema = z.strictObject({
   email: z.email().max(120).nullable(),
 });
 
+const GROUP_HOSTS: Record<'WHATSAPP' | 'TELEGRAM', readonly string[]> = {
+  WHATSAPP: ['chat.whatsapp.com', 'whatsapp.com', 'wa.me'],
+  TELEGRAM: ['t.me', 'telegram.me'],
+};
+
+/** One support group: the invite link of a WhatsApp group or channel, or of a Telegram group or channel. */
+export const supportGroupSchema = z
+  .strictObject({
+    id: z.string().trim().min(1).max(40),
+    platform: z.enum(['WHATSAPP', 'TELEGRAM']),
+    title: z.string().trim().min(1).max(80),
+    description: z.string().trim().max(200).nullable(),
+    url: z.url({ protocol: /^https$/ }).max(300),
+  })
+  .refine((group) => GROUP_HOSTS[group.platform].includes(new URL(group.url).hostname.toLowerCase().replace(/^www\./, '')), {
+    message: 'link does not match the platform',
+    path: ['url'],
+  });
+
+/**
+ * The support groups a signed-in student sees: the women's to a female student, the men's to a male one, each list
+ * in its order. An empty list hides the section.
+ */
+export const supportGroupsSettingsSchema = z.strictObject({
+  women: z.array(supportGroupSchema).max(20),
+  men: z.array(supportGroupSchema).max(20),
+});
+
 const SCHEMAS = {
   contact: contactSettingsSchema,
+  supportGroups: supportGroupsSettingsSchema,
   gate: gateSettingsSchema,
   features: featureSettingsSchema,
   permissions: permissionSettingsSchema,
@@ -125,6 +154,7 @@ export type SettingValue<K extends SettingKey> = z.infer<Schemas[K]>;
 
 const DEFAULTS: { [K in SettingKey]: SettingValue<K> } = {
   contact: { phone: null, whatsapp: null, email: null },
+  supportGroups: { women: [], men: [] },
   gate: { tafsir: true, wrap: true, wrapCount: 5, exam: true, passScore: 7, examDelayDays: 14 },
   features: { englishEnabled: true, smartRecitation: true, offlineRecitation: true, encouragementEnabled: true },
   permissions: { openRecord: true, editTemplates: true },

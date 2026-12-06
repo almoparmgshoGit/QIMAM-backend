@@ -1,10 +1,12 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, Post, Put, Query } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 import { z } from 'zod';
 import { CurrentUserId } from '../auth/current-user.decorator.js';
 import { ANY_EMPLOYEE } from '../auth/permissions.js';
+import { Public } from '../auth/public.decorator.js';
 import { CurrentStaff, Dashboard, Permissions, Roles, type StaffActor } from '../auth/staff.decorators.js';
 import { idSchema } from '../common/staff-api.js';
-import { type LessonDto, lessonSchema, lessonsQuery, remindSchema, speakSchema } from './tadabbur-lessons.schemas.js';
+import { inviteTokenSchema, type LessonDto, lessonSchema, lessonsQuery, remindSchema, speakSchema } from './tadabbur-lessons.schemas.js';
 import { TadabburLessonsService } from './tadabbur-lessons.service.js';
 
 /** Setting lessons up belongs with the rest of the tadabbur content. */
@@ -33,6 +35,12 @@ export class AdminTadabburLessonsController {
   @Put(':id')
   update(@CurrentStaff() staff: StaffActor, @Param('id', { schema: idSchema }) id: string, @Body({ schema: lessonSchema }) body: LessonDto) {
     return this.lessons.update(staff, id, body);
+  }
+
+  /** A new invite link for the lesson's guest sheikh, ending the old one. */
+  @Post(':id/invite')
+  renewInvite(@CurrentStaff() staff: StaffActor, @Param('id', { schema: idSchema }) id: string) {
+    return this.lessons.renewInvite(staff, id);
   }
 
   @Delete(':id')
@@ -160,5 +168,61 @@ export class StudentTadabburLessonsController {
   @HttpCode(204)
   async declare(@CurrentUserId() studentId: string, @Param('id', { schema: idSchema }) id: string): Promise<void> {
     await this.lessons.declare(studentId, id);
+  }
+}
+
+/**
+ * A sheikh from outside the platform, by the invite link the administration made for him. The secret in the link is
+ * the only credential, so it is long and random, and guessing is slowed per IP.
+ */
+@Public()
+@Throttle({ default: { limit: 60, ttl: 60_000 } })
+@Controller('lesson-invites/:token')
+export class LessonInvitesController {
+  constructor(private readonly lessons: TadabburLessonsService) {}
+
+  @Get()
+  invite(@Param('token', { schema: inviteTokenSchema }) token: string) {
+    return this.lessons.invite(token);
+  }
+
+  /** Opens the room when it is time, and hands back a ticket for it. */
+  @Post('enter')
+  enter(@Param('token', { schema: inviteTokenSchema }) token: string) {
+    return this.lessons.guestEnter(token);
+  }
+
+  @Post('end')
+  @HttpCode(204)
+  async end(@Param('token', { schema: inviteTokenSchema }) token: string): Promise<void> {
+    await this.lessons.guestEnd(token);
+  }
+
+  @Post('mute-all')
+  @HttpCode(204)
+  async muteAll(@Param('token', { schema: inviteTokenSchema }) token: string): Promise<void> {
+    await this.lessons.guestMuteAll(token);
+  }
+
+  @Post('students/:studentId/speak')
+  @HttpCode(204)
+  async speak(
+    @Param('token', { schema: inviteTokenSchema }) token: string,
+    @Param('studentId', { schema: idSchema }) studentId: string,
+    @Body({ schema: speakSchema }) body: z.infer<typeof speakSchema>,
+  ): Promise<void> {
+    await this.lessons.guestSetSpeaking(token, studentId, body.speaking);
+  }
+
+  @Post('students/:studentId/lower-hand')
+  @HttpCode(204)
+  async lowerHand(@Param('token', { schema: inviteTokenSchema }) token: string, @Param('studentId', { schema: idSchema }) studentId: string): Promise<void> {
+    await this.lessons.guestLowerHand(token, studentId);
+  }
+
+  @Post('students/:studentId/remove')
+  @HttpCode(204)
+  async remove(@Param('token', { schema: inviteTokenSchema }) token: string, @Param('studentId', { schema: idSchema }) studentId: string): Promise<void> {
+    await this.lessons.guestRemove(token, studentId);
   }
 }

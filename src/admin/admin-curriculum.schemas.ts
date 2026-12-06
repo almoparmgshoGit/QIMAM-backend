@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { idSchema, pageFields, textField } from '../common/staff-api.js';
-import { admissionSettingsSchema, contactSettingsSchema, featureSettingsSchema, gateSettingsSchema, permissionSettingsSchema, signInSettingsSchema, stageExamSettingsSchema } from '../program/settings.service.js';
+import { admissionSettingsSchema, contactSettingsSchema, supportGroupsSettingsSchema, featureSettingsSchema, gateSettingsSchema, permissionSettingsSchema, signInSettingsSchema, stageExamSettingsSchema } from '../program/settings.service.js';
 
 const weekDays = z.array(z.number().int().min(0).max(6)).min(1).max(7).refine((days) => new Set(days).size === days.length, 'days must not repeat');
 
@@ -84,6 +84,8 @@ const DAILY_AMOUNT_ERROR = { message: 'a number of ayahs a day goes with AYAHS o
 const dailySessions = z.number().int().min(2).max(4);
 /** Online voice sessions, recordings sent from the app, or neither. It decides how the wird's session step is done. */
 const recitationMode = z.enum(['LIVE', 'RECORDING', 'NONE']);
+/** What ends a consolidation day after a surah: the wird day passing, or the student marking it done. */
+const consolidationEnd = z.enum(['DAY', 'STUDENT']);
 
 const reviewEndRule = z.enum(['DURATION', 'SCOPE', 'EITHER']);
 const reviewFinalKinds = z
@@ -128,6 +130,7 @@ export const createTrackSchema = z.discriminatedUnion('kind', [
     dailySessions: dailySessions.nullable().default(null),
     wirdDays: weekDays,
     consolidationDays: z.number().int().min(0).max(7),
+    consolidationEnd: consolidationEnd.default('DAY'),
     wirdSteps: wirdSteps.optional(),
     recitationMode: recitationMode.default('LIVE'),
     repeatTarget: repeatTarget.optional(),
@@ -151,6 +154,7 @@ export const createTrackSchema = z.discriminatedUnion('kind', [
     dailySessions: dailySessions.nullable().default(null),
     wirdDays: weekDays,
     consolidationDays: z.number().int().min(0).max(7),
+    consolidationEnd: consolidationEnd.default('DAY'),
     wirdSteps: wirdSteps.optional(),
     recitationMode: recitationMode.default('LIVE'),
     repeatTarget: repeatTarget.optional(),
@@ -192,6 +196,7 @@ export const updateTrackSchema = z
     startSurah: startSurah.nullable().optional(),
     wirdDays: weekDays.optional(),
     consolidationDays: z.number().int().min(0).max(7).optional(),
+    consolidationEnd: consolidationEnd.optional(),
     wirdSteps: wirdSteps.optional(),
     recitationMode: recitationMode.optional(),
     repeatTarget: repeatTarget.optional(),
@@ -225,7 +230,7 @@ export type UpdateTrackDto = z.infer<typeof updateTrackSchema>;
 export const gateModeSchema = z.strictObject({ mode: z.enum(['ACTIVE', 'RELAXED', 'TEACHER', 'PAUSED']) });
 export const stageExamModeSchema = z.strictObject({ mode: z.enum(['OFF', 'REQUIRED', 'BLOCKING']) });
 
-export { admissionSettingsSchema, contactSettingsSchema, featureSettingsSchema, gateSettingsSchema, permissionSettingsSchema, stageExamSettingsSchema };
+export { admissionSettingsSchema, contactSettingsSchema, supportGroupsSettingsSchema, featureSettingsSchema, gateSettingsSchema, permissionSettingsSchema, stageExamSettingsSchema };
 
 export const createExceptionSchema = z.strictObject({
   studentId: idSchema,

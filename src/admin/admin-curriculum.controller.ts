@@ -21,6 +21,7 @@ import {
   type CreateTrackDto,
   admissionSettingsSchema,
   contactSettingsSchema,
+  supportGroupsSettingsSchema,
   featureSettingsSchema,
   gateModeSchema,
   stageExamModeSchema,
@@ -273,6 +274,17 @@ export class AdminCurriculumController {
   @HttpCode(204)
   async saveContact(@CurrentStaff() staff: StaffActor, @Body({ schema: contactSettingsSchema }) body: z.infer<typeof contactSettingsSchema>) {
     await this.admin.saveSetting(staff, 'contact', body);
+  }
+
+  /** The WhatsApp and Telegram groups a signed-in student sees: the women's to female students, the men's to male ones. */
+  @Put('settings/support-groups')
+  @Permissions('settings.manage')
+  @HttpCode(204)
+  async saveSupportGroups(
+    @CurrentStaff() staff: StaffActor,
+    @Body({ schema: supportGroupsSettingsSchema }) body: z.infer<typeof supportGroupsSettingsSchema>,
+  ) {
+    await this.admin.saveSetting(staff, 'supportGroups', body);
   }
 
   @Put('settings/pledges')

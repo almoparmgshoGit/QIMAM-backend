@@ -2,14 +2,16 @@ import { Injectable } from '@nestjs/common';
 import type { StaffActor } from '../auth/staff.decorators.js';
 import { ApiError } from '../common/api-error.js';
 import { studentCircleHasRecitation } from '../common/circle-recitation.js';
+import { circleConsolidationDays, consolidationDaysFor, consolidationHoldFor } from './consolidation.js';
 import { riyadhDate } from '../common/staff-api.js';
 import { findSurah } from '../common/surahs.js';
 import type { Prisma } from '../generated/prisma/client.js';
-import type { DailyUnit, GateMode, WirdSource } from '../generated/prisma/enums.js';
+import type { ConsolidationEnd, DailyUnit, GateMode, WirdSource } from '../generated/prisma/enums.js';
 import { AuditService } from '../prisma/audit.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import {
   buildUnits,
+  type ConsolidationHold,
   buildWeek,
   computeProgress,
   convertCompletedUnits,
@@ -148,7 +150,7 @@ export class PlanService {
     const result = new Map<string, PlanSummary>(studentIds.map((id) => [id, NO_PLAN]));
     if (studentIds.length === 0) return result;
 
-    const [plans, pending, passed] = await Promise.all([
+    const [plans, pending, passed, circleDays] = await Promise.all([
       this.prisma.studentPlan.findMany({
         where: { studentId: { in: studentIds } },
         include: { template: { select: { dailyUnit: true, dailyAyahs: true, wirdDays: true, consolidationDays: true } } },
@@ -162,13 +164,14 @@ export class PlanService {
         where: { studentId: { in: studentIds }, status: { in: ['PASSED', 'SKIPPED'] } },
         _count: true,
       }),
+      circleConsolidationDays(this.prisma, studentIds),
     ]);
     const pendingBy = new Map(pending.map((gate) => [gate.studentId, gate]));
     const passedBy = new Map(passed.map((row) => [row.studentId, row._count]));
     const today = riyadhDate();
 
     for (const plan of plans) {
-      const rules = this.rulesOf(plan.template);
+      const rules = this.rulesOf(plan.template, circleDays.get(plan.studentId));
       if (!rules) continue;
       const units = this.unitsOf(rules, plan);
       const gate = pendingBy.get(plan.studentId);
@@ -202,12 +205,13 @@ export class PlanService {
   async weekFor(studentId: string) {
     const plan = await this.prisma.studentPlan.findUnique({
       where: { studentId },
-      include: { template: { select: { name: true, dailyUnit: true, dailyAyahs: true, wirdDays: true, consolidationDays: true } } },
+      include: { template: { select: { name: true, dailyUnit: true, dailyAyahs: true, wirdDays: true, consolidationDays: true, consolidationEnd: true } } },
     });
-    const rules = plan && this.rulesOf(plan.template);
-    if (!plan || !rules) return null;
-
     const today = riyadhDate();
+    const resolved = plan && (await this.rulesAndHold(plan, plan.template, today));
+    if (!plan || !resolved) return null;
+    const { rules, hold } = resolved;
+
     const gate = await this.prisma.surahGate.findFirst({ where: { studentId, status: 'PENDING' }, select: { openedOn: true } });
     const logs = await this.prisma.wirdLog.findMany({
       where: { planId: plan.id, doneOn: { gte: plusDays(today, -7) } },
@@ -223,6 +227,7 @@ export class PlanService {
         { startOn: plan.startOn, completedUnits: plan.completedUnits, baseUnits: plan.baseUnits, creditedDays: plan.creditedDays, gateOpenedOn: gate?.openedOn ?? null },
         today,
         new Set(logs.map(({ doneOn }) => doneOn.toISOString().slice(0, 10))),
+        hold,
       ),
     };
   }
@@ -237,19 +242,35 @@ export class PlanService {
     return (await this.todayWird(planId)).doneUnit;
   }
 
-  /** Today's wird: how many portions it holds, how many are done, and the last one she finished once it is done. */
-  async todayWird(planId: string): Promise<{ doneUnit: number | null; total: number; done: number }> {
+  /**
+   * Refuses work on the next portion when today has none open: today's wird is done, or a surah she has just
+   * finished has its consolidation days before the next one opens.
+   */
+  async assertWirdOpen(planId: string): Promise<void> {
+    const wird = await this.todayWird(planId);
+    if (wird.hold) throw new ApiError(409, 'consolidation_pending');
+    if (wird.doneUnit !== null) throw new ApiError(409, 'wird_done_today');
+  }
+
+  /**
+   * Today's wird: how many portions it holds, how many are done, and the last one she finished once it is done.
+   * `hold` is the surah whose consolidation keeps the next one closed today: once she finishes a surah nothing new
+   * opens, even with portions still owed, until its consolidation days are over.
+   */
+  async todayWird(planId: string): Promise<{ doneUnit: number | null; total: number; done: number; hold: ConsolidationHold | null }> {
     const today = riyadhDate();
     const [plan, logs] = await Promise.all([
       this.prisma.studentPlan.findUnique({
         where: { id: planId },
-        include: { template: { select: { dailyUnit: true, dailyAyahs: true, wirdDays: true, consolidationDays: true } } },
+        include: { template: { select: { dailyUnit: true, dailyAyahs: true, wirdDays: true, consolidationDays: true, consolidationEnd: true } } },
       }),
       this.prisma.wirdLog.findMany({ where: { planId, doneOn: today }, orderBy: { unitIndex: 'desc' }, select: { unitIndex: true, source: true } }),
     ]);
-    const rules = plan && this.rulesOf(plan.template);
+    const resolved = plan && (await this.rulesAndHold(plan, plan.template, today));
     const own = logs.find(({ source }) => source === 'STUDENT');
-    if (!plan || !rules) return { doneUnit: own?.unitIndex ?? null, total: logs.length, done: logs.length };
+    if (!plan || !resolved) return { doneUnit: own?.unitIndex ?? null, total: logs.length, done: logs.length, hold: null };
+    const { rules, hold } = resolved;
+    if (hold) return { doneUnit: own?.unitIndex ?? null, total: logs.length, done: logs.length, hold };
 
     const gate = await this.prisma.surahGate.findFirst({ where: { studentId: plan.studentId, status: 'PENDING' }, select: { openedOn: true } });
     const units = this.unitsOf(rules, plan);
@@ -263,7 +284,7 @@ export class PlanService {
     const finished = plan.status === 'COMPLETED' || (own !== undefined && owed === 0);
     // Nothing owed and nothing done yet still leaves one portion to do today.
     const remaining = finished ? 0 : Math.max(1, owed);
-    return { doneUnit: finished ? (own?.unitIndex ?? null) : null, total: logs.length + remaining, done: logs.length };
+    return { doneUnit: finished ? (own?.unitIndex ?? null) : null, total: logs.length + remaining, done: logs.length, hold: null };
   }
 
   /**
@@ -319,7 +340,7 @@ export class PlanService {
     if (await this.stageExams.holdsBack(studentId, plan.template.stageExamMode)) throw new ApiError(409, 'stage_exam_pending');
     // A teacher's recitation or an approved skip stands on its own. A student's own wird needs every step.
     if (source === 'STUDENT') {
-      if ((await this.ownWirdToday(plan.id)) !== null) throw new ApiError(409, 'wird_done_today');
+      await this.assertWirdOpen(plan.id);
       const progress = await this.prisma.wirdProgress.findUnique({
         where: { planId_unitIndex: { planId: plan.id, unitIndex: index } },
         select: { doneSteps: true, repeatCount: true, reviewCount: true, listenCount: true, doneSessions: true },
@@ -873,10 +894,47 @@ export class PlanService {
     };
   }
 
-  private rulesOf(template: { dailyUnit: DailyUnit | null; dailyAyahs: number | null; wirdDays: number[]; consolidationDays: number }): PlanRules | null {
+  /** The track's rules, with her circle's own consolidation days in place of the track's when it sets them. */
+  private rulesOf(
+    template: { dailyUnit: DailyUnit | null; dailyAyahs: number | null; wirdDays: number[]; consolidationDays: number },
+    circleConsolidation?: number,
+  ): PlanRules | null {
     return template.dailyUnit
-      ? { dailyUnit: template.dailyUnit, dailyAyahs: template.dailyAyahs, wirdDays: template.wirdDays, consolidationDays: template.consolidationDays }
+      ? { dailyUnit: template.dailyUnit, dailyAyahs: template.dailyAyahs, wirdDays: template.wirdDays, consolidationDays: circleConsolidation ?? template.consolidationDays }
       : null;
+  }
+
+  /** A student's rules, her circle's consolidation days included. */
+  private async studentRulesOf(
+    studentId: string,
+    template: { dailyUnit: DailyUnit | null; dailyAyahs: number | null; wirdDays: number[]; consolidationDays: number },
+  ): Promise<PlanRules | null> {
+    if (!template.dailyUnit) return null;
+    return this.rulesOf(template, await consolidationDaysFor(this.prisma, studentId, template.consolidationDays));
+  }
+
+  /** Whether the surah she finished last still holds the next one back today, by her track's and circle's rules. */
+  async consolidationHold(
+    plan: { id: string; studentId: string; completedUnits: number; surahOrder: number[]; pageRange: number[] },
+    rules: PlanRules,
+    end: ConsolidationEnd,
+    today = riyadhDate(),
+  ) {
+    return consolidationHoldFor(this.prisma, plan, this.unitsOf(rules, plan), rules, end, today);
+  }
+
+  /**
+   * A student's rules and the consolidation holding her back today, for those outside this service that
+   * lay out her days. Null without a memorization plan.
+   */
+  async rulesAndHold(
+    plan: { id: string; studentId: string; completedUnits: number; surahOrder: number[]; pageRange: number[] },
+    template: { dailyUnit: DailyUnit | null; dailyAyahs: number | null; wirdDays: number[]; consolidationDays: number; consolidationEnd: ConsolidationEnd },
+    today = riyadhDate(),
+  ): Promise<{ rules: PlanRules; hold: ConsolidationHold | null } | null> {
+    const rules = await this.studentRulesOf(plan.studentId, template);
+    if (!rules) return null;
+    return { rules, hold: await this.consolidationHold(plan, rules, template.consolidationEnd, today) };
   }
 
   private unitsOf({ dailyUnit, dailyAyahs }: DailyAmount, { surahOrder, pageRange }: { surahOrder: number[]; pageRange: number[] }): PlanUnit[] {

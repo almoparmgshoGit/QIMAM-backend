@@ -168,7 +168,7 @@ export class AdminStaffService {
     await this.prisma.$transaction([
       this.prisma.circle.update({
         where: { id: circleId },
-        data: { name: dto.name, capacity: dto.capacity, teacherId, trackTemplateId: dto.trackId, hasRecitation: dto.hasRecitation },
+        data: { name: dto.name, capacity: dto.capacity, teacherId, trackTemplateId: dto.trackId, hasRecitation: dto.hasRecitation, consolidationDays: dto.consolidationDays },
       }),
       // The previous teacher can no longer reach these students, so her upcoming sessions can't take place.
       ...(teacherChanged && circle.teacherId

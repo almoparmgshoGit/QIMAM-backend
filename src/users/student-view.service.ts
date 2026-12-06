@@ -128,20 +128,15 @@ export class StudentViewService {
       where: { studentId },
       include: {
         template: {
-          select: { id: true, planFileAt: true, name: true, dailyUnit: true, dailyAyahs: true, dailySessions: true, wirdDays: true, consolidationDays: true, wirdSteps: true, recitationMode: true, repeatTarget: true, reviewTarget: true, listenTarget: true, encouragements: true },
+          select: { id: true, planFileAt: true, name: true, dailyUnit: true, dailyAyahs: true, dailySessions: true, wirdDays: true, consolidationDays: true, consolidationEnd: true, wirdSteps: true, recitationMode: true, repeatTarget: true, reviewTarget: true, listenTarget: true, encouragements: true },
         },
         logs: { orderBy: { doneOn: 'desc' }, take: 800, select: { doneOn: true, unitIndex: true } },
       },
     });
-    if (!plan?.template.dailyUnit) return null;
-
-    const rules = {
-      dailyUnit: plan.template.dailyUnit,
-      dailyAyahs: plan.template.dailyAyahs,
-      wirdDays: plan.template.wirdDays,
-      consolidationDays: plan.template.consolidationDays,
-    };
     const today = riyadhDate();
+    const resolved = plan && (await this.plans.rulesAndHold(plan, plan.template, today));
+    if (!plan || !resolved) return null;
+    const { rules, hold } = resolved;
     const units = buildUnits(rules.dailyUnit, plan.surahOrder, plan.pageRange, rules.dailyAyahs);
     const [summaries, gateRows] = await Promise.all([
       this.plans.summaries([studentId]),
@@ -156,8 +151,8 @@ export class StudentViewService {
       creditedDays: plan.creditedDays,
       gateOpenedOn: gateRows[0]?.openedOn ?? null,
     };
-    const week = buildWeek(units, rules, position, today, doneDates);
-    const finish = projectFinish(units, rules, plan.completedUnits, today);
+    const week = buildWeek(units, rules, position, today, doneDates, hold);
+    const finish = projectFinish(units, rules, plan.completedUnits, today, hold);
     // Once she has done today's wird, the day shows it finished, and the next unit opens tomorrow.
     // A missed day carries over, so today's wird can hold several portions, done one after another.
     const todayWird = await this.plans.todayWird(plan.id);
@@ -310,6 +305,22 @@ export class StudentViewService {
       todayDone: { wird: doneDates.has(todayKey), kinds: dayKinds.map(({ kind }) => kind) },
       /** The surah a wrap or consolidation day works on: the last one finished. */
       lastFinishedSurah: findLastFinished(units, plan.completedUnits),
+      /**
+       * The surah she finished whose consolidation days still keep the next one closed, or null. While it is set
+       * nothing new is memorized: `today` is one of its days, which she spends on consolidation and tafsir, and
+       * `remaining` counts them with today's. With `end` STUDENT the next surah opens only the day after she marks
+       * the last one done (`doneToday`); with DAY it opens once they pass.
+       */
+      consolidation: hold
+        ? {
+            surah: hold.surah,
+            surahName: findSurah(hold.surah)?.name ?? null,
+            remaining: hold.remaining,
+            today: hold.today,
+            doneToday: hold.doneToday,
+            end: plan.template.consolidationEnd,
+          }
+        : null,
       /** Every surah the student has memorized some of, in the order memorized: all there is to review. */
       reviewSurahs: [...new Set(units.slice(0, plan.completedUnits).map(({ surah }) => surah))].flatMap((surah) => {
         const name = findSurah(surah)?.name;
@@ -327,24 +338,19 @@ export class StudentViewService {
       where: { studentId },
       include: {
         template: {
-          select: { name: true, dailyUnit: true, dailyAyahs: true, wirdDays: true, consolidationDays: true, gateMode: true, stageExamMode: true, wirdSteps: true, recitationMode: true, repeatTarget: true, reviewTarget: true, listenTarget: true },
+          select: { name: true, dailyUnit: true, dailyAyahs: true, wirdDays: true, consolidationDays: true, consolidationEnd: true, gateMode: true, stageExamMode: true, wirdSteps: true, recitationMode: true, repeatTarget: true, reviewTarget: true, listenTarget: true },
         },
         logs: { orderBy: { doneOn: 'asc' }, select: { doneOn: true, unitIndex: true } },
       },
     });
-    if (!plan?.template.dailyUnit) return null;
-
-    const rules = {
-      dailyUnit: plan.template.dailyUnit,
-      dailyAyahs: plan.template.dailyAyahs,
-      wirdDays: plan.template.wirdDays,
-      consolidationDays: plan.template.consolidationDays,
-    };
     const today = riyadhDate();
+    const resolved = plan && (await this.plans.rulesAndHold(plan, plan.template, today));
+    if (!plan || !resolved) return null;
+    const { rules, hold } = resolved;
     const units = buildUnits(rules.dailyUnit, plan.surahOrder, plan.pageRange, rules.dailyAyahs);
     const logged = new Map<string, number[]>();
     for (const { doneOn, unitIndex } of plan.logs) logged.set(iso(doneOn), [...(logged.get(iso(doneOn)) ?? []), unitIndex]);
-    const days = buildJourney(units, rules, plan, today, logged);
+    const days = buildJourney(units, rules, plan, today, logged, hold);
     const { division } = await this.settings.get('stageExam');
 
     // Where each unit falls on the calendar, and each surah's consolidation days.
@@ -436,7 +442,7 @@ export class StudentViewService {
     const todayKey = iso(today);
     for (const week of weeks) if (week.from <= todayKey && todayKey <= week.to) week.current = true;
 
-    const finish = projectFinish(units, rules, plan.completedUnits, today);
+    const finish = projectFinish(units, rules, plan.completedUnits, today, hold);
     const config = wirdConfigOf(plan.template, await studentCircleHasRecitation(this.prisma, studentId));
     return {
       trackName: plan.template.name,
@@ -534,10 +540,11 @@ export class StudentViewService {
     const plan = await this.prisma.studentPlan.findUnique({
       where: { studentId },
       include: {
-        template: { select: { dailyUnit: true, dailyAyahs: true, wirdDays: true, consolidationDays: true } },
+        template: { select: { dailyUnit: true, dailyAyahs: true, wirdDays: true, consolidationDays: true, consolidationEnd: true } },
         logs: { where: { doneOn: { gte: since } }, select: { doneOn: true, unitIndex: true } },
       },
     });
+    const resolved = plan && (await this.plans.rulesAndHold(plan, plan.template, today));
     const [scores, attendance, exam, summaries, reviews] = await Promise.all([
       this.prisma.evaluation.findMany({
         where: { studentId, score: { not: null }, createdAt: { gte: since } },
@@ -588,14 +595,7 @@ export class StudentViewService {
       absenceLevel: absenceLevel(attendance.flatMap(({ attendance: status }) => (status ? [status] : []))),
       progress: summary?.status === 'no_plan' ? null : (summary?.progress ?? null),
       finish:
-        plan?.template.dailyUnit && units.length > 0
-          ? projectFinish(
-              units,
-              { dailyUnit: plan.template.dailyUnit, dailyAyahs: plan.template.dailyAyahs, wirdDays: plan.template.wirdDays, consolidationDays: plan.template.consolidationDays },
-              plan.completedUnits,
-              today,
-            )
-          : null,
+        plan && resolved && units.length > 0 ? projectFinish(units, resolved.rules, plan.completedUnits, today, resolved.hold) : null,
       stageExam: exam && { stage: exam.stage, score: Number(exam.score), passed: exam.passed },
     };
   }
@@ -909,7 +909,7 @@ export class StudentViewService {
     });
     if (!plan) throw new ApiError(404, 'no_plan');
     if (plan.status === 'COMPLETED') throw new ApiError(409, 'plan_completed');
-    if ((await this.plans.ownWirdToday(plan.id)) !== null) throw new ApiError(409, 'wird_done_today');
+    await this.plans.assertWirdOpen(plan.id);
     return { planId: plan.id, unitIndex: plan.completedUnits, config: wirdConfigOf(plan.template, await studentCircleHasRecitation(this.prisma, studentId)) };
   }
 
@@ -928,7 +928,7 @@ export class StudentViewService {
     });
     if (!plan?.template.dailyUnit) throw new ApiError(404, 'no_plan');
     if (plan.status === 'COMPLETED') throw new ApiError(409, 'plan_completed');
-    if ((await this.plans.ownWirdToday(plan.id)) !== null) throw new ApiError(409, 'wird_done_today');
+    await this.plans.assertWirdOpen(plan.id);
 
     const unit = buildUnits(plan.template.dailyUnit, plan.surahOrder, plan.pageRange, plan.template.dailyAyahs)[plan.completedUnits];
     const sessions = unit ? sessionsOf(unit, plan.template.dailySessions) : [];

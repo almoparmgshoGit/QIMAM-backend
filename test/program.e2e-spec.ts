@@ -954,9 +954,9 @@ describe('program', () => {
         expect(teachers.some(({ id }) => id === outsider.id)).toBe(false);
         await supervisorA.put(`/v1/admissions/${student.id}/test`).send({ teacherId: outsider.id, scheduledAt: null }).expect(404);
 
-        // With STUDENT scheduling, the supervisor assigns only the teacher.
+        // Even with STUDENT scheduling the supervisor may set the time, or leave it for the student to book.
         const later = new Date(Date.now() + 2 * 86_400_000).toISOString();
-        await supervisorA.put(`/v1/admissions/${student.id}/test`).send({ teacherId: teacher.id, scheduledAt: later }).expect(409);
+        await supervisorA.put(`/v1/admissions/${student.id}/test`).send({ teacherId: teacher.id, scheduledAt: later }).expect(200);
         const { body: assigned } = await supervisorA.put(`/v1/admissions/${student.id}/test`).send({ teacherId: teacher.id, scheduledAt: null }).expect(200);
         await supervisorA.put(`/v1/admissions/${other.id}/test`).send({ teacherId: teacher.id, scheduledAt: null }).expect(200);
         const testId = (assigned as { id: string }).id;
@@ -1038,6 +1038,47 @@ describe('program', () => {
         expect(made).toMatchObject({ status: 'IN_PROGRESS', teacher: { role: 'ADMIN' } });
         await admin.post(`/v1/admissions/${fresh.id}/decision`).send({ accepted: false, score: null, note: null }).expect(204);
         expect((await t.prisma.admissionTest.findUniqueOrThrow({ where: { id: (made as { id: string }).id } })).status).toBe('COMPLETED');
+      } finally {
+        await setAdmission(false);
+      }
+    });
+
+    it('schedules the admission test with the supervisor herself: a set time, or one of her own free times', async () => {
+      await admin.put('/v1/admin/settings/admission').send({ required: true, scheduling: 'BOTH' }).expect(204);
+      try {
+        const timed = await newStudent();
+        const booker = await newStudent();
+        const soon = new Date(Date.now() + 86_400_000).toISOString();
+        const later = new Date(Date.now() + 3 * 86_400_000).toISOString();
+
+        // A set time with herself: the student sees it, and no teacher is told.
+        const { body: mine } = await supervisorA.put(`/v1/admissions/${timed.id}/test`).send({ teacherId: supervisorAId, scheduledAt: soon }).expect(200);
+        expect(mine).toMatchObject({ status: 'SCHEDULED', teacher: { id: supervisorAId, role: 'SUPERVISOR' } });
+        const seen = (await t.http().get('/v1/me/admission').set(bearer(timed.accessToken)).expect(200)).body as { test: { scheduledAt: string } };
+        expect(new Date(seen.test.scheduledAt).toISOString()).toBe(soon);
+
+        // Her own free times, which the student books.
+        const { body: slot } = await supervisorA.post('/v1/admissions/slots').send({ startsAt: later }).expect(201);
+        await supervisorA.put(`/v1/admissions/${booker.id}/test`).send({ teacherId: supervisorAId, scheduledAt: null }).expect(200);
+        const view = (await t.http().get('/v1/me/admission').set(bearer(booker.accessToken)).expect(200)).body as { canBook: boolean; slots: { id: string }[] };
+        expect(view.canBook).toBe(true);
+        expect(view.slots.map(({ id }) => id)).toContain((slot as { id: string }).id);
+        await t.http().post('/v1/me/admission/book').set(bearer(booker.accessToken)).send({ slotId: (slot as { id: string }).id }).expect(200);
+        const slots = (await supervisorA.get('/v1/admissions/slots').expect(200)).body as { id: string; bookedBy: string | null }[];
+        expect(slots.find(({ id }) => id === (slot as { id: string }).id)?.bookedBy).not.toBeNull();
+
+        // Both are on the schedule, soonest first.
+        const schedule = (await admin.get('/v1/admissions/schedule').expect(200)).body as { id: string; student: { id: string } }[];
+        const order = schedule.map(({ student }) => student.id).filter((id) => id === timed.id || id === booker.id);
+        expect(order).toEqual([timed.id, booker.id]);
+
+        // Starting her own scheduled session keeps its time, and it is no longer on the waiting list of times.
+        const { body: started } = await supervisorA.post(`/v1/admissions/${timed.id}/session`).expect(200);
+        expect(started).toMatchObject({ id: (mine as { id: string }).id, status: 'IN_PROGRESS' });
+        expect(new Date((started as { scheduledAt: string }).scheduledAt).toISOString()).toBe(soon);
+        await supervisorA.post(`/v1/admissions/tests/${(mine as { id: string }).id}/end`).expect(204);
+        await supervisorA.post(`/v1/admissions/${timed.id}/decision`).send({ accepted: false, score: null, note: null }).expect(204);
+        await supervisorA.post(`/v1/admissions/${booker.id}/decision`).send({ accepted: false, score: null, note: null }).expect(204);
       } finally {
         await setAdmission(false);
       }

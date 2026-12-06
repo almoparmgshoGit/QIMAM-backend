@@ -269,6 +269,12 @@ export class StudentProgramController {
     await this.program.markNotificationRead(id, notificationId);
   }
 
+  /** The support groups of the student's own section: the women's groups to a female student, the men's to a male one. */
+  @Get('support-groups')
+  supportGroups(@CurrentUserId() id: string) {
+    return this.program.supportGroups(id);
+  }
+
   @Get('announcements')
   announcements(@CurrentUserId() id: string) {
     return this.program.announcements(id);

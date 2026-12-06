@@ -14,13 +14,20 @@ export const lessonSchema = z
     title: textField(160),
     mode: z.enum(['LIVE', 'LINK']),
     link: httpsLink.nullable(),
-    sheikhId: idSchema,
+    /** A sheikh of the platform's staff... */
+    sheikhId: idSchema.nullable(),
+    /** ...or one from outside it, by name only, who enters by an invite link. Exactly one of the two. */
+    guestSheikhName: textField(120).nullable(),
     /** Staff who run the room beside the sheikh. */
     hostIds: z.array(idSchema).max(10),
     scheduledAt: z.iso.datetime({ offset: true }),
     durationMinutes: z.number().int().min(15).max(240),
   })
-  .refine((lesson) => lesson.mode === 'LIVE' || lesson.link !== null, { path: ['link'], message: 'a link lesson needs its link' });
+  .refine((lesson) => lesson.mode === 'LIVE' || lesson.link !== null, { path: ['link'], message: 'a link lesson needs its link' })
+  .refine((lesson) => (lesson.sheikhId === null) !== (lesson.guestSheikhName === null), {
+    path: ['sheikhId'],
+    message: 'a lesson has one sheikh: of the staff, or a guest by name',
+  });
 export type LessonDto = z.infer<typeof lessonSchema>;
 
 export const lessonsQuery = z.strictObject({ surah: z.coerce.number().int().min(1).max(114) });
@@ -29,3 +36,6 @@ export const speakSchema = z.strictObject({ speaking: z.boolean() });
 
 /** One student, or everyone of the lesson who isn't in the room yet. */
 export const remindSchema = z.strictObject({ studentId: idSchema.optional() });
+
+/** The secret of a guest sheikh's invite link. */
+export const inviteTokenSchema = z.string().regex(/^[A-Za-z0-9_-]{32,64}$/);

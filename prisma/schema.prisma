@@ -307,6 +307,14 @@ enum AnnouncementKind {
   ALERT
 }
 
+/// What ends a consolidation day after a surah, so the next surah opens.
+enum ConsolidationEnd {
+  /// The wird day passes, whether or not the student marked it done.
+  DAY
+  /// The student marks the day done. The next surah opens the day after.
+  STUDENT
+}
+
 enum DayTaskKind {
   REVIEW
   WRAP
@@ -597,23 +605,25 @@ model PushDevice {
 
 /// A supervisor's area, such as a region. It groups a supervisor's teachers and circles.
 model Circle {
-  id              String    @id @default(nanoid(32)) @db.VarChar(32)
-  name            String    @db.VarChar(80)
-  capacity        Int       @default(25) @db.SmallInt
+  id                String    @id @default(nanoid(32)) @db.VarChar(32)
+  name              String    @db.VarChar(80)
+  capacity          Int       @default(25) @db.SmallInt
   /// The track this circle presents. Null means no track is set.
-  trackTemplateId String?   @map("track_template_id") @db.VarChar(32)
+  trackTemplateId   String?   @map("track_template_id") @db.VarChar(32)
   /// The month this circle was last honored, as YYYY-MM.
-  honoredMonth    String?   @map("honored_month") @db.VarChar(7)
+  honoredMonth      String?   @map("honored_month") @db.VarChar(7)
   /// Where the supervisor placed this circle on the distribution board. Null sorts last, oldest first.
-  position        Int?
+  position          Int?
   /// حلقة إسماع: false leaves the session step out of its students' wird, as a track without recitation does,
   /// and the circle then takes no isma sessions, voice sessions or recordings.
-  hasRecitation   Boolean   @default(true) @map("has_recitation")
+  hasRecitation     Boolean   @default(true) @map("has_recitation")
+  /// The circle's own consolidation days after each surah, in place of its track's. Null follows the track; 0 has none.
+  consolidationDays Int?      @map("consolidation_days") @db.SmallInt
   /// RESTRICT: a teacher's circles must be reassigned before the account can be deleted.
-  teacherId       String?   @map("teacher_id") @db.VarChar(32)
-  archivedAt      DateTime? @map("archived_at") @db.Timestamptz
-  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz
-  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz
+  teacherId         String?   @map("teacher_id") @db.VarChar(32)
+  archivedAt        DateTime? @map("archived_at") @db.Timestamptz
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamptz
 
   teacher       User?                 @relation("CircleTeacher", fields: [teacherId], references: [id], onDelete: Restrict)
   trackTemplate TrackTemplate?        @relation(fields: [trackTemplateId], references: [id], onDelete: SetNull)
@@ -1078,6 +1088,8 @@ model TrackTemplate {
   wirdDays          Int[]             @map("wird_days")
   /// Days to consolidate and study tafsir after each surah.
   consolidationDays Int               @default(1) @map("consolidation_days") @db.SmallInt
+  /// What ends a consolidation day and opens the next surah: the wird day passing, or the student marking it done.
+  consolidationEnd  ConsolidationEnd  @default(DAY) @map("consolidation_end")
   /// Surah numbers in the order they are memorized, made from memorizationOrder.
   surahOrder        Int[]             @map("surah_order")
   memorizationOrder MemorizationOrder @default(FORWARD) @map("memorization_order")
@@ -1486,6 +1498,10 @@ model TadabburLesson {
   link            String?              @db.VarChar(500)
   /// Who gives the lesson: a teacher, a supervisor or someone of the administration. Runs the room with the hosts.
   sheikhId        String?              @map("sheikh_id") @db.VarChar(32)
+  /// A sheikh from outside the platform, by name only, in place of sheikhId. Enters the room by inviteToken.
+  guestSheikhName String?              @map("guest_sheikh_name") @db.VarChar(120)
+  /// The secret in the guest sheikh's invite link. Making a new one ends the old link.
+  inviteToken     String?              @unique @map("invite_token") @db.VarChar(64)
   scheduledAt     DateTime             @map("scheduled_at") @db.Timestamptz
   durationMinutes Int                  @default(60) @map("duration_minutes") @db.SmallInt
   status          TadabburLessonStatus @default(SCHEDULED)

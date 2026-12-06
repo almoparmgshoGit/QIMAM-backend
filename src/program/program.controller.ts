@@ -41,6 +41,29 @@ export class AdmissionsController {
     return this.admissions.tracks();
   }
 
+  /** The admission tests with a time, soonest first, and those in the room now. */
+  @Get('schedule')
+  schedule() {
+    return this.admissions.schedule();
+  }
+
+  /** This staff member's own free times, which students book for a test they hold themselves. */
+  @Get('slots')
+  slots(@CurrentStaff() staff: StaffActor) {
+    return this.admissions.slots(staff);
+  }
+
+  @Post('slots')
+  addSlot(@CurrentStaff() staff: StaffActor, @Body({ schema: slotSchema }) body: { startsAt: string }) {
+    return this.admissions.addSlot(staff, body.startsAt);
+  }
+
+  @Delete('slots/:id')
+  @HttpCode(204)
+  async removeSlot(@CurrentStaff() staff: StaffActor, @Param('id', { schema: idSchema }) id: string) {
+    await this.admissions.removeSlot(staff, id);
+  }
+
   /** Teachers this staff member may give a test to. */
   @Get('teachers')
   teachers(@CurrentStaff() staff: StaffActor) {

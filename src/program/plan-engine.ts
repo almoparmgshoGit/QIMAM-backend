@@ -145,6 +145,63 @@ export function buildSteps(units: PlanUnit[], consolidationDays: number): PlanSt
   return steps;
 }
 
+export type ConsolidationEnd = 'DAY' | 'STUDENT';
+
+/** A surah just finished whose consolidation days still hold the next surah back. */
+export interface ConsolidationHold {
+  surah: number;
+  /** Consolidation days still to come, today's included when today is one. */
+  remaining: number;
+  /** Today is one of them: no new memorization today, only consolidation. */
+  today: boolean;
+  /** She marked today's consolidation day done. */
+  doneToday: boolean;
+}
+
+/**
+ * Whether the surah she finished last still holds the next one back. After the last portion of a surah come its
+ * consolidation days, with no new memorization on them, whatever day of the week she finished. They are the wird
+ * days after the day she finished: with DAY each one ends as it passes, with STUDENT only once she marks it done,
+ * and the next surah opens the day after. Null when nothing is held: no consolidation, the surah wasn't finished
+ * by memorizing it (skipped, or set by the administration), or its days are over.
+ */
+export function consolidationHold(
+  units: PlanUnit[],
+  wirdDays: number[],
+  consolidationDays: number,
+  end: ConsolidationEnd,
+  completedUnits: number,
+  /** The day she finished the surah's last portion. Null when it wasn't memorized. */
+  finishedOn: Date | null,
+  today: Date,
+  /** The days she marked a consolidation day done. */
+  marked: Date[],
+): ConsolidationHold | null {
+  const last = units[completedUnits - 1] as PlanUnit | undefined;
+  if (!last?.lastOfSurah || completedUnits >= units.length || consolidationDays <= 0 || !finishedOn || wirdDays.length === 0) return null;
+  const surah = last.surah;
+  if (finishedOn >= today) return { surah, remaining: consolidationDays, today: false, doneToday: false };
+
+  const doneToday = marked.some((date) => date.getTime() === today.getTime());
+  if (end === 'DAY') {
+    const remaining = consolidationDays - countWirdDays(addDays(finishedOn, 1), addDays(today, -1), wirdDays);
+    return remaining > 0 ? { surah, remaining, today: wirdDays.includes(today.getUTCDay()), doneToday } : null;
+  }
+  const before = new Set(marked.filter((date) => date > finishedOn && date < today).map((date) => date.getTime())).size;
+  return before < consolidationDays ? { surah, remaining: consolidationDays - before, today: true, doneToday } : null;
+}
+
+/**
+ * The steps still ahead of her, in order: what is left of a held surah's consolidation, then from the next unit on.
+ * A consolidation already behind her went with the surah she finished.
+ */
+function upcomingSteps(steps: PlanStep[], completedUnits: number, hold: ConsolidationHold | null): PlanStep[] {
+  const next = steps.findIndex((step) => step.type === 'unit' && step.unitIndex === completedUnits);
+  const rest = next < 0 ? [] : steps.slice(next);
+  if (!hold || rest.length === 0) return rest;
+  return [...Array.from({ length: hold.remaining }, (): PlanStep => ({ type: 'consolidation', surah: hold.surah })), ...rest];
+}
+
 /** How many wird days fall from `from` to `to`, both included. */
 export function countWirdDays(from: Date, to: Date, wirdDays: number[]): number {
   const days = Math.floor((to.getTime() - from.getTime()) / DAY_MS) + 1;
@@ -261,10 +318,10 @@ export function buildWeek(
   position: PlanPosition,
   today: Date,
   doneDates: Set<string>,
+  hold: ConsolidationHold | null = null,
 ): PlanDay[] {
-  const steps = buildSteps(units, rules.consolidationDays);
-  const firstNext = steps.findIndex((step) => step.type === 'unit' && step.unitIndex === position.completedUnits);
-  let nextStep = firstNext;
+  const steps = upcomingSteps(buildSteps(units, rules.consolidationDays), position.completedUnits, hold);
+  let nextStep = 0;
   const sunday = addDays(today, -today.getUTCDay());
 
   return Array.from({ length: 7 }, (_, offset) => {
@@ -283,7 +340,11 @@ export function buildWeek(
       return { ...base, kind: 'memorize', label: null, state: doneDates.has(base.date) ? 'done' : 'missed' };
     }
     if (position.gateOpenedOn) return { ...base, kind: 'gate', label: null, state };
-    if (nextStep < 0 || nextStep >= steps.length) return { ...base, kind: 'finished', label: null, state };
+    // She finished the surah today: today was its last day of memorization, and its consolidation comes after.
+    if (hold && !hold.today && state === 'today' && position.completedUnits > 0) {
+      return { ...base, kind: 'memorize', label: unitLabel(units[position.completedUnits - 1], rules.dailyUnit), state };
+    }
+    if (nextStep >= steps.length) return { ...base, kind: 'finished', label: null, state };
 
     const step = steps[nextStep++];
     if (step.type === 'consolidation') return { ...base, kind: 'consolidation', label: surahName(step.surah), state };
@@ -310,14 +371,14 @@ export function projectFinish(
   rules: PlanRules,
   completedUnits: number,
   today: Date,
+  hold: ConsolidationHold | null = null,
 ): { remainingDays: number; finishOn: Date } | null {
   if (rules.wirdDays.length === 0) return null;
-  const steps = buildSteps(units, rules.consolidationDays);
-  const next = steps.findIndex((step) => step.type === 'unit' && step.unitIndex === completedUnits);
-  if (next < 0) return { remainingDays: 0, finishOn: today };
+  let remaining = upcomingSteps(buildSteps(units, rules.consolidationDays), completedUnits, hold).length;
+  if (remaining === 0) return { remainingDays: 0, finishOn: today };
 
-  let remaining = steps.length - next;
-  let date = today;
+  // A surah finished today begins its consolidation tomorrow.
+  let date = hold && !hold.today ? addDays(today, 1) : today;
   for (;;) {
     if (rules.wirdDays.includes(date.getUTCDay())) remaining--;
     if (remaining <= 0) break;
@@ -573,12 +634,12 @@ export function buildJourney(
   position: Pick<PlanPosition, 'startOn' | 'completedUnits'>,
   today: Date,
   logged: Map<string, number[]>,
+  hold: ConsolidationHold | null = null,
 ): JourneyDay[] {
-  const steps = buildSteps(units, rules.consolidationDays);
+  const steps = upcomingSteps(buildSteps(units, rules.consolidationDays), position.completedUnits, hold);
   const todayKey = isoDate(today);
   const doneToday = (logged.get(todayKey) ?? []).length > 0;
-  let next = steps.findIndex((step) => step.type === 'unit' && step.unitIndex === position.completedUnits);
-  if (next < 0 || rules.wirdDays.length === 0) next = steps.length;
+  let next = rules.wirdDays.length === 0 ? steps.length : 0;
 
   const start = position.startOn < today ? position.startOn : today;
   const days: JourneyDay[] = [];

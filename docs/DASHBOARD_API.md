@@ -191,9 +191,10 @@
 
 | المسار | الوظيفة |
 |---|---|
-| `GET /admin/tadabbur-lessons?surah=` | دروس السورة، ولكل درس `attended` |
+| `GET /admin/tadabbur-lessons?surah=` | دروس السورة، ولكل درس `attended`، و`guestSheikh` و`inviteToken` لدرس شيخه ضيف |
 | `GET /admin/tadabbur-lessons/staff` | من يصلح شيخًا أو مشرفًا على الجلسة: المعلمات والمشرفات والإدارة |
-| `POST /admin/tadabbur-lessons` و`PUT /:id` | `{ surah, trackTemplateId, section, title, mode, link, sheikhId, hostIds, scheduledAt, durationMinutes }`. التعديل للمجدول فقط: `409 lesson_not_editable`. `400 unknown_track` و`unknown_staff` |
+| `POST /admin/tadabbur-lessons` و`PUT /:id` | `{ surah, trackTemplateId, section, title, mode, link, sheikhId, guestSheikhName, hostIds, scheduledAt, durationMinutes }`. واحد فقط من `sheikhId` (من الفريق) و`guestSheikhName` (ضيف بالاسم). التعديل للمجدول فقط: `409 lesson_not_editable`. `400 unknown_track` و`unknown_staff`. يرجع الدرس مع `inviteToken` |
+| `POST /admin/tadabbur-lessons/:id/invite` | رابط جديد للشيخ الضيف `{ inviteToken }`، والقديم يتوقف ويخرج صاحبه من الجلسة. `409 no_guest_sheikh` |
 | `DELETE /admin/tadabbur-lessons/:id` | إلغاء، مع إشعار |
 
 ### الشيخ والمشرفون على الجلسة: `/staff/tadabbur-lessons` (كل أدوار اللوحة؛ الخدمة تتحقق أنه الشيخ أو مشرف عليه أو له `content.manage`)
@@ -210,6 +211,18 @@
 | `POST /:id/students/:studentId/speak` | `{ speaking }`: السماح بالكلام أو الكتم |
 | `POST /:id/students/:studentId/lower-hand` و`/remove` | إنزال اليد، الإخراج من الجلسة |
 | `POST /:id/students/:studentId/confirm` و`/reject` | تأكيد الحضور (أو تسجيله يدويًا)، ورفض حضور سجّلته الطالبة مع إشعار |
+
+### الشيخ الضيف: `/lesson-invites/:token` (عام، بلا جلسة، 60 طلبًا في الدقيقة لكل IP)
+
+لدرس `LIVE` شيخه ضيف من خارج المنصة. رابط الدعوة في اللوحة `/lesson-invite#<token>`: التوكن بعد `#` فلا يصل لسجلات أي خادم. الرابط يصل لغرفة هذا الدرس فقط: لا قائمة طالبات ولا إشعارات ولا حضور. `404 invite_not_found` لرابط جُدّد أو درس تغيّر شيخه.
+
+| الطريقة والمسار | ملاحظات |
+|---|---|
+| `GET /lesson-invites/:token` | `{ title, surah, surahName, trackName, section, scheduledAt, durationMinutes, status, sheikhName, opensAt, canEnter }` |
+| `POST /:token/enter` | تذكرة الغرفة بدور `SHEIKH`، ويبدأ الدرس المجدول ويشعر الطالبات. يُفتح قبل الموعد بنصف ساعة: `409 lesson_too_early` |
+| `POST /:token/end` و`/mute-all` | إنهاء الجلسة، وكتم الجميع |
+| `POST /:token/students/:studentId/speak` | `{ speaking }` |
+| `POST /:token/students/:studentId/lower-hand` و`/remove` | إنزال اليد، والإخراج من الجلسة |
 
 ### الطالبة: `/me/tadabbur-lessons`
 
@@ -337,7 +350,7 @@
 | `GET /admin/teachers/:id` | `account` و`supervisors` و`stats` و`nextSession` و`circles` و`students` و`transfers` المفتوحة |
 | `PATCH /admin/staff/:id` | يقبل أيضًا `email` و`phone`. الكود: `identity_taken` |
 | `POST /admin/teachers/:id/move` | `{ supervisorId }` يسند المعلمة إلى مشرفة أخرى مع حلقتها وطالباتها، و`null` يتركها بلا مشرفة |
-| `PATCH /admin/circles/:id` | `{ name?, capacity?, teacherId?, trackId?, hasRecitation? }`، و`null` في المعلمة يزيلها، أما المسار فيُستبدل ولا يُزال. عند تغيير المعلمة تُلغى جلسات السابقة القادمة. الأكواد: `teacher_busy` و`capacity_below_students` و`unknown_track` و`circle_has_other_track` |
+| `PATCH /admin/circles/:id` | `{ name?, capacity?, teacherId?, trackId?, hasRecitation?, consolidationDays? }`، و`consolidationDays` (0–7) أيام التثبيت بعد كل سورة لهذه الحلقة بدل أيام مسارها، و`null` تُعيدها لما يحدده المسار. و`null` في المعلمة يزيلها، أما المسار فيُستبدل ولا يُزال. عند تغيير المعلمة تُلغى جلسات السابقة القادمة. الأكواد: `teacher_busy` و`capacity_below_students` و`unknown_track` و`circle_has_other_track` |
 | `DELETE /admin/circles/:id` | أرشفة حلقة فارغة، وتُلغى جلساتها القادمة وطلبات النقل إليها. الكود: `circle_not_empty` |
 | `POST /admin/circles/:id/students` | `{ studentId }`. الأكواد: `circle_full` و`already_assigned` |
 | `DELETE /admin/circles/:id/students/:studentId` | تعود الطالبة إلى انتظار الإسناد وتبقى خطتها، وتُلغى جلساتها القادمة وطلب نقلها المفتوح |
@@ -349,7 +362,7 @@
 | المسار | الوظيفة |
 |---|---|
 | `GET /admin/tracks` | القوالب مع `reviewDays` و`enrollment` |
-| `POST /admin/tracks` | حفظ: `{ kind: 'MEMORIZATION', name, audience, duration, dailyUnit, wirdDays, consolidationDays, wirdSteps?, repeatTarget?, reviewTarget?, encouragements? }`. `wirdSteps` قائمة مرتبة من `{ id?, kind, title, subtitle? }`، و`kind` أحد `REVIEW` و`REPEAT` (عدّادان، ولكل منهما خطوة واحدة على الأكثر) و`LISTEN` و`TASK`. تصحيح: `{ kind: 'CORRECTION', name, audience, duration, focus, sessionsPerWeek, application }` |
+| `POST /admin/tracks` | حفظ: `{ kind: 'MEMORIZATION', name, audience, duration, dailyUnit, wirdDays, consolidationDays, consolidationEnd?, wirdSteps?, repeatTarget?, reviewTarget?, encouragements? }`. `consolidationEnd` ما ينهي يوم التثبيت ويفتح السورة التالية: `DAY` (افتراضي) بمرور يوم الورد، أو `STUDENT` حين تُتمّه الطالبة فتُفتح السورة التالية في اليوم الذي يليه. بعد إتمام السورة يُرفض حفظ التالية بالكود `consolidation_pending` حتى تنتهي أيام التثبيت. `wirdSteps` قائمة مرتبة من `{ id?, kind, title, subtitle? }`، و`kind` أحد `REVIEW` و`REPEAT` (عدّادان، ولكل منهما خطوة واحدة على الأكثر) و`LISTEN` و`TASK`. تصحيح: `{ kind: 'CORRECTION', name, audience, duration, focus, sessionsPerWeek, application }` |
 | `PATCH /admin/tracks/:id` | الحقول نفسها و`active`. الأكواد: `track_has_progress` و`field_not_for_this_track` |
 | `GET /admin/gate-rules` | `conditions` و`tracks` بحالتها (ومعها `stageExamMode`)، و`stageExam` |
 | `PUT /admin/gate-rules/conditions` | `{ tafsir, wrap, wrapCount, exam, passScore, examDelayDays }` |

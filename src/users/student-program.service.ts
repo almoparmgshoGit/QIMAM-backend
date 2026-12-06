@@ -290,6 +290,15 @@ export class StudentProgramService {
     await this.prisma.notification.updateMany({ where: { id, userId: studentId, readAt: null }, data: { readAt: new Date() } });
   }
 
+  /** The groups of her own section only: a student never sees the other section's links. */
+  async supportGroups(studentId: string) {
+    const [student, groups] = await Promise.all([
+      this.prisma.user.findUniqueOrThrow({ where: { id: studentId }, select: { section: true } }),
+      this.settings.get('supportGroups'),
+    ]);
+    return student.section === 'MEN' ? groups.men : groups.women;
+  }
+
   /** What's showing now for this student's track, circle and supervisor. */
   async announcements(studentId: string) {
     const student = await this.prisma.user.findUniqueOrThrow({

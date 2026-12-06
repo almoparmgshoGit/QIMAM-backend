@@ -27,8 +27,12 @@ export interface AdmissionDecision {
 }
 
 export interface AssignTest {
+  /** The tester: a teacher, or the supervisor or administration member assigning it, to hold the test themselves. */
   teacherId: string;
-  /** ISO time. Null leaves it open, for the student to book or the supervisor to set later. */
+  /**
+   * ISO time. The supervisor and the administration may always set it, whatever the scheduling setting.
+   * Null leaves it open, for the student to book from the tester's free times or for a time set later.
+   */
   scheduledAt: string | null;
 }
 
@@ -146,10 +150,13 @@ export class AdmissionService {
     return rows.map((row) => ({ id: row.id, name: row.fullName, section: row.section, supervisor: row.supervisor?.fullName ?? null }));
   }
 
-  /** Gives the test to a teacher, or moves it to another teacher or time. A test in progress can't move. */
+  /**
+   * Gives the test to a teacher, or to the one assigning it to hold it themselves, or moves it to another tester
+   * or time. A test in progress can't move.
+   */
   async assign(staff: StaffActor, studentId: string, { teacherId, scheduledAt }: AssignTest) {
     const { scheduling } = await this.settings.get('admission');
-    if (scheduledAt !== null && scheduling === 'STUDENT') throw new ApiError(409, 'student_picks_time');
+    const self = teacherId === staff.id;
     const at = scheduledAt === null ? null : new Date(scheduledAt);
     if (at && at.getTime() < Date.now() - SCHEDULE_GRACE_MS) throw new ApiError(400, 'time_in_past');
 
@@ -159,13 +166,15 @@ export class AdmissionService {
         select: { id: true, fullName: true, timeZone: true, section: true },
       }),
       this.prisma.user.findFirst({
-        where: { id: teacherId, role: 'TEACHER', status: 'ACTIVE', ...(isAdministration(staff) ? {} : { supervisorId: staff.id }) },
+        where: self
+          ? { id: staff.id, status: 'ACTIVE' }
+          : { id: teacherId, role: 'TEACHER', status: 'ACTIVE', ...(isAdministration(staff) ? {} : { supervisorId: staff.id }) },
         select: { id: true, section: true },
       }),
     ]);
     if (!student || !teacher) throw notFound();
-    // A man tests the men's section, and a woman the women's.
-    if (student.section !== teacher.section) throw new ApiError(409, 'section_mismatch');
+    // A man tests the men's section, and a woman the women's. The administration holding it itself is program-wide.
+    if (!(self && isAdministration(staff)) && student.section !== teacher.section) throw new ApiError(409, 'section_mismatch');
 
     const test = await this.prisma.$transaction(async (tx) => {
       const open = await tx.admissionTest.findFirst({ where: { studentId, status: { in: [...OPEN] } }, select: { id: true, status: true } });
@@ -188,11 +197,13 @@ export class AdmissionService {
           ? '{{اختر|اختاري}} موعدًا مناسبًا لاختبار التلاوة من التطبيق.'
           : 'ستحدد الإدارة موعد اختبار التلاوة قريبًا.',
     });
-    await this.notifications.send([teacherId], {
-      type: 'GENERAL',
-      title: 'أُسند إليك اختبار قبول',
-      body: at ? `${student.fullName} · ${formatTime(at, null)}` : student.fullName,
-    });
+    if (!self) {
+      await this.notifications.send([teacherId], {
+        type: 'GENERAL',
+        title: 'أُسند إليك اختبار قبول',
+        body: at ? `${student.fullName} · ${formatTime(at, null)}` : student.fullName,
+      });
+    }
     await this.audit.record(staff, 'admission.assign', { type: 'student', id: studentId }, { teacherId, scheduledAt });
     return toTest(test);
   }
@@ -288,6 +299,26 @@ export class AdmissionService {
   }
 
   /**
+   * The admission tests with a time, soonest first: those still to be held, including any whose time passed
+   * without starting, and those in the room now. Each with its student and tester, for the schedule.
+   */
+  async schedule() {
+    const rows = await this.prisma.admissionTest.findMany({
+      where: {
+        OR: [{ status: 'IN_PROGRESS' }, { status: 'SCHEDULED', scheduledAt: { not: null } }],
+        student: { admissionStatus: { in: ['PENDING', 'REJECTED'] } },
+      },
+      orderBy: { scheduledAt: { sort: 'asc', nulls: 'last' } },
+      take: 300,
+      select: { ...TEST_SELECT, student: { select: { id: true, fullName: true, phone: true, section: true } } },
+    });
+    return rows.map(({ student, ...row }) => ({
+      ...toTest(row),
+      student: { id: student.id, name: student.fullName, phone: student.phone, section: student.section },
+    }));
+  }
+
+  /**
    * The supervisor or the administration holds the test session with a waiting student themselves, now: the
    * student's open test becomes theirs and starts, or one is made for them. A supervisor tests her own section
    * only. Calling it again for one's own session in progress just returns it, to go back into the room.
@@ -304,18 +335,23 @@ export class AdmissionService {
     if (!isAdministration(staff) && host.section !== student.section) throw new ApiError(409, 'section_mismatch');
 
     const { test, previousTeacherId, resumed } = await this.prisma.$transaction(async (tx) => {
-      const open = await tx.admissionTest.findFirst({ where: { studentId, status: { in: [...OPEN] } }, select: { id: true, status: true, teacherId: true } });
+      const open = await tx.admissionTest.findFirst({
+        where: { studentId, status: { in: [...OPEN] } },
+        select: { id: true, status: true, teacherId: true, scheduledAt: true },
+      });
       if (open?.status === 'IN_PROGRESS') {
         if (open.teacherId !== staff.id) throw new ApiError(409, 'test_in_progress');
         return { test: await tx.admissionTest.findUniqueOrThrow({ where: { id: open.id }, select: TEST_SELECT }), previousTeacherId: null, resumed: true };
       }
       const startedAt = new Date();
       if (open) {
+        const own = open.teacherId === staff.id;
         // A time booked with the assigned teacher is hers, so taking the test over frees it.
-        await tx.admissionSlot.updateMany({ where: { testId: open.id }, data: { testId: null } });
+        if (!own) await tx.admissionSlot.updateMany({ where: { testId: open.id }, data: { testId: null } });
         const { count } = await tx.admissionTest.updateMany({
           where: { id: open.id, status: 'SCHEDULED' },
-          data: { teacherId: staff.id, status: 'IN_PROGRESS', startedAt, scheduledAt: startedAt },
+          // A session one scheduled oneself keeps its time.
+          data: { teacherId: staff.id, status: 'IN_PROGRESS', startedAt, scheduledAt: own && open.scheduledAt ? open.scheduledAt : startedAt },
         });
         if (count !== 1) throw new ApiError(409, 'test_in_progress');
         return {

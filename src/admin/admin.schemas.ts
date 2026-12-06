@@ -118,6 +118,8 @@ export const createCircleSchema = z.strictObject({
   trackId: idSchema,
   /** حلقة إسماع. False leaves the session step out of its students' wird. */
   hasRecitation: z.boolean().optional(),
+  /** The circle's own consolidation days after each surah, in place of its track's. Null follows the track. */
+  consolidationDays: z.number().int().min(0).max(7).nullable().optional(),
 });
 export type CreateAdminCircleDto = z.infer<typeof createCircleSchema>;
 
@@ -129,6 +131,7 @@ export const updateCircleSchema = z
     capacity: capacity.optional(),
     trackId: idSchema.optional(),
     hasRecitation: z.boolean().optional(),
+    consolidationDays: z.number().int().min(0).max(7).nullable().optional(),
   })
   .refine((value) => Object.keys(value).length > 0, 'nothing to update');
 export type UpdateAdminCircleDto = z.infer<typeof updateCircleSchema>;

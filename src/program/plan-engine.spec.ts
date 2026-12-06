@@ -12,6 +12,7 @@ import {
   buildWeek,
   computeProgress,
   computeStreak,
+  consolidationHold,
   countWirdDays,
   DEFAULT_WIRD_STEPS,
   delayLabel,
@@ -518,5 +519,65 @@ describe('buildJourney', () => {
     const days = buildJourney(short, { ...rules, wirdDays: [] }, { startOn: SUNDAY, completedUnits: 0 }, SUNDAY, new Map());
     expect(days.every((day) => day.kind === 'review')).toBe(true);
     expect(days).toHaveLength(7);
+  });
+});
+
+describe('consolidationHold', () => {
+  const short = buildUnits('SURAH', [112, 113, 114]);
+  // Finished 112 on Thursday 12th.
+  const THURSDAY = date('2026-11-12');
+  const hold = (end: 'DAY' | 'STUDENT', today: string, marked: string[] = [], completed = 1, finishedOn: Date | null = THURSDAY) =>
+    consolidationHold(short, WIRD, 1, end, completed, finishedOn, date(today), marked.map(date));
+
+  it('holds the next surah from the day she finishes, whatever the weekday', () => {
+    expect(hold('DAY', '2026-11-12')).toEqual({ surah: 112, remaining: 1, today: false, doneToday: false });
+    // Friday is no wird day: still held, and Sunday is the consolidation.
+    expect(hold('DAY', '2026-11-13')).toMatchObject({ remaining: 1, today: false });
+    expect(hold('DAY', '2026-11-15')).toMatchObject({ remaining: 1, today: true });
+  });
+
+  it('with DAY, ends as the wird day passes', () => {
+    expect(hold('DAY', '2026-11-16')).toBeNull();
+  });
+
+  it('with STUDENT, holds until she marks it done, and opens the day after', () => {
+    expect(hold('STUDENT', '2026-11-16')).toMatchObject({ remaining: 1, today: true, doneToday: false });
+    expect(hold('STUDENT', '2026-11-16', ['2026-11-16'])).toMatchObject({ today: true, doneToday: true });
+    expect(hold('STUDENT', '2026-11-17', ['2026-11-16'])).toBeNull();
+    // A mark from before she finished the surah doesn't count.
+    expect(hold('STUDENT', '2026-11-17', ['2026-11-12'])).toMatchObject({ remaining: 1 });
+  });
+
+  it('holds nothing without consolidation, mid-surah, after a skip, or at the end of the track', () => {
+    expect(consolidationHold(short, WIRD, 0, 'DAY', 1, THURSDAY, THURSDAY, [])).toBeNull();
+    expect(hold('DAY', '2026-11-13', [], 1, null)).toBeNull();
+    expect(hold('DAY', '2026-11-13', [], 3)).toBeNull();
+    const pages = buildUnits('PAGE', [18]);
+    expect(consolidationHold(pages, WIRD, 1, 'DAY', 1, THURSDAY, date('2026-11-13'), [])).toBeNull();
+  });
+
+  it('puts the held consolidation first in the week, the journey and the finish', () => {
+    const rules: PlanRules = { dailyUnit: 'SURAH', wirdDays: WIRD, consolidationDays: 1 };
+    const today = date('2026-11-16');
+    const held = consolidationHold(short, WIRD, 1, 'STUDENT', 1, THURSDAY, today, []);
+    const position = { startOn: date('2026-11-01'), completedUnits: 1, creditedDays: 0, gateOpenedOn: null };
+    const week = buildWeek(short, rules, position, today, new Set(), held);
+    expect(week[1]).toMatchObject({ date: '2026-11-16', kind: 'consolidation', label: 'الإخلاص' });
+    expect(week[2]).toMatchObject({ kind: 'memorize', label: 'الفلق' });
+    const days = buildJourney(short, rules, position, today, new Map(), held);
+    expect(days.find((day) => day.date === '2026-11-16')).toMatchObject({ kind: 'consolidation', surah: 112, state: 'today' });
+    expect(days.find((day) => day.date === '2026-11-17')).toMatchObject({ kind: 'memorize', units: [1] });
+    // Monday consolidation, 113, its consolidation, 114 and its consolidation, which falls on Sunday.
+    expect(projectFinish(short, rules, 1, today, held)?.finishOn).toEqual(date('2026-11-22'));
+  });
+
+  it('keeps the day she finished as hers in the week', () => {
+    const rules: PlanRules = { dailyUnit: 'SURAH', wirdDays: WIRD, consolidationDays: 1 };
+    const held = consolidationHold(short, WIRD, 1, 'DAY', 1, date('2026-11-10'), date('2026-11-10'), []);
+    const position = { startOn: date('2026-11-01'), completedUnits: 1, creditedDays: 0, gateOpenedOn: null };
+    const week = buildWeek(short, rules, position, date('2026-11-10'), new Set(['2026-11-10']), held);
+    expect(week[2]).toMatchObject({ kind: 'memorize', label: 'الإخلاص', state: 'today' });
+    expect(week[3]).toMatchObject({ kind: 'consolidation', label: 'الإخلاص' });
+    expect(week[4]).toMatchObject({ kind: 'memorize', label: 'الفلق' });
   });
 });
