@@ -43,6 +43,8 @@ export interface ProfileRecord {
   id: string;
   fullName: string;
   phone: string | null;
+  contactEmail: string | null;
+  avatarUrl: string | null;
   country: string | null;
   region: string | null;
   city: string | null;
@@ -65,7 +67,11 @@ export function toProfile(record: ProfileRecord) {
   return {
     id: record.id,
     name: record.fullName,
+    /** Null for a student who signed up with Google or Apple. */
     phone: record.phone,
+    /** The Google or Apple account's address, and Google's picture, for a student who signed up that way. */
+    email: record.contactEmail,
+    avatarUrl: record.avatarUrl,
     country: record.country,
     region: record.region,
     city: record.city,

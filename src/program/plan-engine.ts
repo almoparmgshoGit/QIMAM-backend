@@ -274,7 +274,8 @@ export function buildWeek(
     const isPast = date < today;
     const state: DayState = date.getTime() === today.getTime() ? 'today' : isPast ? 'missed' : 'upcoming';
 
-    if (date < position.startOn) return { ...base, kind: 'before_start', label: null, state: isPast ? 'missed' : 'upcoming' };
+    // A day before the student began isn't hers to have missed: her wird and its days start the day she was accepted.
+    if (date < position.startOn) return { ...base, kind: 'before_start', label: null, state: 'upcoming' };
     if (!rules.wirdDays.includes(weekday)) {
       return { ...base, kind: 'review', label: null, state: isPast ? 'done' : state };
     }
@@ -539,4 +540,68 @@ export function convertCompletedUnits(from: PlanUnit[], to: PlanUnit[], complete
   const start = to.findIndex((unit) => unit.surah === last.surah);
   const covered = to.findIndex((unit, index) => index >= start && (unit.surah !== last.surah || unit.toAyah > last.toAyah));
   return covered === -1 ? to.length : covered;
+}
+
+export interface JourneyDay {
+  date: string;
+  /** Sunday = 0. */
+  weekday: number;
+  /** A wird day of new memorization, a consolidation day after a surah, or a day off the wird for review. */
+  kind: 'memorize' | 'consolidation' | 'review';
+  /** The units the day memorizes: those she logged on a day already over, those laid out for it otherwise. */
+  units: number[];
+  /** The surah a consolidation day works on. */
+  surah: number | null;
+  state: DayState;
+}
+
+/**
+ * The whole track on the calendar, from the week she began to the week she would finish. Days already over
+ * show what she logged; from today (or tomorrow, once today's wird is done) the remaining steps fall on the
+ * next wird days, as projectFinish counts them. Nothing is laid out on a track with no wird days.
+ */
+export function buildJourney(
+  units: PlanUnit[],
+  rules: PlanRules,
+  position: Pick<PlanPosition, 'startOn' | 'completedUnits'>,
+  today: Date,
+  logged: Map<string, number[]>,
+): JourneyDay[] {
+  const steps = buildSteps(units, rules.consolidationDays);
+  const todayKey = isoDate(today);
+  const doneToday = (logged.get(todayKey) ?? []).length > 0;
+  let next = steps.findIndex((step) => step.type === 'unit' && step.unitIndex === position.completedUnits);
+  if (next < 0 || rules.wirdDays.length === 0) next = steps.length;
+
+  const start = position.startOn < today ? position.startOn : today;
+  const days: JourneyDay[] = [];
+  // About 14 years of days, far past any track, so a bad rule can't loop for ever.
+  for (let date = addDays(start, -start.getUTCDay()), guard = 0; guard < 5200; date = addDays(date, 1), guard++) {
+    const key = isoDate(date);
+    const weekday = date.getUTCDay();
+    // The schedule runs to the end of the week holding its last step.
+    if (weekday === 0 && guard > 0 && date > today && next >= steps.length) break;
+    const base = { date: key, weekday, surah: null };
+    if (date < position.startOn) continue;
+
+    const isWird = rules.wirdDays.includes(weekday);
+    if (date < today || (date.getTime() === today.getTime() && doneToday)) {
+      const done = logged.get(key) ?? [];
+      const state: DayState = done.length > 0 || !isWird ? 'done' : 'missed';
+      days.push({ ...base, kind: isWird || done.length > 0 ? 'memorize' : 'review', units: done, state });
+      continue;
+    }
+    const state: DayState = key === todayKey ? 'today' : 'upcoming';
+    if (!isWird || next >= steps.length) {
+      days.push({ ...base, kind: 'review', units: [], state });
+      continue;
+    }
+    const step = steps[next++];
+    days.push(
+      step.type === 'consolidation'
+        ? { ...base, kind: 'consolidation', units: [], surah: step.surah, state }
+        : { ...base, kind: 'memorize', units: [step.unitIndex], state },
+    );
+  }
+  return days;
 }

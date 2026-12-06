@@ -336,13 +336,15 @@ export class StudentProgramService {
 
   /** Public settings the app reads at launch, with no account needed. */
   async appConfig() {
-    const [features, pledges, pages, packs, translations] = await Promise.all([
+    const [features, pledges, pages, packs, translations, signIn] = await Promise.all([
       this.settings.get('features'),
       this.settings.get('pledges'),
       this.prisma.infoPage.findMany({ select: { slug: true, title: true, body: true } }),
       this.prisma.languagePack.findMany({ select: { code: true, updatedAt: true } }),
       this.prisma.translation.findMany({ where: { status: 'APPROVED' }, select: { id: true, language: true, source: true, updatedAt: true } }),
+      this.settings.get('signIn'),
     ]);
+    const { google, apple } = signIn;
     return {
       languages: { ar: true, en: features.englishEnabled },
       /** When each uploaded interface file last changed, so the app downloads it only when it must. */
@@ -352,6 +354,14 @@ export class StudentProgramService {
       smartRecitation: { enabled: features.smartRecitation, offline: features.smartRecitation && features.offlineRecitation },
       pledges,
       pages,
+      /**
+       * The sign-in buttons to show, with the public client ids they need. Null hides a button. Apple's secret key
+       * never leaves the server. On the website, Apple needs its services id; in the iPhone app it needs nothing here.
+       */
+      signIn: {
+        google: google.enabled && google.webClientId ? { webClientId: google.webClientId, iosClientId: google.iosClientId } : null,
+        apple: apple.enabled ? { servicesId: apple.servicesId } : null,
+      },
     };
   }
 

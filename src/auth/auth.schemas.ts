@@ -80,6 +80,32 @@ export const verifyOtpSchema = z.strictObject({
 });
 export type VerifyOtpDto = z.infer<typeof verifyOtpSchema>;
 
+const providerToken = z.string().min(20).max(4096);
+/** Apple's one-time code, which the server trades for what it needs to revoke the link when the account is deleted. */
+const authorizationCode = z.string().min(10).max(1024).optional();
+
+/**
+ * A Google ID token from the app or the website. An account signs in at once. With none yet, the answer carries what
+ * Google gave, to fill the form, and a sign-up token for /auth/social/register. No code is sent either way.
+ */
+export const googleSignInSchema = z.strictObject({ idToken: providerToken });
+export type GoogleSignInDto = z.infer<typeof googleSignInSchema>;
+
+/** The same for Sign in with Apple, from the iPhone app or the website. */
+export const appleSignInSchema = z.strictObject({
+  idToken: providerToken,
+  authorizationCode,
+  /** Apple gives the name to the device only, and only the first time. It fills the form, where she may change it. */
+  fullName: z.string().trim().max(120).optional(),
+});
+export type AppleSignInDto = z.infer<typeof appleSignInSchema>;
+
+/** Creates the account of a Google or Apple account that had none, with the sign-up token from the step above. */
+export const socialRegistrationSchema = z
+  .strictObject({ signupToken: z.string().max(2048), authorizationCode, ...registrationFields })
+  .refine(trackStartMatchesTrack, TRACK_START_ERROR);
+export type SocialRegistrationDto = z.infer<typeof socialRegistrationSchema>;
+
 export const refreshTokenSchema = z.strictObject({
   refreshToken: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
 });

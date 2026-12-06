@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import type { StaffActor } from '../auth/staff.decorators.js';
 import { TokensService } from '../auth/tokens.service.js';
+import { AppleIdentity } from '../auth/apple-identity.js';
 import { ApiError } from '../common/api-error.js';
 import { assertTrackFitsSection } from '../common/sections.js';
 import { isUniqueViolation } from '../common/staff-api.js';
@@ -29,6 +30,7 @@ export class AdminStudentsService {
     private readonly supervisors: SupervisorService,
     private readonly teachers: TeacherService,
     private readonly teacherProgram: TeacherProgramService,
+    private readonly apple: AppleIdentity,
   ) {}
 
   async detail(studentId: string) {
@@ -256,6 +258,8 @@ export class AdminStudentsService {
       await tx.user.delete({ where: { id: studentId } });
     });
     await this.audit.record(admin, 'student.delete', { type: 'student', id: studentId });
+    // Apple asks that an app deleting an account also ends its link to the Apple ID.
+    if (student.appleRefreshToken && student.appleClientId) await this.apple.revoke(student.appleRefreshToken, student.appleClientId);
   }
 
   private async restartPlan(studentId: string): Promise<void> {
@@ -268,7 +272,16 @@ export class AdminStudentsService {
   private async studentOrThrow(studentId: string) {
     const student = await this.prisma.user.findFirst({
       where: { id: studentId, role: 'STUDENT' },
-      select: { id: true, phone: true, section: true, trackStart: true, trackTemplateId: true, trackTemplate: { select: { code: true } } },
+      select: {
+        id: true,
+        phone: true,
+        appleRefreshToken: true,
+        appleClientId: true,
+        section: true,
+        trackStart: true,
+        trackTemplateId: true,
+        trackTemplate: { select: { code: true } },
+      },
     });
     if (!student) throw notFound();
     return student;

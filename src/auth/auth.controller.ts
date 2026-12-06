@@ -1,10 +1,16 @@
 import { Body, Controller, HttpCode, Post } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import {
+  type AppleSignInDto,
+  appleSignInSchema,
   type CompleteRegistrationDto,
   completeRegistrationSchema,
+  type GoogleSignInDto,
+  googleSignInSchema,
   type RefreshTokenDto,
   refreshTokenSchema,
+  type SocialRegistrationDto,
+  socialRegistrationSchema,
   type RequestOtpDto,
   requestOtpSchema,
   type VerifyOtpDto,
@@ -45,6 +51,27 @@ export class AuthController {
   @HttpCode(201)
   completeRegistration(@Body({ schema: completeRegistrationSchema }) body: CompleteRegistrationDto) {
     return this.auth.completeRegistration(body);
+  }
+
+  @Throttle({ default: { limit: 30, ttl: 15 * MINUTE_MS } })
+  @Post('google')
+  @HttpCode(200)
+  google(@Body({ schema: googleSignInSchema }) body: GoogleSignInDto) {
+    return this.auth.googleSignIn(body);
+  }
+
+  @Throttle({ default: { limit: 30, ttl: 15 * MINUTE_MS } })
+  @Post('apple')
+  @HttpCode(200)
+  apple(@Body({ schema: appleSignInSchema }) body: AppleSignInDto) {
+    return this.auth.appleSignIn(body);
+  }
+
+  @Throttle({ default: { limit: 30, ttl: 15 * MINUTE_MS } })
+  @Post('social/register')
+  @HttpCode(201)
+  socialRegister(@Body({ schema: socialRegistrationSchema }) body: SocialRegistrationDto) {
+    return this.auth.completeSocialRegistration(body);
   }
 
   @Throttle({ default: { limit: 30, ttl: MINUTE_MS } })

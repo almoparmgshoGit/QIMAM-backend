@@ -1,4 +1,5 @@
-import { Body, Controller, Get, HttpCode, Param, Post, Put, Query } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, Post, Put, Query, Res, StreamableFile } from '@nestjs/common';
+import type { Response } from 'express';
 import { z } from 'zod';
 import { type PinsDto, pinsSchema } from '../badges/badges.schemas.js';
 import { CurrentUserId } from '../auth/current-user.decorator.js';
@@ -134,6 +135,12 @@ export class StudentProgramController {
   @Get('program')
   getProgram(@CurrentUserId() id: string) {
     return this.program.program(id);
+  }
+
+  /** Her whole track, start to finish: its stages, what each holds, and every week's days. Null without a plan. */
+  @Get('plan-journey')
+  planJourney(@CurrentUserId() id: string) {
+    return this.view.planJourney(id);
   }
 
   @Get('review-schedule')
@@ -310,5 +317,18 @@ export class AppConfigController {
   @Get('tracks')
   tracks() {
     return this.view.publicTracks();
+  }
+
+  /**
+   * A track's plan as a PDF. Public, as the tracks are: anyone choosing a track reads it before signing up. It opens
+   * in the browser, so it is sent to be shown, not saved. The address changes with each upload, so it caches for good.
+   */
+  @Public()
+  @Get('track-plans/:id')
+  async trackPlan(@Param('id', { schema: idSchema }) id: string, @Res({ passthrough: true }) response: Response) {
+    const { name, data } = await this.view.trackPlanFile(id);
+    response.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    response.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    return new StreamableFile(data, { type: 'application/pdf', length: data.length, disposition: `inline; filename*=UTF-8''${encodeURIComponent(`${name}.pdf`)}` });
   }
 }

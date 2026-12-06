@@ -22,8 +22,10 @@ const extensionOf = (mimeType: string) => EXTENSIONS[mimeType] ?? 'bin';
  *     certificates/backgrounds/<templateId>.<png|jpg|webp>
  *     certificates/assets/<assetId>.png
  *     recordings/<studentId>/<recordingId>.<m4a|webm>
+ *     tracks/plans/<trackId>.pdf
  */
 export const filePaths = {
+  trackPlan: (trackId: string) => `tracks/plans/${trackId}.pdf`,
   badgeImage: (badgeId: string) => `badges/${badgeId}.png`,
   certificateBackground: (templateId: string, mimeType: string) => `certificates/backgrounds/${templateId}.${extensionOf(mimeType)}`,
   certificateAsset: (assetId: string) => `certificates/assets/${assetId}.png`,

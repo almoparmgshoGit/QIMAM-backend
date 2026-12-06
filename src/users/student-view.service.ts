@@ -3,10 +3,12 @@ import { Injectable } from '@nestjs/common';
 import { BadgesService } from '../badges/badges.service.js';
 import { ApiError } from '../common/api-error.js';
 import { ATTENDANCE_DAY, riyadhDate } from '../common/staff-api.js';
+import { seventhLabel, seventhOf } from '../common/sevenths.js';
 import { findSurah } from '../common/surahs.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import {
   absenceLevel,
+  buildJourney,
   buildUnits,
   buildWeek,
   computeStreak,
@@ -28,6 +30,8 @@ import {
 import { scopeLabel } from '../program/scope.js';
 import { PlanService } from '../program/plan.service.js';
 import { SettingsService } from '../program/settings.service.js';
+import { trackPlanUrl } from '../program/track-plan-file.js';
+import { filePaths, StorageService } from '../storage/storage.service.js';
 
 const timesLabel = (count: number) => (count === 1 ? 'مرة واحدة' : count === 2 ? 'مرتان' : count <= 10 ? `${count} مرات` : `${count} مرة`);
 
@@ -58,7 +62,16 @@ export class StudentViewService {
     private readonly plans: PlanService,
     private readonly settings: SettingsService,
     private readonly badgeService: BadgesService,
+    private readonly storage: StorageService,
   ) {}
+
+  /** A track's plan as a PDF, with the track's name for the file's name. Only the plan uploaded now is served. */
+  async trackPlanFile(trackId: string): Promise<{ name: string; data: Buffer }> {
+    const track = await this.prisma.trackTemplate.findUnique({ where: { id: trackId }, select: { name: true, planFileAt: true } });
+    const data = track?.planFileAt ? await this.storage.read(filePaths.trackPlan(trackId)) : null;
+    if (!track || !data) throw new ApiError(404, 'not_found');
+    return { name: track.name, data };
+  }
 
   async dashboard(studentId: string) {
     // Students who signed up, or were added by the administration, before they had a plan get one now.
@@ -77,7 +90,7 @@ export class StudentViewService {
       where: { studentId },
       include: {
         template: {
-          select: { name: true, dailyUnit: true, dailyAyahs: true, dailySessions: true, wirdDays: true, consolidationDays: true, wirdSteps: true, recitationMode: true, repeatTarget: true, reviewTarget: true, listenTarget: true, encouragements: true },
+          select: { id: true, planFileAt: true, name: true, dailyUnit: true, dailyAyahs: true, dailySessions: true, wirdDays: true, consolidationDays: true, wirdSteps: true, recitationMode: true, repeatTarget: true, reviewTarget: true, listenTarget: true, encouragements: true },
         },
         logs: { orderBy: { doneOn: 'desc' }, take: 800, select: { doneOn: true, unitIndex: true } },
       },
@@ -153,10 +166,13 @@ export class StudentViewService {
     const dayKinds = await this.prisma.dayCompletion.findMany({ where: { studentId, doneOn: today }, select: { kind: true } });
     const weekStart = week[0].date;
     const logsThisWeek = plan.logs.filter(({ doneOn }) => iso(doneOn) >= weekStart);
-    const wirdThisWeek = week.filter((day) => rules.wirdDays.includes(day.weekday));
+    // Only the wird days since she began count toward the week.
+    const wirdThisWeek = week.filter((day) => rules.wirdDays.includes(day.weekday) && day.kind !== 'before_start');
 
     return {
       trackName: plan.template.name,
+      /** Her track's plan as a PDF. Null while the administration hasn't uploaded one. */
+      planFileUrl: trackPlanUrl(plan.template),
       rule: `${dailyUnitLabel(rules.dailyUnit, rules.dailyAyahs)} · ${formatDays(rules.wirdDays)}`,
       status: summary.status,
       progress: summary.progress,
@@ -261,6 +277,143 @@ export class StudentViewService {
         const name = findSurah(surah)?.name;
         return name ? [name] : [];
       }),
+    };
+  }
+
+  /**
+   * Her whole track, start to finish: each surah as a stage with its dates, what it holds (memorization days,
+   * consolidation, the tadabbur gate, a seventh's exam), and every week's days. Null without a memorization plan.
+   */
+  async planJourney(studentId: string) {
+    const plan = await this.prisma.studentPlan.findUnique({
+      where: { studentId },
+      include: {
+        template: {
+          select: { name: true, dailyUnit: true, dailyAyahs: true, wirdDays: true, consolidationDays: true, gateMode: true, stageExamMode: true, wirdSteps: true, recitationMode: true, repeatTarget: true, reviewTarget: true, listenTarget: true },
+        },
+        logs: { orderBy: { doneOn: 'asc' }, select: { doneOn: true, unitIndex: true } },
+      },
+    });
+    if (!plan?.template.dailyUnit) return null;
+
+    const rules = {
+      dailyUnit: plan.template.dailyUnit,
+      dailyAyahs: plan.template.dailyAyahs,
+      wirdDays: plan.template.wirdDays,
+      consolidationDays: plan.template.consolidationDays,
+    };
+    const today = riyadhDate();
+    const units = buildUnits(rules.dailyUnit, plan.surahOrder, plan.pageRange, rules.dailyAyahs);
+    const logged = new Map<string, number[]>();
+    for (const { doneOn, unitIndex } of plan.logs) logged.set(iso(doneOn), [...(logged.get(iso(doneOn)) ?? []), unitIndex]);
+    const days = buildJourney(units, rules, plan, today, logged);
+    const { division } = await this.settings.get('stageExam');
+
+    // Where each unit falls on the calendar, and each surah's consolidation days.
+    const unitDate = new Map<number, string>();
+    const consolidation = new Map<number, string[]>();
+    for (const day of days) {
+      for (const index of day.units) if (!unitDate.has(index)) unitDate.set(index, day.date);
+      if (day.surah !== null) consolidation.set(day.surah, [...(consolidation.get(day.surah) ?? []), day.date]);
+    }
+    // The last unit of each seventh in the plan, where its exam opens.
+    const seventhEnds = new Map<number, number>();
+    if (plan.template.stageExamMode !== 'OFF') units.forEach((unit) => seventhEnds.set(seventhOf(unit, division), unit.index));
+    const examAfter = new Map([...seventhEnds].map(([stage, index]) => [index, seventhLabel(stage)]));
+
+    const stages: {
+      surah: number;
+      name: string;
+      fromAyah: number;
+      toAyah: number;
+      portions: number;
+      donePortions: number;
+      pages: number;
+      status: 'done' | 'current' | 'upcoming';
+      startOn: string | null;
+      endOn: string | null;
+      consolidationDays: number;
+      gate: boolean;
+      exam: string | null;
+    }[] = [];
+    for (const unit of units) {
+      let stage = stages.at(-1);
+      if (!stage || stage.surah !== unit.surah) {
+        stage = {
+          surah: unit.surah,
+          name: findSurah(unit.surah)?.name ?? '',
+          fromAyah: unit.fromAyah,
+          toAyah: unit.toAyah,
+          portions: 0,
+          donePortions: 0,
+          pages: 0,
+          status: 'upcoming',
+          startOn: unitDate.get(unit.index) ?? null,
+          endOn: null,
+          consolidationDays: rules.consolidationDays,
+          gate: plan.template.gateMode !== 'PAUSED',
+          exam: null,
+        };
+        stages.push(stage);
+      }
+      stage.toAyah = unit.toAyah;
+      stage.portions++;
+      stage.pages = Math.round((stage.pages + unit.pages) * 100) / 100;
+      if (unit.index < plan.completedUnits) stage.donePortions++;
+      stage.endOn = consolidation.get(unit.surah)?.at(-1) ?? unitDate.get(unit.index) ?? stage.endOn;
+      stage.exam = examAfter.get(unit.index) ?? stage.exam;
+    }
+    // The surah she is on now is the first one not finished.
+    const current = stages.find((item) => item.donePortions < item.portions);
+    for (const stage of stages) stage.status = stage.donePortions === stage.portions ? 'done' : stage === current ? 'current' : 'upcoming';
+
+    const dayLabel = (indexes: number[]) => {
+      const picked = indexes.map((index) => units[index]).filter(Boolean);
+      if (picked.length === 0) return null;
+      if (picked.length === 1) return unitLabel(picked[0], rules.dailyUnit);
+      const first = picked[0];
+      const last = picked.at(-1)!;
+      return first.surah === last.surah
+        ? `${findSurah(first.surah)?.name ?? ''} · ${first.fromAyah}-${last.toAyah}`
+        : picked.map((unit) => unitLabel(unit, rules.dailyUnit)).join('، ');
+    };
+    const weeks: { from: string; to: string; current: boolean; days: { date: string; weekday: number; kind: string; label: string | null; state: string }[] }[] = [];
+    for (const day of days) {
+      const sunday = iso(plusDays(new Date(`${day.date}T00:00:00Z`), -day.weekday));
+      let week = weeks.at(-1);
+      if (!week || week.from !== sunday) {
+        week = { from: sunday, to: iso(plusDays(new Date(`${sunday}T00:00:00Z`), 6)), current: false, days: [] };
+        weeks.push(week);
+      }
+      if (day.state === 'today') week.current = true;
+      week.days.push({
+        date: day.date,
+        weekday: day.weekday,
+        kind: day.kind,
+        label: day.kind === 'consolidation' ? (findSurah(day.surah ?? 0)?.name ?? null) : dayLabel(day.units),
+        state: day.state,
+      });
+    }
+    // Today's wird done, today stays a day already over; the week holding it is still this week.
+    const todayKey = iso(today);
+    for (const week of weeks) if (week.from <= todayKey && todayKey <= week.to) week.current = true;
+
+    const finish = projectFinish(units, rules, plan.completedUnits, today);
+    const config = wirdConfigOf(plan.template);
+    return {
+      trackName: plan.template.name,
+      rule: `${dailyUnitLabel(rules.dailyUnit, rules.dailyAyahs)} · ${formatDays(rules.wirdDays)}`,
+      startOn: iso(plan.startOn),
+      finishOn: finish ? iso(finish.finishOn) : null,
+      remainingDays: finish?.remainingDays ?? null,
+      totalUnits: units.length,
+      completedUnits: plan.completedUnits,
+      progress: units.length === 0 ? 0 : Math.round((plan.completedUnits / units.length) * 100),
+      totalPages: Math.round(units.reduce((sum, unit) => sum + unit.pages, 0) * 10) / 10,
+      /** What every wird day asks of her, in order. */
+      dailyTasks: config.steps.map((step) => ({ kind: step.kind, title: step.title, subtitle: step.subtitle })),
+      stages,
+      weeks,
     };
   }
 
@@ -554,10 +707,14 @@ export class StudentViewService {
         selectedSurahs: true,
         startSurah: true,
         recitationMode: true,
+        id: true,
+        planFileAt: true,
       },
     });
-    return tracks.map(({ memorizationOrder, juzFrom, juzTo, selectedSurahs, startSurah, recitationMode, ...track }) => ({
+    return tracks.map(({ memorizationOrder, juzFrom, juzTo, selectedSurahs, startSurah, recitationMode, id, planFileAt, ...track }) => ({
       ...track,
+      /** The track's plan as a PDF, for anyone choosing a track. Null while the administration hasn't uploaded one. */
+      planFileUrl: trackPlanUrl({ id, planFileAt }),
       /** Online recitation with a teacher, which only the women's section has. */
       liveRecitation: recitationMode === 'LIVE',
       scopeLabel: track.kind !== 'CORRECTION' ? scopeLabel(memorizationOrder, juzFrom, juzTo, selectedSurahs, startSurah) : null,

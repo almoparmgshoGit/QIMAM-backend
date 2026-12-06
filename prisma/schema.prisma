@@ -339,6 +339,19 @@ model User {
   phone              String?             @unique @db.VarChar(20)
   /// Lowercased. Staff sign in with this.
   email              String?             @unique @db.VarChar(254)
+  /// The Google account's stable id ("sub"). A student who signs in with Google is found by this.
+  googleSub          String?             @unique @map("google_sub") @db.VarChar(255)
+  /// The Apple account's stable id ("sub"). A student who signs in with Apple is found by this.
+  appleSub           String?             @unique @map("apple_sub") @db.VarChar(255)
+  /// Lets the account's link to Apple be revoked when it is deleted, as Apple requires. From Apple's token endpoint.
+  appleRefreshToken  String?             @map("apple_refresh_token") @db.VarChar(1024)
+  /// The client the Apple sign-in came through: the app's bundle id or the website's services id.
+  appleClientId      String?             @map("apple_client_id") @db.VarChar(155)
+  /// The address from Google or Apple, for contact only. Kept apart from email, which staff sign in with.
+  /// An Apple address may be a private relay address.
+  contactEmail       String?             @map("contact_email") @db.VarChar(254)
+  /// The profile picture, as Google serves it. Apple gives none.
+  avatarUrl          String?             @map("avatar_url") @db.VarChar(500)
   country            String?             @db.VarChar(80)
   /// A resident of Saudi Arabia gives a region and a city. Other countries leave both null.
   region             String?             @db.VarChar(80)
@@ -1078,6 +1091,9 @@ model TrackTemplate {
   reviewMoveMode    ReviewMoveMode?   @map("review_move_mode")
   /// REVIEW only: the main track a student who passed moves to. With EXAMINER it is the one suggested.
   reviewNextTrackId String?           @map("review_next_track_id") @db.VarChar(32)
+  /// When the administration last uploaded the track's plan as a PDF, shown to anyone choosing a track and to its
+  /// students. The file is in the uploads folder. Null while there is none.
+  planFileAt        DateTime?         @map("plan_file_at") @db.Timestamptz
   createdAt         DateTime          @default(now()) @map("created_at") @db.Timestamptz
   updatedAt         DateTime          @updatedAt @map("updated_at") @db.Timestamptz
 

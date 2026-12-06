@@ -8,6 +8,7 @@ import {
   absenceLevel,
   buildSteps,
   buildUnits,
+  buildJourney,
   buildWeek,
   computeProgress,
   computeStreak,
@@ -261,6 +262,9 @@ describe('buildWeek', () => {
   it('marks days before the start', () => {
     const week = buildWeek(units, page, { ...position, startOn: date('2026-11-10'), completedUnits: 0 }, date('2026-11-10'), new Set());
     expect(week[0].kind).toBe('before_start');
+    // Days before she began aren't counted as missed.
+    expect(week[0].state).toBe('upcoming');
+    expect(week[1].state).toBe('upcoming');
     expect(week[2].state).toBe('today');
   });
 });
@@ -474,5 +478,36 @@ describe('resumeIndexAfter', () => {
   it('returns the plan length after its last ayah, and -1 outside the plan', () => {
     expect(resumeIndexAfter(units, 3, 200)).toBe(units.length);
     expect(resumeIndexAfter(units, 4, 1)).toBe(-1);
+  });
+});
+
+describe('buildJourney', () => {
+  const short = buildUnits('SURAH', [112, 113]);
+  const rules: PlanRules = { dailyUnit: 'SURAH', wirdDays: WIRD, consolidationDays: 1 };
+
+  it('lays the remaining steps on the next wird days and ends with the week holding the last', () => {
+    // Started Tuesday 10th, nothing done yet on Thursday 12th.
+    const days = buildJourney(short, rules, { startOn: date('2026-11-10'), completedUnits: 0 }, date('2026-11-12'), new Map());
+    expect(days[0]).toMatchObject({ date: '2026-11-10', kind: 'memorize', state: 'missed' });
+    expect(days.find((day) => day.date === '2026-11-12')).toMatchObject({ kind: 'memorize', units: [0], state: 'today' });
+    expect(days.find((day) => day.date === '2026-11-13')).toMatchObject({ kind: 'review', state: 'upcoming' });
+    expect(days.find((day) => day.date === '2026-11-15')).toMatchObject({ kind: 'consolidation', surah: 112 });
+    expect(days.find((day) => day.date === '2026-11-16')).toMatchObject({ kind: 'memorize', units: [1] });
+    expect(days.find((day) => day.date === '2026-11-17')).toMatchObject({ kind: 'consolidation', surah: 113 });
+    expect(days.at(-1)?.date).toBe('2026-11-21');
+  });
+
+  it('shows what she logged, and starts tomorrow once today is done', () => {
+    const logged = new Map([['2026-11-12', [0]]]);
+    const days = buildJourney(short, rules, { startOn: date('2026-11-12'), completedUnits: 1 }, date('2026-11-12'), logged);
+    expect(days[0]).toMatchObject({ date: '2026-11-12', units: [0], state: 'done' });
+    // Sunday: 113 (112's consolidation went with the step she finished).
+    expect(days.find((day) => day.date === '2026-11-15')).toMatchObject({ kind: 'memorize', units: [1] });
+  });
+
+  it('lays nothing out on a track with no wird days', () => {
+    const days = buildJourney(short, { ...rules, wirdDays: [] }, { startOn: SUNDAY, completedUnits: 0 }, SUNDAY, new Map());
+    expect(days.every((day) => day.kind === 'review')).toBe(true);
+    expect(days).toHaveLength(7);
   });
 });

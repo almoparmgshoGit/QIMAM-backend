@@ -28,6 +28,19 @@ const REGISTRATION_AUDIENCE = 'qimam-registration';
 // Long enough to fill in the sign-up form, read the pledge and choose a track.
 const REGISTRATION_TOKEN_SECONDS = 30 * 60;
 
+const SIGNUP_TOKEN_TYPE = 'signup+jwt';
+const SIGNUP_AUDIENCE = 'qimam-signup';
+
+/** A Google or Apple account that proved itself and has no account here yet. */
+export interface SocialIdentity {
+  provider: 'google' | 'apple';
+  sub: string;
+  email: string | null;
+  picture: string | null;
+  /** Apple only: the client the sign-in came through, which revoking the link later needs. */
+  clientId: string | null;
+}
+
 const IMPERSONATION_TOKEN_TYPE = 'impersonation+jwt';
 const IMPERSONATION_AUDIENCE = 'qimam-impersonation';
 // One sitting. It has no refresh: when it ends, the admin opens the account again.
@@ -99,6 +112,32 @@ export class TokensService {
   /** Returns the verified phone number. */
   verifyRegistrationToken(token: string): Promise<string> {
     return this.verifySubject(token, REGISTRATION_AUDIENCE, REGISTRATION_TOKEN_TYPE, 'invalid_registration_token');
+  }
+
+  /**
+   * Proof that Google or Apple vouched for an account with none here yet, for the time it takes to fill in the
+   * sign-up form. The provider's own token is short-lived (Apple's lasts ten minutes), so the form does not depend on it.
+   */
+  issueSignupToken(identity: SocialIdentity): Promise<string> {
+    return this.sign(`${identity.provider}:${identity.sub}`, SIGNUP_AUDIENCE, SIGNUP_TOKEN_TYPE, REGISTRATION_TOKEN_SECONDS, {
+      eml: identity.email,
+      pic: identity.picture,
+      cid: identity.clientId,
+    });
+  }
+
+  async verifySignupToken(token: string): Promise<SocialIdentity> {
+    const payload = await this.verifyPayload(token, SIGNUP_AUDIENCE, SIGNUP_TOKEN_TYPE, 'invalid_signup_token');
+    const match = /^(google|apple):(.+)$/.exec(payload.sub as string);
+    if (!match) throw new ApiError(401, 'invalid_signup_token');
+    const optional = (value: unknown) => (typeof value === 'string' ? value : null);
+    return {
+      provider: match[1] as SocialIdentity['provider'],
+      sub: match[2],
+      email: optional(payload.eml),
+      picture: optional(payload.pic),
+      clientId: optional(payload.cid),
+    };
   }
 
   /**

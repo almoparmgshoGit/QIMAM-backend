@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { idSchema, pageFields, textField } from '../common/staff-api.js';
-import { admissionSettingsSchema, featureSettingsSchema, gateSettingsSchema, permissionSettingsSchema, stageExamSettingsSchema } from '../program/settings.service.js';
+import { admissionSettingsSchema, featureSettingsSchema, gateSettingsSchema, permissionSettingsSchema, signInSettingsSchema, stageExamSettingsSchema } from '../program/settings.service.js';
 
 const weekDays = z.array(z.number().int().min(0).max(6)).min(1).max(7).refine((days) => new Set(days).size === days.length, 'days must not repeat');
 
@@ -271,6 +271,16 @@ export const languageParam = z.enum(['ar', 'en']);
 export const infoPageSchema = z.strictObject({ title: textField(160), body: textField(20000) });
 export type InfoPageDto = z.infer<typeof infoPageSchema>;
 export const slugParam = z.string().regex(/^[a-z0-9-]{1,40}$/);
+
+/**
+ * The sign-in keys as the dashboard sends them. The Apple key is secret and never sent back, so leaving it out keeps
+ * the stored one, null removes it, and text replaces it.
+ */
+export const signInUpdateSchema = z.strictObject({
+  google: signInSettingsSchema.shape.google,
+  apple: signInSettingsSchema.shape.apple.extend({ privateKey: z.string().trim().max(4000).nullable().optional() }),
+});
+export type SignInUpdateDto = z.infer<typeof signInUpdateSchema>;
 
 export const pledgesSchema = z.strictObject({ items: z.array(textField(300)).length(3) });
 

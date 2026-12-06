@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { ApiError } from '../common/api-error.js';
 import { assertTrackFitsSection } from '../common/sections.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { AppleIdentity } from '../auth/apple-identity.js';
 import { PlanService } from '../program/plan.service.js';
 import {
   toLanguage,
@@ -15,6 +16,8 @@ const PROFILE_SELECT = {
   id: true,
   fullName: true,
   phone: true,
+  contactEmail: true,
+  avatarUrl: true,
   country: true,
   region: true,
   city: true,
@@ -37,6 +40,7 @@ export class UsersService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly plans: PlanService,
+    private readonly apple: AppleIdentity,
   ) {}
 
   async getProfile(userId: string) {
@@ -98,7 +102,10 @@ export class UsersService {
   }
 
   async deleteAccount(userId: string): Promise<void> {
-    const user = await this.prisma.user.findUnique({ where: { id: userId }, select: { phone: true } });
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { phone: true, appleRefreshToken: true, appleClientId: true },
+    });
     if (!user) return;
 
     await this.prisma.$transaction(async (tx) => {
@@ -110,5 +117,7 @@ export class UsersService {
       // Tokens, consents, memberships and the rest of their data go with the row, through the foreign keys.
       await tx.user.delete({ where: { id: userId } });
     });
+    // Apple asks that an app deleting an account also ends its link to the Apple ID.
+    if (user.appleRefreshToken && user.appleClientId) await this.apple.revoke(user.appleRefreshToken, user.appleClientId);
   }
 }

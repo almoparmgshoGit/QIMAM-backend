@@ -5,6 +5,7 @@ import type { z } from 'zod';
 import { ANY_EMPLOYEE } from '../auth/permissions.js';
 import { CurrentStaff, Dashboard, Permissions, Roles, type StaffActor } from '../auth/staff.decorators.js';
 import { idSchema } from '../common/staff-api.js';
+import { MAX_TRACK_PLAN_BYTES } from '../program/track-plan-file.js';
 import {
   type ReorderTracksDto,
   reorderTracksSchema,
@@ -32,6 +33,8 @@ import {
   messageSchema,
   permissionSettingsSchema,
   pledgesSchema,
+  type SignInUpdateDto,
+  signInUpdateSchema,
   previewQuerySchema,
   reportDaysSchema,
   slugParam,
@@ -49,6 +52,7 @@ import { AdminCurriculumService } from './admin-curriculum.service.js';
 const MB = 1024 * 1024;
 const translationUpload = FileInterceptor('file', { storage: memoryStorage(), limits: { fileSize: 20 * MB, files: 1 } });
 const languageUpload = FileInterceptor('file', { storage: memoryStorage(), limits: { fileSize: 2 * MB, files: 1 } });
+const trackPlanUpload = FileInterceptor('file', { storage: memoryStorage(), limits: { fileSize: MAX_TRACK_PLAN_BYTES, files: 1 } });
 
 type UploadedDoc = { originalname: string; buffer: Buffer } | undefined;
 
@@ -99,6 +103,20 @@ export class AdminCurriculumController {
     @Body({ schema: updateTrackSchema }) body: UpdateTrackDto,
   ) {
     await this.admin.updateTrack(staff, id, body);
+  }
+
+  @Put('tracks/:id/plan-file')
+  @Permissions('tracks.manage')
+  @UseInterceptors(trackPlanUpload)
+  setTrackPlanFile(@CurrentStaff() staff: StaffActor, @Param('id', { schema: idSchema }) id: string, @UploadedFile() file: UploadedDoc) {
+    return this.admin.setTrackPlanFile(staff, id, file);
+  }
+
+  @Delete('tracks/:id/plan-file')
+  @Permissions('tracks.manage')
+  @HttpCode(204)
+  async removeTrackPlanFile(@CurrentStaff() staff: StaffActor, @Param('id', { schema: idSchema }) id: string) {
+    await this.admin.removeTrackPlanFile(staff, id);
   }
 
   @Get('gate-rules')
@@ -253,6 +271,20 @@ export class AdminCurriculumController {
   @HttpCode(204)
   async savePledges(@CurrentStaff() staff: StaffActor, @Body({ schema: pledgesSchema }) body: z.infer<typeof pledgesSchema>) {
     await this.admin.savePledges(staff, body.items);
+  }
+
+  /** Separate from the overview, which every employee may read: these are keys, one of them secret. */
+  @Get('settings/sign-in')
+  @Permissions('settings.manage')
+  signInSettings() {
+    return this.admin.signInSettings();
+  }
+
+  @Put('settings/sign-in')
+  @Permissions('settings.manage')
+  @HttpCode(204)
+  async saveSignIn(@CurrentStaff() staff: StaffActor, @Body({ schema: signInUpdateSchema }) body: SignInUpdateDto) {
+    await this.admin.saveSignIn(staff, body);
   }
 
   @Post('settings/pages')

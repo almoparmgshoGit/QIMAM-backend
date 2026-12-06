@@ -3,7 +3,9 @@ import { ConfigService } from '@nestjs/config';
 import { AccessTokenGuard } from './access-token.guard.js';
 import { AuthCleanupService } from './auth-cleanup.service.js';
 import { AuthController } from './auth.controller.js';
+import { AppleIdentity } from './apple-identity.js';
 import { AuthService } from './auth.service.js';
+import { GoogleIdentity } from './google-identity.js';
 import { OriginGuard } from './origin.guard.js';
 import { AuthenticaOtpDelivery, ConsoleOtpDelivery, OtpDelivery } from './otp-delivery.js';
 import { OtpService } from './otp.service.js';
@@ -17,6 +19,8 @@ import { TokensService } from './tokens.service.js';
   controllers: [AuthController, StaffAuthController],
   providers: [
     AuthService,
+    GoogleIdentity,
+    AppleIdentity,
     OtpService,
     TokensService,
     AccessTokenGuard,
@@ -37,6 +41,6 @@ import { TokensService } from './tokens.service.js';
       useFactory: (config: ConfigService) => (config.get('MAIL_DELIVERY') === 'smtp' ? new SmtpStaffMailer(config) : new ConsoleStaffMailer()),
     },
   ],
-  exports: [AccessTokenGuard, OriginGuard, TokensService, StaffAuthService],
+  exports: [AccessTokenGuard, OriginGuard, TokensService, StaffAuthService, AppleIdentity],
 })
 export class AuthModule {}

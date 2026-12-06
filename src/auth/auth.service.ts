@@ -7,9 +7,27 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { PlanService } from '../program/plan.service.js';
 import { SettingsService } from '../program/settings.service.js';
 import { toSection, toStabilizationStart, toTrackId } from '../users/profile.mapper.js';
-import type { CompleteRegistrationDto, RegistrationDto, RequestOtpDto, VerifyOtpDto } from './auth.schemas.js';
+import { AppleIdentity } from './apple-identity.js';
+import type {
+  AppleSignInDto,
+  CompleteRegistrationDto,
+  GoogleSignInDto,
+  RegistrationDto,
+  RequestOtpDto,
+  SocialRegistrationDto,
+  VerifyOtpDto,
+} from './auth.schemas.js';
+import { GoogleIdentity } from './google-identity.js';
 import { OtpService } from './otp.service.js';
-import { TokensService } from './tokens.service.js';
+import { type SocialIdentity, TokensService } from './tokens.service.js';
+
+/** How a new student proves who she is: a verified number, or a Google or Apple account. */
+type Identity = { phone: string } | { social: SocialIdentity };
+
+const accountOf = (identity: SocialIdentity) =>
+  identity.provider === 'google' ? { googleSub: identity.sub } : { appleSub: identity.sub };
+
+const SIGN_IN_SELECT = { id: true, role: true, status: true } as const;
 
 const CONSENTS: ConsentType[] = ['TERMS_AND_PRIVACY', 'PLAN_PLEDGE', 'SERIOUSNESS_PLEDGE'];
 
@@ -31,6 +49,8 @@ export class AuthService {
     private readonly tokens: TokensService,
     private readonly settings: SettingsService,
     private readonly plans: PlanService,
+    private readonly google: GoogleIdentity,
+    private readonly apple: AppleIdentity,
   ) {}
 
   requestOtp({ phone, purpose }: RequestOtpDto): Promise<void> {
@@ -44,7 +64,7 @@ export class AuthService {
     let user = await this.prisma.user.findUnique({ where: { phone }, select: { id: true, role: true, status: true } });
 
     // The code proves the number is theirs. An existing account signs in, and registration data never overwrites it.
-    if (!user && registration) user = await this.createStudent(phone, registration);
+    if (!user && registration) user = await this.createStudent({ phone }, registration);
     if (!user) return { registrationToken: await this.tokens.issueRegistrationToken(phone) };
 
     return this.signIn(user);
@@ -57,9 +77,73 @@ export class AuthService {
     const existing = await this.prisma.user.count({ where: { phone } });
     if (existing > 0) throw new ApiError(409, 'already_registered');
 
-    const user = await this.createStudent(phone, registration);
+    const user = await this.createStudent({ phone }, registration);
     if (!user) throw new ApiError(409, 'already_registered');
     return this.signIn(user);
+  }
+
+  /** Google has verified the account, so no code is sent. */
+  async googleSignIn({ idToken }: GoogleSignInDto) {
+    const google = await this.google.verify(idToken);
+    const identity: SocialIdentity = { provider: 'google', sub: google.sub, email: google.email, picture: google.picture, clientId: null };
+    return this.socialSignIn(identity, google.name);
+  }
+
+  /** Apple has verified the account, so no code is sent. */
+  async appleSignIn({ idToken, authorizationCode, fullName }: AppleSignInDto) {
+    const apple = await this.apple.verify(idToken);
+    const identity: SocialIdentity = { provider: 'apple', sub: apple.sub, email: apple.email, picture: null, clientId: apple.clientId };
+    return this.socialSignIn(identity, fullName || null, authorizationCode);
+  }
+
+  /** Creates the account of a Google or Apple account that had none. An existing one is never overwritten. */
+  async completeSocialRegistration({ signupToken, authorizationCode, ...registration }: SocialRegistrationDto) {
+    const identity = await this.tokens.verifySignupToken(signupToken);
+    const existing = await this.prisma.user.count({ where: accountOf(identity) });
+    if (existing > 0) throw new ApiError(409, 'already_registered');
+
+    const user = await this.createStudent({ social: identity }, registration);
+    if (!user) throw new ApiError(409, 'already_registered');
+    if (authorizationCode) await this.keepAppleLink(user.id, identity, authorizationCode);
+    return this.signIn(user);
+  }
+
+  /**
+   * An account found by its Google or Apple id signs in. A new one gets back what the provider gave, to fill the form,
+   * and a sign-up token to finish with.
+   */
+  private async socialSignIn(identity: SocialIdentity, name: string | null, authorizationCode?: string) {
+    const user = await this.prisma.user.findUnique({
+      where: accountOf(identity),
+      select: { ...SIGN_IN_SELECT, appleRefreshToken: true },
+    });
+    if (!user) {
+      return {
+        needsRegistration: true,
+        profile: { name, email: identity.email, picture: identity.picture },
+        signupToken: await this.tokens.issueSignupToken(identity),
+      };
+    }
+
+    if (user.role === 'STUDENT' && user.status === 'ACTIVE') {
+      // The picture follows the Google account. The name does not: the student or the administration may have corrected it.
+      if (identity.picture) await this.prisma.user.update({ where: { id: user.id }, data: { avatarUrl: identity.picture } });
+      // A link to Apple not kept at sign-up, such as when the key was entered later, is kept now.
+      if (authorizationCode && !user.appleRefreshToken) await this.keepAppleLink(user.id, identity, authorizationCode);
+    }
+    return this.signIn(user);
+  }
+
+  /** Keeps what revoking the account's link to Apple needs. Best effort: sign-in never waits on it to succeed. */
+  private async keepAppleLink(userId: string, identity: SocialIdentity, authorizationCode: string): Promise<void> {
+    if (identity.provider !== 'apple' || !identity.clientId) return;
+    const refreshToken = await this.apple.exchangeCode(authorizationCode, identity.clientId);
+    if (refreshToken) {
+      await this.prisma.user.update({
+        where: { id: userId },
+        data: { appleRefreshToken: refreshToken, appleClientId: identity.clientId },
+      });
+    }
   }
 
   private async signIn(user: { id: string; role: Role; status: AccountStatus }) {
@@ -72,8 +156,12 @@ export class AuthService {
     return pair;
   }
 
-  private async createStudent(phone: string, registration: RegistrationDto) {
-    const select = { id: true, role: true, status: true } as const;
+  private async createStudent(identity: Identity, registration: RegistrationDto) {
+    const select = SIGN_IN_SELECT;
+    const who =
+      'phone' in identity
+        ? { phone: identity.phone }
+        : { ...accountOf(identity.social), contactEmail: identity.social.email, avatarUrl: identity.social.picture };
     const section = toSection(registration.section);
     // A new student has no track until the admission test. An old copy of the app still sends one.
     let template: { id: string } | null = null;
@@ -93,7 +181,7 @@ export class AuthService {
       const user = await this.prisma.$transaction(async (tx) => {
         const created = await tx.user.create({
           data: {
-            phone,
+            ...who,
             fullName: registration.fullName,
             country: registration.country,
             region: registration.region ?? null,
@@ -118,9 +206,10 @@ export class AuthService {
       await this.plans.startPlan(user.id);
       return user;
     } catch (error) {
-      // Two registrations for one number at the same moment: the phone's unique rule lets one through.
+      // Two registrations for one number or one Google or Apple account at the same moment: the unique rule lets one through.
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
-        return this.prisma.user.findUnique({ where: { phone }, select });
+        const where = 'phone' in identity ? { phone: identity.phone } : accountOf(identity.social);
+        return this.prisma.user.findUnique({ where, select });
       }
       throw error;
     }

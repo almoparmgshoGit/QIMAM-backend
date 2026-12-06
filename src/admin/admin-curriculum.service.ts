@@ -1,10 +1,11 @@
 import { placeChanges, TRACK_ORDER } from '../common/ordering.js';
 import { Injectable } from '@nestjs/common';
 import { parse as parseCsv } from 'csv-parse/sync';
-import { randomBytes, randomInt } from 'node:crypto';
+import { createPrivateKey, randomBytes, randomInt } from 'node:crypto';
 import { basename } from 'node:path';
 import { z } from 'zod';
 import type { StaffActor } from '../auth/staff.decorators.js';
+import type { SignInUpdateDto } from './admin-curriculum.schemas.js';
 import { ApiError } from '../common/api-error.js';
 import { randomId } from '../common/ids.js';
 import { ATTENDANCE_DAY, attendanceRate, pageArgs, riyadhDate, riyadhDayStart } from '../common/staff-api.js';
@@ -18,6 +19,8 @@ import { buildUnits, DAY_MS, DEFAULT_WIRD_STEPS } from '../program/plan-engine.j
 import { scopeLabel, surahOrderFor } from '../program/scope.js';
 import { PlanService } from '../program/plan.service.js';
 import { type SettingKey, SettingsService, type SettingValue } from '../program/settings.service.js';
+import { assertPdf, trackPlanUrl } from '../program/track-plan-file.js';
+import { filePaths, StorageService } from '../storage/storage.service.js';
 import { announcementStatus } from '../supervisor/supervisor-program.service.js';
 import {
   dailyAmountIsValid,
@@ -65,6 +68,7 @@ export class AdminCurriculumService {
     private readonly settings: SettingsService,
     private readonly notifications: NotificationsService,
     private readonly plans: PlanService,
+    private readonly storage: StorageService,
   ) {}
 
   // ---------- Tracks ----------
@@ -86,6 +90,7 @@ export class AdminCurriculumService {
         reviewPassScore: reviewPassScore === null ? null : Number(reviewPassScore),
         scopeLabel: track.kind !== 'CORRECTION' ? scopeLabel(track.memorizationOrder, track.juzFrom, track.juzTo, track.selectedSurahs, track.startSurah) : null,
         reviewDays: [0, 1, 2, 3, 4, 5, 6].filter((day) => !track.wirdDays.includes(day)),
+        planFileUrl: trackPlanUrl(track),
         enrollment: {
           total: rows.reduce((sum, row) => sum + row._count, 0),
           women: rows.find((row) => row.section === 'WOMEN')?._count ?? 0,
@@ -205,6 +210,24 @@ export class AdminCurriculumService {
       { timeout: 60_000 },
     );
     await this.audit.record(admin, 'track.update', { type: 'track', id }, { active: dto.active ?? null });
+  }
+
+  /** The track's plan as a PDF, replacing any earlier one. Visitors choosing a track and its students open it. */
+  async setTrackPlanFile(admin: StaffActor, id: string, file: { buffer: Buffer } | undefined) {
+    const data = assertPdf(file);
+    const found = await this.prisma.trackTemplate.count({ where: { id } });
+    if (found === 0) throw notFound();
+    await this.storage.write(filePaths.trackPlan(id), data);
+    const track = await this.prisma.trackTemplate.update({ where: { id }, data: { planFileAt: new Date() }, select: { id: true, planFileAt: true } });
+    await this.audit.record(admin, 'track.plan_file', { type: 'track', id });
+    return { planFileUrl: trackPlanUrl(track) };
+  }
+
+  async removeTrackPlanFile(admin: StaffActor, id: string): Promise<void> {
+    const { count } = await this.prisma.trackTemplate.updateMany({ where: { id }, data: { planFileAt: null } });
+    if (count !== 1) throw notFound();
+    await this.storage.remove(filePaths.trackPlan(id));
+    await this.audit.record(admin, 'track.plan_file_remove', { type: 'track', id });
   }
 
   // ---------- Gate rules ----------
@@ -413,6 +436,29 @@ export class AdminCurriculumService {
   async saveSetting<K extends SettingKey>(admin: StaffActor, key: K, value: SettingValue<K>): Promise<void> {
     await this.settings.set(key, value);
     await this.audit.record(admin, 'settings.update', { type: 'setting', id: key }, { ...(value as object) });
+  }
+
+  /** The sign-in keys, with Apple's private key replaced by whether one is stored. */
+  async signInSettings() {
+    const { google, apple } = await this.settings.get('signIn');
+    const { privateKey, ...rest } = apple;
+    return { google, apple: { ...rest, privateKeySet: privateKey !== null } };
+  }
+
+  async saveSignIn(admin: StaffActor, dto: SignInUpdateDto): Promise<void> {
+    const current = await this.settings.get('signIn');
+    const privateKey = dto.apple.privateKey === undefined ? current.apple.privateKey : dto.apple.privateKey || null;
+    if (privateKey && !isApplePrivateKey(privateKey)) throw new ApiError(400, 'invalid_apple_key');
+    // Turned on without what it needs, the button would show and every sign-in fail.
+    if (dto.google.enabled && !dto.google.webClientId) throw new ApiError(400, 'google_keys_missing');
+    if (dto.apple.enabled && Boolean(dto.apple.teamId) !== Boolean(dto.apple.keyId)) throw new ApiError(400, 'apple_keys_incomplete');
+
+    await this.settings.set('signIn', { google: dto.google, apple: { ...dto.apple, privateKey } });
+    // The key itself never goes to the audit log.
+    await this.audit.record(admin, 'settings.update', { type: 'setting', id: 'signIn' }, {
+      google: dto.google,
+      apple: { ...dto.apple, privateKey: privateKey ? 'stored' : null },
+    });
   }
 
   /** New wording is a new version, so what each student agreed to stays on record. */
@@ -912,5 +958,14 @@ export class AdminCurriculumService {
       }),
       activity: { newStudents, activeStudents, wirdUnits, tasksAssigned, tasksCompleted, reflections, certificates, completedTracks, announcements },
     };
+  }
+}
+
+/** An Apple .p8 key: an elliptic-curve private key in PEM form. */
+function isApplePrivateKey(pem: string): boolean {
+  try {
+    return createPrivateKey(pem).asymmetricKeyType === 'ec';
+  } catch {
+    return false;
   }
 }

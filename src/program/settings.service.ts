@@ -67,6 +67,36 @@ export const stageExamSettingsSchema = z.strictObject({
   passScore: z.number().min(0).max(10).default(7),
 });
 
+const googleClientId = z.string().trim().regex(/^[0-9]+-[a-z0-9]+.apps.googleusercontent.com$/, 'not a Google OAuth client id');
+const appleId = z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9.-]{1,154}$/, 'not an Apple identifier');
+const appleTenChars = z.string().trim().regex(/^[A-Z0-9]{10}$/, 'must be 10 capital letters or digits');
+
+/**
+ * How students may sign in besides a phone number, with the keys each one needs. The administration fills these in,
+ * so no server restart is needed. apple.privateKey is a secret: it is never sent back to the dashboard.
+ */
+export const signInSettingsSchema = z.strictObject({
+  google: z.strictObject({
+    enabled: z.boolean(),
+    /** The Web client: the website signs in with it, and the app asks Google for tokens addressed to it. */
+    webClientId: googleClientId.nullable(),
+    /** The iOS client, which the iPhone app signs in with. */
+    iosClientId: googleClientId.nullable(),
+  }),
+  apple: z.strictObject({
+    enabled: z.boolean(),
+    /** The iPhone app's bundle id: Apple addresses the app's tokens to it. */
+    bundleId: appleId,
+    /** The Services ID the website signs in with. Without it, Apple sign-in is offered in the app only. */
+    servicesId: appleId.nullable(),
+    /** With the key below, lets the server revoke a deleted account's link to Apple. */
+    teamId: appleTenChars.nullable(),
+    keyId: appleTenChars.nullable(),
+    /** The .p8 key's PEM text. Secret. */
+    privateKey: z.string().max(4000).nullable(),
+  }),
+});
+
 const SCHEMAS = {
   gate: gateSettingsSchema,
   features: featureSettingsSchema,
@@ -74,6 +104,7 @@ const SCHEMAS = {
   pledges: pledgeSettingsSchema,
   admission: admissionSettingsSchema,
   stageExam: stageExamSettingsSchema,
+  signIn: signInSettingsSchema,
 } as const;
 
 type Schemas = typeof SCHEMAS;
@@ -91,6 +122,10 @@ const DEFAULTS: { [K in SettingKey]: SettingValue<K> } = {
     deductions: { HIFZ: 1, PROMPT: 0.5, HESITATION: 0.25, TAJWEED: 0.25 },
     minSurahs: 3,
     passScore: 7,
+  },
+  signIn: {
+    google: { enabled: false, webClientId: null, iosClientId: null },
+    apple: { enabled: false, bundleId: 'com.qimam.quran', servicesId: null, teamId: null, keyId: null, privateKey: null },
   },
   pledges: {
     version: 1,

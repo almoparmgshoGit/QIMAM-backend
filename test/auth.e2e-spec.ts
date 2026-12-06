@@ -3,7 +3,8 @@ import 'dotenv/config';
 import { SignJWT, UnsecuredJWT } from 'jose';
 import { createTestApp, newPhone, passCooldown, register, REGISTRATION, type TestApp } from './helpers.js';
 
-const WRONG_CODE = '000000';
+// Codes are 4 digits. A real one matches this 1 time in 10,000.
+const WRONG_CODE = '0000';
 const signingKey = () => createPrivateKey(Buffer.from(process.env.JWT_PRIVATE_KEY_BASE64 ?? '', 'base64').toString());
 
 describe('auth', () => {
@@ -485,7 +486,10 @@ describe('auth', () => {
       const { accessToken } = await register(t);
       const { body } = await me(accessToken).expect(200);
       expect(Object.keys(body as object).sort()).toEqual(
-        ['admission', 'ageBand', 'country', 'hasCircle', 'id', 'name', 'phone', 'preferences', 'trackId', 'trackStart'].sort(),
+        [
+          'admission', 'ageBand', 'avatarUrl', 'city', 'country', 'email', 'guideRead', 'hasCircle', 'id', 'name', 'phone',
+          'preferences', 'region', 'section', 'trackId', 'trackStart',
+        ].sort(),
       );
     });
   });
@@ -572,8 +576,8 @@ describe('auth', () => {
     });
 
     it('rejects a code in the wrong shape', async () => {
-      await verify(newPhone(), '12a456').expect(400);
-      await verify(newPhone(), '1234').expect(400);
+      await verify(newPhone(), '12a4').expect(400);
+      await verify(newPhone(), '123456').expect(400);
     });
 
     it('does not expose unknown routes or methods', async () => {

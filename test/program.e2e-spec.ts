@@ -455,6 +455,29 @@ describe('program', () => {
       await admin.put('/v1/admin/tracks/order').send({ trackIds: before.map(({ id }) => id) }).expect(204);
     });
 
+    it('serves the plan the administration uploaded as a PDF to anyone choosing a track', async () => {
+      const { id } = (await admin.post('/v1/admin/tracks').send({ kind: 'CORRECTION', name: 'خطة', audience: 'x', durationMonths: 3, focus: 'x', sessionsPerWeek: 2, application: 'x' }).expect(201)).body as { id: string };
+      const pdf = Buffer.from('%PDF-1.4\n%%EOF\n');
+
+      // Only a PDF is taken.
+      expect((await admin.put(`/v1/admin/tracks/${id}/plan-file`).attach('file', Buffer.from('not a pdf'), 'plan.pdf').expect(400)).body).toMatchObject({ code: 'invalid_pdf' });
+
+      const { planFileUrl } = (await admin.put(`/v1/admin/tracks/${id}/plan-file`).attach('file', pdf, 'plan.pdf').expect(200)).body as { planFileUrl: string };
+      expect(planFileUrl).toMatch(new RegExp(`^/track-plans/${id}\\?v=\\d+$`));
+      const shown = ((await admin.get('/v1/admin/tracks').expect(200)).body as { id: string; planFileUrl: string | null }[]).find((track) => track.id === id);
+      expect(shown?.planFileUrl).toBe(planFileUrl);
+      expect(((await t.http().get('/v1/tracks').expect(200)).body as { name: string; planFileUrl: string | null }[]).find(({ name }) => name === 'خطة')?.planFileUrl).toBe(planFileUrl);
+
+      // No account is needed to read it.
+      const served = await t.http().get(`/v1${planFileUrl}`).buffer(true).expect(200);
+      expect(served.headers['content-type']).toBe('application/pdf');
+      expect(Buffer.from(served.body as Buffer).equals(pdf)).toBe(true);
+
+      await admin.delete(`/v1/admin/tracks/${id}/plan-file`).expect(204);
+      await t.http().get(`/v1${planFileUrl}`).expect(404);
+      expect(((await admin.get('/v1/admin/tracks').expect(200)).body as { id: string; planFileUrl: string | null }[]).find((track) => track.id === id)?.planFileUrl).toBeNull();
+    });
+
     it('keeps each kind\'s fields apart', async () => {
       const { id } = (await admin.post('/v1/admin/tracks').send({ kind: 'CORRECTION', name: 'x', audience: 'x', durationMonths: 3, focus: 'x', sessionsPerWeek: 2, application: 'x' }).expect(201)).body as { id: string };
       expect((await admin.patch(`/v1/admin/tracks/${id}`).send({ dailyUnit: 'PAGE' }).expect(400)).body).toMatchObject({ code: 'field_not_for_this_track' });
