@@ -714,8 +714,24 @@ export class AdminCurriculumService {
     const thisMonth = new Date(Date.UTC(dayStart.getUTCFullYear(), dayStart.getUTCMonth(), 1));
     const lastMonth = new Date(Date.UTC(dayStart.getUTCFullYear(), dayStart.getUTCMonth() - 1, 1));
     const student = { role: 'STUDENT' as const };
+    // The same students as the list's "awaiting assignment" filter and the supervisor's distribution board.
+    const awaitingAssignmentWhere = { ...student, status: 'ACTIVE' as const, admissionStatus: 'ACCEPTED' as const, memberships: { none: { leftAt: null } } };
+    // Registered and not yet decided: waiting for the admission test or its result.
+    const awaitingAdmissionWhere = { ...student, status: 'ACTIVE' as const, admissionStatus: 'PENDING' as const };
 
-    const [students, newThisMonth, newLastMonth, circles, teachers, byCountry, byTrack, tracks, plans] = await Promise.all([
+    const [
+      students,
+      newThisMonth,
+      newLastMonth,
+      circles,
+      teachers,
+      byCountry,
+      byTrack,
+      tracks,
+      plans,
+      awaitingAssignmentByTrack,
+      awaitingAdmissionByTrack,
+    ] = await Promise.all([
       this.prisma.user.count({ where: student }),
       this.prisma.user.count({ where: { ...student, createdAt: { gte: thisMonth } } }),
       this.prisma.user.count({ where: { ...student, createdAt: { gte: lastMonth, lt: thisMonth } } }),
@@ -725,7 +741,12 @@ export class AdminCurriculumService {
       this.prisma.user.groupBy({ by: ['trackTemplateId'], where: student, _count: true }),
       this.prisma.trackTemplate.findMany({ orderBy: TRACK_ORDER, select: { id: true, name: true, kind: true } }),
       this.prisma.studentPlan.findMany({ select: { studentId: true } }),
+      this.prisma.user.groupBy({ by: ['trackTemplateId'], where: awaitingAssignmentWhere, _count: true }),
+      this.prisma.user.groupBy({ by: ['trackTemplateId'], where: awaitingAdmissionWhere, _count: true }),
     ]);
+    const countFor = (rows: { trackTemplateId: string | null; _count: number }[], trackId: string) =>
+      rows.find((row) => row.trackTemplateId === trackId)?._count ?? 0;
+    const total = (rows: { _count: number }[]) => rows.reduce((sum, row) => sum + row._count, 0);
 
     const summaries = await this.plans.summaries(plans.map(({ studentId }) => studentId));
     const commitments = [...summaries.values()].flatMap(({ commitment }) => (commitment === null ? [] : [commitment]));
@@ -737,16 +758,20 @@ export class AdminCurriculumService {
         newRegistrationsChange: newThisMonth - newLastMonth,
         circles,
         teachers,
+        awaitingAssignment: total(awaitingAssignmentByTrack),
+        awaitingAdmission: total(awaitingAdmissionByTrack),
         commitment: commitments.length === 0 ? null : Math.round(commitments.reduce((sum, value) => sum + value, 0) / commitments.length),
       },
       byCountry: byCountry.map((row) => ({ country: row.country, students: row._count })),
       byTrack: tracks.map((track) => {
-        const count = byTrack.find((row) => row.trackTemplateId === track.id)?._count ?? 0;
+        const count = countFor(byTrack, track.id);
         return {
           id: track.id,
           name: track.name,
           kind: track.kind,
           students: count,
+          awaitingAssignment: countFor(awaitingAssignmentByTrack, track.id),
+          awaitingAdmission: countFor(awaitingAdmissionByTrack, track.id),
           share: students === 0 ? 0 : Math.round((count / students) * 100),
         };
       }),
