@@ -8,12 +8,14 @@ export const createCircleSchema = z.strictObject({
   teacherId: idSchema,
   trackId: idSchema,
   capacity: capacity.optional(),
+  /** حلقة إسماع. False leaves the session step out of its students' wird. */
+  hasRecitation: z.boolean().optional(),
 });
 export type CreateCircleDto = z.infer<typeof createCircleSchema>;
 
 export const updateCircleSchema = z
   // A supervisor's circle always has a teacher: without one it would leave her oversight.
-  .strictObject({ name: textField(80).optional(), teacherId: idSchema.optional(), capacity: capacity.optional() })
+  .strictObject({ name: textField(80).optional(), teacherId: idSchema.optional(), capacity: capacity.optional(), hasRecitation: z.boolean().optional() })
   .refine((value) => Object.keys(value).length > 0, 'nothing to update');
 export type UpdateCircleDto = z.infer<typeof updateCircleSchema>;
 

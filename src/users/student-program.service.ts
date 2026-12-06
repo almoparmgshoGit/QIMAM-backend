@@ -336,13 +336,14 @@ export class StudentProgramService {
 
   /** Public settings the app reads at launch, with no account needed. */
   async appConfig() {
-    const [features, pledges, pages, packs, translations, signIn] = await Promise.all([
+    const [features, pledges, pages, packs, translations, signIn, contact] = await Promise.all([
       this.settings.get('features'),
       this.settings.get('pledges'),
       this.prisma.infoPage.findMany({ select: { slug: true, title: true, body: true } }),
       this.prisma.languagePack.findMany({ select: { code: true, updatedAt: true } }),
       this.prisma.translation.findMany({ where: { status: 'APPROVED' }, select: { id: true, language: true, source: true, updatedAt: true } }),
       this.settings.get('signIn'),
+      this.settings.get('contact'),
     ]);
     const { google, apple } = signIn;
     return {
@@ -362,6 +363,8 @@ export class StudentProgramService {
         google: google.enabled && google.webClientId ? { webClientId: google.webClientId, iosClientId: google.iosClientId } : null,
         apple: apple.enabled ? { servicesId: apple.servicesId } : null,
       },
+      /** The platform's phone, WhatsApp and email beside «contact support». Null hides each one. */
+      contact,
     };
   }
 

@@ -302,7 +302,8 @@ export class AdminCurriculumService {
   }
 
   async saveTadabbur(admin: StaffActor, surah: number, { tasks, ...content }: TadabburDto) {
-    if (content.published && (tasks.length === 0 || !content.link)) throw new ApiError(400, 'incomplete_content');
+    // The lesson itself is scheduled per track now, so a published surah needs only its tasks.
+    if (content.published && tasks.length === 0) throw new ApiError(400, 'incomplete_content');
 
     await this.prisma.$transaction(async (tx) => {
       await tx.surahTadabbur.upsert({ where: { surah }, create: { surah, ...content }, update: content });
@@ -421,16 +422,17 @@ export class AdminCurriculumService {
   // ---------- Settings ----------
 
   async settingsOverview() {
-    const [features, permissions, pledges, admission, stageExam, pages, packs] = await Promise.all([
+    const [features, permissions, pledges, admission, stageExam, contact, pages, packs] = await Promise.all([
       this.settings.get('features'),
       this.settings.get('permissions'),
       this.settings.get('pledges'),
       this.settings.get('admission'),
       this.settings.get('stageExam'),
+      this.settings.get('contact'),
       this.prisma.infoPage.findMany({ orderBy: { slug: 'asc' } }),
       this.prisma.languagePack.findMany({ select: { code: true, updatedAt: true } }),
     ]);
-    return { features, permissions, pledges, admission, stageExam, pages, languagePacks: packs };
+    return { features, permissions, pledges, admission, stageExam, contact, pages, languagePacks: packs };
   }
 
   async saveSetting<K extends SettingKey>(admin: StaffActor, key: K, value: SettingValue<K>): Promise<void> {

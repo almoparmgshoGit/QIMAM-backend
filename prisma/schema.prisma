@@ -321,6 +321,20 @@ enum TransferStatus {
   CANCELLED
 }
 
+enum TadabburLessonMode {
+  /// A group voice room in the app, on LiveKit. Attendance is taken from who joined.
+  LIVE
+  /// An outside meeting link, such as Zoom. Students declare they attended and the lesson's staff confirm it.
+  LINK
+}
+
+enum TadabburLessonStatus {
+  SCHEDULED
+  LIVE
+  ENDED
+  CANCELLED
+}
+
 enum AnnouncementScope {
   ALL
   SCOPE
@@ -382,61 +396,66 @@ model User {
   createdAt          DateTime            @default(now()) @map("created_at") @db.Timestamptz
   updatedAt          DateTime            @updatedAt @map("updated_at") @db.Timestamptz
 
-  supervisor              User?                    @relation("TeacherSupervisor", fields: [supervisorId], references: [id], onDelete: SetNull)
-  supervisedTeachers      User[]                   @relation("TeacherSupervisor")
-  rank                    StaffRank?               @relation(fields: [rankId], references: [id], onDelete: Restrict)
-  trackTemplate           TrackTemplate?           @relation(fields: [trackTemplateId], references: [id], onDelete: SetNull)
+  supervisor              User?                      @relation("TeacherSupervisor", fields: [supervisorId], references: [id], onDelete: SetNull)
+  supervisedTeachers      User[]                     @relation("TeacherSupervisor")
+  rank                    StaffRank?                 @relation(fields: [rankId], references: [id], onDelete: Restrict)
+  trackTemplate           TrackTemplate?             @relation(fields: [trackTemplateId], references: [id], onDelete: SetNull)
   plan                    StudentPlan?
   dayCompletions          DayCompletion[]
   reflections             TadabburReflection[]
-  gates                   SurahGate[]              @relation("GateStudent")
-  gatesDecided            SurahGate[]              @relation("GateDecider")
-  skipRequests            SkipRequest[]            @relation("SkipStudent")
-  skipsDecided            SkipRequest[]            @relation("SkipDecider")
-  trackChanges            TrackChangeRequest[]     @relation("TrackChangeStudent")
-  trackChangesDecided     TrackChangeRequest[]     @relation("TrackChangeDecider")
-  gateExceptions          GateException[]          @relation("ExceptionStudent")
-  exceptionsCreated       GateException[]          @relation("ExceptionCreator")
-  stageExams              StageExam[]              @relation("ExamStudent")
-  examsGiven              StageExam[]              @relation("ExamTeacher")
+  gates                   SurahGate[]                @relation("GateStudent")
+  gatesDecided            SurahGate[]                @relation("GateDecider")
+  skipRequests            SkipRequest[]              @relation("SkipStudent")
+  skipsDecided            SkipRequest[]              @relation("SkipDecider")
+  trackChanges            TrackChangeRequest[]       @relation("TrackChangeStudent")
+  trackChangesDecided     TrackChangeRequest[]       @relation("TrackChangeDecider")
+  gateExceptions          GateException[]            @relation("ExceptionStudent")
+  exceptionsCreated       GateException[]            @relation("ExceptionCreator")
+  stageExams              StageExam[]                @relation("ExamStudent")
+  examsGiven              StageExam[]                @relation("ExamTeacher")
   practicalsDone          PracticalCompletion[]
   notifications           Notification[]
-  teacherIncentives       TeacherIncentive[]       @relation("TeacherIncentives")
+  teacherIncentives       TeacherIncentive[]         @relation("TeacherIncentives")
   staffCredential         StaffCredential?
   staffTokens             StaffSecurityToken[]
   consents                UserConsent[]
   refreshTokens           RefreshToken[]
   notificationPrefs       NotificationPreference[]
   pushDevices             PushDevice[]
-  taughtCircles           Circle[]                 @relation("CircleTeacher")
+  taughtCircles           Circle[]                   @relation("CircleTeacher")
   memberships             CircleMembership[]
-  createdTasks            Task[]                   @relation("TaskCreator")
-  assignedTasks           Task[]                   @relation("TaskStudent")
-  transfers               TransferRequest[]        @relation("TransferStudent")
-  transfersRequested      TransferRequest[]        @relation("TransferRequester")
+  createdTasks            Task[]                     @relation("TaskCreator")
+  assignedTasks           Task[]                     @relation("TaskStudent")
+  transfers               TransferRequest[]          @relation("TransferStudent")
+  transfersRequested      TransferRequest[]          @relation("TransferRequester")
   taskCompletions         TaskCompletion[]
-  evaluationsGiven        Evaluation[]             @relation("EvaluationTeacher")
-  evaluationsGot          Evaluation[]             @relation("EvaluationStudent")
-  sessionsTaught          LiveSession[]            @relation("SessionTeacher")
-  sessionsAttended        LiveSession[]            @relation("SessionStudent")
-  ismaTurns               IsmaTurn[]               @relation("IsmaTurnStudent")
-  absenceWarnings         AbsenceWarning[]         @relation("WarningStudent")
-  warningsIssued          AbsenceWarning[]         @relation("WarningIssuer")
-  announcements           Announcement[]           @relation("AnnouncementAuthor")
-  supervisorAnnouncements Announcement[]           @relation("AnnouncementSupervisor")
-  badges                  StudentBadge[]           @relation("BadgeStudent")
-  badgesAwarded           StudentBadge[]           @relation("BadgeAwarder")
-  admissionTests          AdmissionTest[]          @relation("AdmissionTestStudent")
-  admissionsTesting       AdmissionTest[]          @relation("AdmissionTestTeacher")
+  evaluationsGiven        Evaluation[]               @relation("EvaluationTeacher")
+  evaluationsGot          Evaluation[]               @relation("EvaluationStudent")
+  sessionsTaught          LiveSession[]              @relation("SessionTeacher")
+  sessionsAttended        LiveSession[]              @relation("SessionStudent")
+  ismaTurns               IsmaTurn[]                 @relation("IsmaTurnStudent")
+  absenceWarnings         AbsenceWarning[]           @relation("WarningStudent")
+  warningsIssued          AbsenceWarning[]           @relation("WarningIssuer")
+  announcements           Announcement[]             @relation("AnnouncementAuthor")
+  supervisorAnnouncements Announcement[]             @relation("AnnouncementSupervisor")
+  badges                  StudentBadge[]             @relation("BadgeStudent")
+  badgesAwarded           StudentBadge[]             @relation("BadgeAwarder")
+  admissionTests          AdmissionTest[]            @relation("AdmissionTestStudent")
+  admissionsTesting       AdmissionTest[]            @relation("AdmissionTestTeacher")
   admissionSlots          AdmissionSlot[]
-  stageSessions           StageExamSession[]       @relation("StageSessionStudent")
-  stageSessionsExamining  StageExamSession[]       @relation("StageSessionExaminer")
-  certificates            IssuedCertificate[]      @relation("CertificateStudent")
-  certificatesIssued      IssuedCertificate[]      @relation("CertificateIssuer")
+  stageSessions           StageExamSession[]         @relation("StageSessionStudent")
+  stageSessionsExamining  StageExamSession[]         @relation("StageSessionExaminer")
+  certificates            IssuedCertificate[]        @relation("CertificateStudent")
+  certificatesIssued      IssuedCertificate[]        @relation("CertificateIssuer")
   recordings              RecitationRecording[]
-  supportTickets          SupportTicket[]          @relation("SupportRequester")
-  supportAssigned         SupportTicket[]          @relation("SupportAssignee")
-  supportMessages         SupportMessage[]         @relation("SupportMessageAuthor")
+  supportTickets          SupportTicket[]            @relation("SupportRequester")
+  supportAssigned         SupportTicket[]            @relation("SupportAssignee")
+  supportMessages         SupportMessage[]           @relation("SupportMessageAuthor")
+  weekPlansUploaded       WeekPlanImage[]            @relation("WeekPlanUploader")
+  lessonsGiven            TadabburLesson[]           @relation("LessonSheikh")
+  lessonsCreated          TadabburLesson[]           @relation("LessonCreator")
+  lessonsHosting          TadabburLessonHost[]
+  lessonAttendance        TadabburLessonAttendance[] @relation("LessonAttendee")
 
   @@index([role, status])
   @@index([admissionStatus])
@@ -587,6 +606,9 @@ model Circle {
   honoredMonth    String?   @map("honored_month") @db.VarChar(7)
   /// Where the supervisor placed this circle on the distribution board. Null sorts last, oldest first.
   position        Int?
+  /// حلقة إسماع: false leaves the session step out of its students' wird, as a track without recitation does,
+  /// and the circle then takes no isma sessions, voice sessions or recordings.
+  hasRecitation   Boolean   @default(true) @map("has_recitation")
   /// RESTRICT: a teacher's circles must be reassigned before the account can be deleted.
   teacherId       String?   @map("teacher_id") @db.VarChar(32)
   archivedAt      DateTime? @map("archived_at") @db.Timestamptz
@@ -607,6 +629,7 @@ model Circle {
   transfersTo   TransferRequest[]     @relation("TransferTo")
   trackChanges  TrackChangeRequest[]
   recordings    RecitationRecording[]
+  weekPlans     WeekPlanImage[]
 
   @@index([teacherId])
   @@map("circles")
@@ -1094,11 +1117,15 @@ model TrackTemplate {
   /// When the administration last uploaded the track's plan as a PDF, shown to anyone choosing a track and to its
   /// students. The file is in the uploads folder. Null while there is none.
   planFileAt        DateTime?         @map("plan_file_at") @db.Timestamptz
+  /// Whether the teachers of this track's circles may upload a picture of each week's plan, which their students see
+  /// with their weekly plan. Off by default.
+  teacherWeekPlans  Boolean           @default(false) @map("teacher_week_plans")
   createdAt         DateTime          @default(now()) @map("created_at") @db.Timestamptz
   updatedAt         DateTime          @updatedAt @map("updated_at") @db.Timestamptz
 
   students        User[]
   circles         Circle[]
+  tadabburLessons TadabburLesson[]
   plans           StudentPlan[]
   announcements   Announcement[]
   certificates    CertificateTemplate[]
@@ -1112,31 +1139,31 @@ model TrackTemplate {
 
 /// A student's place in a track. The schedule itself is computed, not stored.
 model StudentPlan {
-  id             String     @id @default(nanoid(32)) @db.VarChar(32)
-  studentId      String     @unique @map("student_id") @db.VarChar(32)
-  templateId     String     @map("template_id") @db.VarChar(32)
-  status         PlanStatus @default(ACTIVE)
-  startOn        DateTime   @map("start_on") @db.Date
+  id               String     @id @default(nanoid(32)) @db.VarChar(32)
+  studentId        String     @unique @map("student_id") @db.VarChar(32)
+  templateId       String     @map("template_id") @db.VarChar(32)
+  status           PlanStatus @default(ACTIVE)
+  startOn          DateTime   @map("start_on") @db.Date
   /// Surah numbers in this student's own order, fixed when the plan starts.
-  surahOrder     Int[]      @map("surah_order")
+  surahOrder       Int[]      @map("surah_order")
   /// The first and last page memorized, from the track's juz' range when the plan starts. Empty for the whole Quran.
-  pageRange      Int[]      @default([]) @map("page_range")
+  pageRange        Int[]      @default([]) @map("page_range")
   /// How many units are done. The next one to memorize has this index.
-  completedUnits Int        @default(0) @map("completed_units")
+  completedUnits   Int        @default(0) @map("completed_units")
   /// Units the administration counted as done when it set where the student is, such as memorization from before
   /// the app. The schedule runs on from there, so they make the student neither late nor ahead. Zero from the track's start.
-  baseUnits      Int        @default(0) @map("base_units")
+  baseUnits        Int        @default(0) @map("base_units")
   /// When the student set her own starting point, such as where she stopped before the program. She may do it
   /// once, before any portion is done. Null until then.
-  selfPositionedAt DateTime? @map("self_positioned_at") @db.Timestamptz
+  selfPositionedAt DateTime?  @map("self_positioned_at") @db.Timestamptz
   /// Days spent waiting on a gate, which don't count as falling behind.
-  creditedDays   Int        @default(0) @map("credited_days")
+  creditedDays     Int        @default(0) @map("credited_days")
   /// On a review track: the day its duration ends, moved on by a failed final test with EXTEND. Null otherwise.
-  reviewEndsOn   DateTime?  @map("review_ends_on") @db.Date
+  reviewEndsOn     DateTime?  @map("review_ends_on") @db.Date
   /// When the student finished the track. The date on the certificate.
-  completedAt    DateTime?  @map("completed_at") @db.Timestamptz
-  createdAt      DateTime   @default(now()) @map("created_at") @db.Timestamptz
-  updatedAt      DateTime   @updatedAt @map("updated_at") @db.Timestamptz
+  completedAt      DateTime?  @map("completed_at") @db.Timestamptz
+  createdAt        DateTime   @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt        DateTime   @updatedAt @map("updated_at") @db.Timestamptz
 
   student  User           @relation(fields: [studentId], references: [id], onDelete: Cascade)
   template TrackTemplate  @relation(fields: [templateId], references: [id], onDelete: Restrict)
@@ -1446,6 +1473,72 @@ model PracticalCompletion {
   @@map("practical_completions")
 }
 
+/// A tadabbur lesson for one surah, given to every circle of one track in one section.
+/// Attending it counts toward the surah's gate, as the student's own declaration did before.
+model TadabburLesson {
+  id              String               @id @default(nanoid(32)) @db.VarChar(32)
+  surah           Int                  @db.SmallInt
+  trackTemplateId String               @map("track_template_id") @db.VarChar(32)
+  section         StudentSection
+  title           String               @db.VarChar(160)
+  mode            TadabburLessonMode
+  /// The meeting link of a LINK lesson. Null for a LIVE one.
+  link            String?              @db.VarChar(500)
+  /// Who gives the lesson: a teacher, a supervisor or someone of the administration. Runs the room with the hosts.
+  sheikhId        String?              @map("sheikh_id") @db.VarChar(32)
+  scheduledAt     DateTime             @map("scheduled_at") @db.Timestamptz
+  durationMinutes Int                  @default(60) @map("duration_minutes") @db.SmallInt
+  status          TadabburLessonStatus @default(SCHEDULED)
+  startedAt       DateTime?            @map("started_at") @db.Timestamptz
+  endedAt         DateTime?            @map("ended_at") @db.Timestamptz
+  /// Set once the "starting soon" notification has gone out, so it goes out once.
+  remindedAt      DateTime?            @map("reminded_at") @db.Timestamptz
+  createdById     String?              @map("created_by_id") @db.VarChar(32)
+  createdAt       DateTime             @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt       DateTime             @updatedAt @map("updated_at") @db.Timestamptz
+
+  track      TrackTemplate              @relation(fields: [trackTemplateId], references: [id], onDelete: Cascade)
+  sheikh     User?                      @relation("LessonSheikh", fields: [sheikhId], references: [id], onDelete: SetNull)
+  createdBy  User?                      @relation("LessonCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  hosts      TadabburLessonHost[]
+  attendance TadabburLessonAttendance[]
+
+  @@index([trackTemplateId, section, scheduledAt])
+  @@index([status, scheduledAt])
+  @@index([sheikhId])
+  @@map("tadabbur_lessons")
+}
+
+/// Staff who run a lesson's room beside its sheikh: mute, let a student speak, remind, confirm attendance.
+model TadabburLessonHost {
+  lessonId String @map("lesson_id") @db.VarChar(32)
+  userId   String @map("user_id") @db.VarChar(32)
+
+  lesson TadabburLesson @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+  user   User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([lessonId, userId])
+  @@index([userId])
+  @@map("tadabbur_lesson_hosts")
+}
+
+/// A student at a lesson: joinedAt when she entered the room, declaredAt when she said she attended a LINK lesson.
+model TadabburLessonAttendance {
+  lessonId      String    @map("lesson_id") @db.VarChar(32)
+  studentId     String    @map("student_id") @db.VarChar(32)
+  joinedAt      DateTime? @map("joined_at") @db.Timestamptz
+  declaredAt    DateTime? @map("declared_at") @db.Timestamptz
+  confirmedAt   DateTime? @map("confirmed_at") @db.Timestamptz
+  confirmedById String?   @map("confirmed_by_id") @db.VarChar(32)
+
+  lesson  TadabburLesson @relation(fields: [lessonId], references: [id], onDelete: Cascade)
+  student User           @relation("LessonAttendee", fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@id([lessonId, studentId])
+  @@index([studentId])
+  @@map("tadabbur_lesson_attendance")
+}
+
 model Translation {
   id        String            @id @default(nanoid(32)) @db.VarChar(32)
   language  String            @db.VarChar(40)
@@ -1629,7 +1722,14 @@ enum SupportStatus {
 /// A conversation a student, teacher or supervisor opens with the administration's support staff.
 model SupportTicket {
   id              String          @id @default(nanoid(32)) @db.VarChar(32)
-  requesterId     String          @map("requester_id") @db.VarChar(32)
+  /// Null for a guest: someone who wrote without signing in, known by the guest fields below instead.
+  requesterId     String?         @map("requester_id") @db.VarChar(32)
+  /// What a guest gave about themselves. Null for a signed-in requester.
+  guestName       String?         @map("guest_name") @db.VarChar(80)
+  guestAge        Int?            @map("guest_age") @db.SmallInt
+  guestPhone      String?         @map("guest_phone") @db.VarChar(20)
+  /// SHA-256 of the secret key the guest's device holds: the guest's only proof the conversation is theirs.
+  guestKeyHash    String?         @map("guest_key_hash") @db.VarChar(64)
   subject         String          @db.VarChar(160)
   category        SupportCategory @default(OTHER)
   status          SupportStatus   @default(OPEN)
@@ -1644,11 +1744,12 @@ model SupportTicket {
   createdAt       DateTime        @default(now()) @map("created_at") @db.Timestamptz
   updatedAt       DateTime        @updatedAt @map("updated_at") @db.Timestamptz
 
-  requester User             @relation("SupportRequester", fields: [requesterId], references: [id], onDelete: Cascade)
+  requester User?            @relation("SupportRequester", fields: [requesterId], references: [id], onDelete: Cascade)
   assignee  User?            @relation("SupportAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
   messages  SupportMessage[]
 
   @@index([requesterId, lastMessageAt])
+  @@index([guestKeyHash, lastMessageAt])
   @@index([status, lastMessageAt])
   @@index([assigneeId])
   @@map("support_tickets")
@@ -1668,6 +1769,20 @@ model SupportMessage {
 
   @@index([ticketId, createdAt])
   @@map("support_messages")
+}
+
+/// A guest's phone or browser, so support's replies reach it without an account. It follows the newest guest key on it.
+model SupportGuestDevice {
+  id           String       @id @default(nanoid(32)) @db.VarChar(32)
+  guestKeyHash String       @map("guest_key_hash") @db.VarChar(64)
+  pushToken    String       @unique @map("push_token")
+  platform     PushPlatform
+  webP256dh    String?      @map("web_p256dh")
+  webAuth      String?      @map("web_auth")
+  lastSeenAt   DateTime     @default(now()) @map("last_seen_at") @db.Timestamptz
+
+  @@index([guestKeyHash])
+  @@map("support_guest_devices")
 }
 
 /// What a student sees in the app's notifications. Push delivery can be added on top of this.
@@ -1708,4 +1823,23 @@ model AuditLog {
   @@index([targetType, targetId])
   @@index([action, createdAt])
   @@map("audit_logs")
+}
+
+/// A picture of a circle's plan for one week, uploaded by its teacher when the circle's track allows it. Its students
+/// see the one for the current week. The file is in the uploads folder, named by the row's id, so a replaced picture
+/// gets a new row and a new address.
+model WeekPlanImage {
+  id           String   @id @default(nanoid(32)) @db.VarChar(32)
+  circleId     String   @map("circle_id") @db.VarChar(32)
+  /// The Sunday the week begins on, Riyadh time.
+  weekStart    DateTime @map("week_start") @db.Date
+  mimeType     String   @map("mime_type") @db.VarChar(20)
+  uploadedById String?  @map("uploaded_by_id") @db.VarChar(32)
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  circle     Circle @relation(fields: [circleId], references: [id], onDelete: Cascade)
+  uploadedBy User?  @relation("WeekPlanUploader", fields: [uploadedById], references: [id], onDelete: SetNull)
+
+  @@unique([circleId, weekStart])
+  @@map("week_plan_images")
 }

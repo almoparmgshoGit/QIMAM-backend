@@ -20,6 +20,7 @@ import {
   createTrackSchema,
   type CreateTrackDto,
   admissionSettingsSchema,
+  contactSettingsSchema,
   featureSettingsSchema,
   gateModeSchema,
   stageExamModeSchema,
@@ -264,6 +265,14 @@ export class AdminCurriculumController {
   @HttpCode(204)
   async savePermissions(@CurrentStaff() staff: StaffActor, @Body({ schema: permissionSettingsSchema }) body: z.infer<typeof permissionSettingsSchema>) {
     await this.admin.saveSetting(staff, 'permissions', body);
+  }
+
+  /** The platform's phone, WhatsApp and email, shown beside «contact support» in the app, the website and the dashboard. */
+  @Put('settings/contact')
+  @Permissions('settings.manage')
+  @HttpCode(204)
+  async saveContact(@CurrentStaff() staff: StaffActor, @Body({ schema: contactSettingsSchema }) body: z.infer<typeof contactSettingsSchema>) {
+    await this.admin.saveSetting(staff, 'contact', body);
   }
 
   @Put('settings/pledges')

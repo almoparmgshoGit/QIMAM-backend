@@ -2,6 +2,7 @@ import { TRACK_ORDER } from '../common/ordering.js';
 import { Injectable } from '@nestjs/common';
 import { BadgesService } from '../badges/badges.service.js';
 import { ApiError } from '../common/api-error.js';
+import { studentCircleHasRecitation } from '../common/circle-recitation.js';
 import { ATTENDANCE_DAY, riyadhDate } from '../common/staff-api.js';
 import { seventhLabel, seventhOf } from '../common/sevenths.js';
 import { findSurah } from '../common/surahs.js';
@@ -31,6 +32,7 @@ import { scopeLabel } from '../program/scope.js';
 import { PlanService } from '../program/plan.service.js';
 import { SettingsService } from '../program/settings.service.js';
 import { trackPlanUrl } from '../program/track-plan-file.js';
+import { weekPlanUrl, weekStartOf } from '../program/week-plan-image.js';
 import { filePaths, StorageService } from '../storage/storage.service.js';
 
 const timesLabel = (count: number) => (count === 1 ? 'مرة واحدة' : count === 2 ? 'مرتان' : count <= 10 ? `${count} مرات` : `${count} مرة`);
@@ -76,13 +78,49 @@ export class StudentViewService {
   async dashboard(studentId: string) {
     // Students who signed up, or were added by the administration, before they had a plan get one now.
     await this.plans.startPlan(studentId);
-    const [plan, circle, announcement, segments] = await Promise.all([
+    const [plan, circle, announcement, segments, weekPlan] = await Promise.all([
       this.planView(studentId),
       this.circleSummary(studentId),
       this.latestAnnouncement(studentId),
       this.reviewSegments(studentId),
+      this.weekPlanImage(studentId),
     ]);
-    return { plan, circle, announcement, reviewSegments: segments };
+    return { plan, circle, announcement, reviewSegments: segments, weekPlan };
+  }
+
+  /** A picture of a circle's week plan, served by its id alone. Only a picture that still exists is served. */
+  async weekPlanFile(id: string): Promise<{ mimeType: string; data: Buffer }> {
+    const image = await this.prisma.weekPlanImage.findUnique({ where: { id }, select: { mimeType: true } });
+    const data = image ? await this.storage.read(filePaths.weekPlan(id, image.mimeType)) : null;
+    if (!image || !data) throw new ApiError(404, 'not_found');
+    return { mimeType: image.mimeType, data };
+  }
+
+  /**
+   * The picture her teacher uploaded of this week's plan, while her circle's track allows them. Null otherwise,
+   * so the app and the website show nothing for it.
+   */
+  private async weekPlanImage(studentId: string) {
+    const weekStart = weekStartOf();
+    const membership = await this.prisma.circleMembership.findFirst({
+      where: { studentId, leftAt: null, circle: { archivedAt: null, trackTemplate: { teacherWeekPlans: true } } },
+      select: {
+        circle: {
+          select: {
+            teacher: { select: { fullName: true } },
+            weekPlans: { where: { weekStart }, select: { id: true, createdAt: true } },
+          },
+        },
+      },
+    });
+    const image = membership?.circle.weekPlans[0];
+    if (!image) return null;
+    return {
+      url: weekPlanUrl(image),
+      uploadedAt: image.createdAt,
+      weekStart: iso(weekStart),
+      teacherName: membership.circle.teacher?.fullName ?? null,
+    };
   }
 
   private async planView(studentId: string) {
@@ -131,7 +169,7 @@ export class StudentViewService {
       ? await this.prisma.wirdProgress.findUnique({ where: { planId_unitIndex: { planId: plan.id, unitIndex: next.index } } })
       : null;
     const counts = wirdCountsOf(progressRow);
-    const config = wirdConfigOf(plan.template);
+    const config = wirdConfigOf(plan.template, await studentCircleHasRecitation(this.prisma, studentId));
     // The review step can go over several portions before today's, as the track sets.
     const reviewStep = config.steps.find(({ kind }) => kind === 'REVIEW');
     const reviewed = reviewRange(units, shownIndex, stepOptions(reviewStep).portions);
@@ -399,7 +437,7 @@ export class StudentViewService {
     for (const week of weeks) if (week.from <= todayKey && todayKey <= week.to) week.current = true;
 
     const finish = projectFinish(units, rules, plan.completedUnits, today);
-    const config = wirdConfigOf(plan.template);
+    const config = wirdConfigOf(plan.template, await studentCircleHasRecitation(this.prisma, studentId));
     return {
       trackName: plan.template.name,
       rule: `${dailyUnitLabel(rules.dailyUnit, rules.dailyAyahs)} · ${formatDays(rules.wirdDays)}`,
@@ -872,7 +910,7 @@ export class StudentViewService {
     if (!plan) throw new ApiError(404, 'no_plan');
     if (plan.status === 'COMPLETED') throw new ApiError(409, 'plan_completed');
     if ((await this.plans.ownWirdToday(plan.id)) !== null) throw new ApiError(409, 'wird_done_today');
-    return { planId: plan.id, unitIndex: plan.completedUnits, config: wirdConfigOf(plan.template) };
+    return { planId: plan.id, unitIndex: plan.completedUnits, config: wirdConfigOf(plan.template, await studentCircleHasRecitation(this.prisma, studentId)) };
   }
 
   /** Marks one of today's sessions done or not. Sessions go in any order, as the student's day allows. */

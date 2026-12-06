@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { z } from 'zod';
+import { phoneField } from '../common/staff-api.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 
@@ -97,7 +98,18 @@ export const signInSettingsSchema = z.strictObject({
   }),
 });
 
+/**
+ * The platform's own contact details, shown beside «contact support» to everyone, signed in or not. Null hides
+ * that button. Numbers are stored in international form (+9665…), so the apps can dial and open WhatsApp as-is.
+ */
+export const contactSettingsSchema = z.strictObject({
+  phone: phoneField.nullable(),
+  whatsapp: phoneField.nullable(),
+  email: z.email().max(120).nullable(),
+});
+
 const SCHEMAS = {
+  contact: contactSettingsSchema,
   gate: gateSettingsSchema,
   features: featureSettingsSchema,
   permissions: permissionSettingsSchema,
@@ -112,6 +124,7 @@ export type SettingKey = keyof Schemas;
 export type SettingValue<K extends SettingKey> = z.infer<Schemas[K]>;
 
 const DEFAULTS: { [K in SettingKey]: SettingValue<K> } = {
+  contact: { phone: null, whatsapp: null, email: null },
   gate: { tafsir: true, wrap: true, wrapCount: 5, exam: true, passScore: 7, examDelayDays: 14 },
   features: { englishEnabled: true, smartRecitation: true, offlineRecitation: true, encouragementEnabled: true },
   permissions: { openRecord: true, editTemplates: true },

@@ -276,6 +276,8 @@ LIVEKIT_API_KEY="..."
 LIVEKIT_API_SECRET="..."
 ```
 
+الباك إند بيكلّم LiveKit عشان الكتم والإخراج على `http://127.0.0.1:7880` مباشرة (`LIVEKIT_API_URL`، وده الافتراضي). لو LiveKit على سيرفر تاني حط عنوانه في `LIVEKIT_API_URL`.
+
 ## 7.2 إشعارات موقع الطالبات (Web Push)
 
 مرة واحدة بس، كـ qimam:

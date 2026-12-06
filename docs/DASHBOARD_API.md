@@ -183,6 +183,42 @@
 | `POST /me/stage-exams/:id/book` | `{ slotId }` حين تكون الإعدادات `STUDENT`. `409 slot_taken` |
 | `POST /me/stage-exams/:id/voice-ticket` | تذكرة دخول غرفة الاختبار بعد أن تبدأه المختبِرة |
 
+## دروس التدبر للمسارات
+
+درس لسورة واحدة ومسار واحد وقسم واحد. طريقته `LIVE` (غرفة صوتية جماعية على LiveKit، الحضور تلقائي عند الدخول) أو `LINK` (رابط خارجي، الطالبة تسجّل حضورها ثم يؤكده الشيخ أو المشرفون). الحضور يُحتسب في بوابة السورة (`lessonAttendedAt` و`lessonConfirmedAt`)، وإن لم تُفتح البوابة بعد يُحتسب عند فتحها. إشعارات: عند الإضافة، وتغيير الموعد، والإلغاء، وقبل الموعد بـ 15 دقيقة، وعند بدء الجلسة. الحالة: `SCHEDULED` ثم `LIVE` ثم `ENDED`، أو `CANCELLED`. درس الرابط ينتهي بعد مدته تلقائيًا، والجلسة المنسية تُغلق بعد مدتها بساعتين.
+
+### الإدارة: `/admin/tadabbur-lessons` (ADMIN، والموظف بصلاحية `content.manage`)
+
+| المسار | الوظيفة |
+|---|---|
+| `GET /admin/tadabbur-lessons?surah=` | دروس السورة، ولكل درس `attended` |
+| `GET /admin/tadabbur-lessons/staff` | من يصلح شيخًا أو مشرفًا على الجلسة: المعلمات والمشرفات والإدارة |
+| `POST /admin/tadabbur-lessons` و`PUT /:id` | `{ surah, trackTemplateId, section, title, mode, link, sheikhId, hostIds, scheduledAt, durationMinutes }`. التعديل للمجدول فقط: `409 lesson_not_editable`. `400 unknown_track` و`unknown_staff` |
+| `DELETE /admin/tadabbur-lessons/:id` | إلغاء، مع إشعار |
+
+### الشيخ والمشرفون على الجلسة: `/staff/tadabbur-lessons` (كل أدوار اللوحة؛ الخدمة تتحقق أنه الشيخ أو مشرف عليه أو له `content.manage`)
+
+| المسار | الوظيفة |
+|---|---|
+| `GET /staff/tadabbur-lessons` | دروسي القادمة والقائمة، ولكل درس `role`: `SHEIKH` أو `HOST` أو `ADMIN` |
+| `GET /staff/tadabbur-lessons/:id` | الدرس و`students`: كل طالبات المسار والقسم، بحضور كل واحدة (`joinedAt`, `declaredAt`, `confirmedAt`) و`inRoom` و`gate` |
+| `POST /:id/start` | يبدأ جلسة `LIVE`، يشعر الطالبات، ويرجع `{ url, token }`. `503 voice_rooms_unavailable` بلا إعدادات LiveKit |
+| `POST /:id/ticket` | تذكرة العودة لجلسة قائمة |
+| `POST /:id/end` | إنهاء الجلسة وإخراج الجميع |
+| `POST /:id/mute-all` | سحب الميكروفون من كل الطالبات |
+| `POST /:id/remind` | `{ studentId? }`: لطالبة واحدة، أو لكل من ليست في الجلسة. يرجع `{ sent }` |
+| `POST /:id/students/:studentId/speak` | `{ speaking }`: السماح بالكلام أو الكتم |
+| `POST /:id/students/:studentId/lower-hand` و`/remove` | إنزال اليد، الإخراج من الجلسة |
+| `POST /:id/students/:studentId/confirm` و`/reject` | تأكيد الحضور (أو تسجيله يدويًا)، ورفض حضور سجّلته الطالبة مع إشعار |
+
+### الطالبة: `/me/tadabbur-lessons`
+
+| المسار | الوظيفة |
+|---|---|
+| `GET /me/tadabbur-lessons` | دروس مسارها وقسمها القادمة والقائمة وما مضى عليه أقل من أسبوع. `link` يظهر قبل الموعد بساعة. `attended` و`confirmed` |
+| `POST /me/tadabbur-lessons/:id/join` | تذكرة الغرفة `{ url, token, title }`، والدخول حضور مؤكد. تدخل بلا ميكروفون، وترفع يدها بخاصية `hand` (وقت الرفع) على نفسها |
+| `POST /me/tadabbur-lessons/:id/attended` | لدرس `LINK` بعد بدء موعده |
+
 ## المعلمة: `/teacher` (TEACHER فقط)
 
 | المسار | الوظيفة |
@@ -240,8 +276,8 @@
 |---|---|
 | `GET /supervisor/home` | `stats` و`circles`: حلقات المعلمات المسندات إليها |
 | `GET /supervisor/circles` | لكل حلقة: `teacher` و`students` و`capacity` و`attendance` و`commitment` و`weeklyRecitations` |
-| `POST /supervisor/circles` | `{ name, teacherId, trackId, capacity? }`. لكل حلقة مسار واحد، وللمسار عدة حلقات حسب عدد الطالبات. الكودان: `teacher_busy` و`unknown_track` |
-| `PATCH /supervisor/circles/:id` | `{ name?, teacherId?, capacity? }`، و`null` في المعلمة يزيلها. عند تغيير المعلمة تُلغى جلسات السابقة القادمة. الأكواد: `teacher_busy` و`capacity_below_students` |
+| `POST /supervisor/circles` | `{ name, teacherId, trackId, capacity?, hasRecitation? }`. لكل حلقة مسار واحد، وللمسار عدة حلقات حسب عدد الطالبات. الكودان: `teacher_busy` و`unknown_track` |
+| `PATCH /supervisor/circles/:id` | `{ name?, teacherId?, capacity?, hasRecitation? }`، و`null` في المعلمة يزيلها. `hasRecitation: false` (ليست حلقة إسماع) يُخفي مرحلة التسميع من ورد طالباتها ويمنع جلسات التسميع والإسماع والتسجيلات فيها (`circle_has_no_recitation`). عند تغيير المعلمة تُلغى جلسات السابقة القادمة. الأكواد: `teacher_busy` و`capacity_below_students` |
 | `DELETE /supervisor/circles/:id` | أرشفة، والحلقة يجب أن تكون فارغة (`circle_not_empty`) |
 | `POST /supervisor/circles/:id/students` | `{ studentId }`، وتكون الطالبة على مسار الحلقة ولا أثر لعمرها. الأكواد: `circle_full` و`already_assigned` و`track_mismatch` و`circle_has_no_track` |
 | `DELETE /supervisor/circles/:id/students/:studentId` | تعود الطالبة إلى غير المسندات، وتبقى خطتها وسجلها، ويُلغى طلب نقلها المفتوح وجلساتها المجدولة في الحلقة |
@@ -301,7 +337,7 @@
 | `GET /admin/teachers/:id` | `account` و`supervisors` و`stats` و`nextSession` و`circles` و`students` و`transfers` المفتوحة |
 | `PATCH /admin/staff/:id` | يقبل أيضًا `email` و`phone`. الكود: `identity_taken` |
 | `POST /admin/teachers/:id/move` | `{ supervisorId }` يسند المعلمة إلى مشرفة أخرى مع حلقتها وطالباتها، و`null` يتركها بلا مشرفة |
-| `PATCH /admin/circles/:id` | `{ name?, capacity?, teacherId?, trackId? }`، و`null` في المعلمة يزيلها، أما المسار فيُستبدل ولا يُزال. عند تغيير المعلمة تُلغى جلسات السابقة القادمة. الأكواد: `teacher_busy` و`capacity_below_students` و`unknown_track` و`circle_has_other_track` |
+| `PATCH /admin/circles/:id` | `{ name?, capacity?, teacherId?, trackId?, hasRecitation? }`، و`null` في المعلمة يزيلها، أما المسار فيُستبدل ولا يُزال. عند تغيير المعلمة تُلغى جلسات السابقة القادمة. الأكواد: `teacher_busy` و`capacity_below_students` و`unknown_track` و`circle_has_other_track` |
 | `DELETE /admin/circles/:id` | أرشفة حلقة فارغة، وتُلغى جلساتها القادمة وطلبات النقل إليها. الكود: `circle_not_empty` |
 | `POST /admin/circles/:id/students` | `{ studentId }`. الأكواد: `circle_full` و`already_assigned` |
 | `DELETE /admin/circles/:id/students/:studentId` | تعود الطالبة إلى انتظار الإسناد وتبقى خطتها، وتُلغى جلساتها القادمة وطلب نقلها المفتوح |

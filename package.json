@@ -39,6 +39,7 @@
     "helmet": "^8.3.0",
     "jose": "^6.2.16",
     "libphonenumber-js": "^1.13.15",
+    "livekit-server-sdk": "^2.20.1",
     "nodemailer": "^10.4.0",
     "pg": "^8.23.1",
     "reflect-metadata": "^0.2.2",

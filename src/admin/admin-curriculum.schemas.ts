@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { idSchema, pageFields, textField } from '../common/staff-api.js';
-import { admissionSettingsSchema, featureSettingsSchema, gateSettingsSchema, permissionSettingsSchema, signInSettingsSchema, stageExamSettingsSchema } from '../program/settings.service.js';
+import { admissionSettingsSchema, contactSettingsSchema, featureSettingsSchema, gateSettingsSchema, permissionSettingsSchema, signInSettingsSchema, stageExamSettingsSchema } from '../program/settings.service.js';
 
 const weekDays = z.array(z.number().int().min(0).max(6)).min(1).max(7).refine((days) => new Set(days).size === days.length, 'days must not repeat');
 
@@ -10,6 +10,8 @@ const trackBase = {
   /** Up to 50 years. The words students read are made from it. */
   durationMonths: z.number().int().min(1).max(600),
   active: z.boolean().optional(),
+  /** Whether the teachers of its circles may upload a picture of each week's plan. */
+  teacherWeekPlans: z.boolean().optional(),
 };
 
 // A new step has no id yet. Each counted kind appears once, because a track has one target for each.
@@ -176,6 +178,7 @@ export const updateTrackSchema = z
     audience: textField(200).optional(),
     durationMonths: z.number().int().min(1).max(600).optional(),
     active: z.boolean().optional(),
+    teacherWeekPlans: z.boolean().optional(),
     /** Checked with the saved track, since either may change alone. */
     dailyUnit: dailyUnit.optional(),
     dailyAyahs: dailyAyahs.nullable().optional(),
@@ -222,7 +225,7 @@ export type UpdateTrackDto = z.infer<typeof updateTrackSchema>;
 export const gateModeSchema = z.strictObject({ mode: z.enum(['ACTIVE', 'RELAXED', 'TEACHER', 'PAUSED']) });
 export const stageExamModeSchema = z.strictObject({ mode: z.enum(['OFF', 'REQUIRED', 'BLOCKING']) });
 
-export { admissionSettingsSchema, featureSettingsSchema, gateSettingsSchema, permissionSettingsSchema, stageExamSettingsSchema };
+export { admissionSettingsSchema, contactSettingsSchema, featureSettingsSchema, gateSettingsSchema, permissionSettingsSchema, stageExamSettingsSchema };
 
 export const createExceptionSchema = z.strictObject({
   studentId: idSchema,

@@ -93,7 +93,7 @@ export class SupervisorService {
     await this.assertAvailableTeacher(staff.id, dto.teacherId);
     await assertOpenTrack(this.prisma, dto.trackId);
     const circle = await this.prisma.circle.create({
-      data: { name: dto.name, teacherId: dto.teacherId, capacity: dto.capacity, trackTemplateId: dto.trackId },
+      data: { name: dto.name, teacherId: dto.teacherId, capacity: dto.capacity, trackTemplateId: dto.trackId, hasRecitation: dto.hasRecitation },
       select: { id: true },
     });
     await this.audit.record(staff, 'circle.create', { type: 'circle', id: circle.id }, { teacherId: dto.teacherId, trackId: dto.trackId });
@@ -184,6 +184,7 @@ export class SupervisorService {
           id: true,
           name: true,
           capacity: true,
+          hasRecitation: true,
           trackTemplate: { select: { id: true, name: true } },
           _count: { select: { memberships: { where: { leftAt: null } } } },
         },
@@ -483,6 +484,7 @@ export class SupervisorService {
         id: true,
         name: true,
         capacity: true,
+        hasRecitation: true,
         teacher: { select: { id: true, fullName: true } },
         trackTemplate: { select: { id: true, name: true } },
       },
@@ -516,6 +518,7 @@ export class SupervisorService {
         name: circle.name,
         teacher: circle.teacher && { id: circle.teacher.id, name: circle.teacher.fullName },
         capacity: circle.capacity,
+        hasRecitation: circle.hasRecitation,
         track: circle.trackTemplate,
         students: members.length,
         weeklyRecitations: recitations.find((row) => row.circleId === circle.id)?._count ?? 0,

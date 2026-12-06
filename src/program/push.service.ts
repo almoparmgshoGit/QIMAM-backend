@@ -27,6 +27,24 @@ export interface PushMessage {
   opens?: { opens: string; ticketId: string } | null;
 }
 
+const GUEST_DEVICE_SELECT = { pushToken: true, platform: true, webP256dh: true, webAuth: true } as const;
+const DEVICE_SELECT = { userId: true, ...GUEST_DEVICE_SELECT } as const;
+
+interface Device {
+  pushToken: string;
+  platform: 'IOS' | 'ANDROID' | 'WEB';
+  webP256dh: string | null;
+  webAuth: string | null;
+}
+
+interface Pair {
+  message: Omit<PushMessage, 'userId'>;
+  device: Device;
+}
+
+/** What a tap needs: which notice it was, and the conversation it opens, if any. */
+const payloadData = (message: Omit<PushMessage, 'userId'>) => ({ notificationId: message.id, type: message.type, ...message.opens });
+
 interface ExpoTicket {
   status: 'ok' | 'error';
   message?: string;
@@ -82,6 +100,7 @@ export class PushService implements OnModuleDestroy {
   }
 
   async registerDevice(userId: string, pushToken: string, platform: 'IOS' | 'ANDROID'): Promise<void> {
+    await this.leaveGuest(pushToken);
     // A phone passed to another student moves with its token, so the last one to sign in owns it.
     await this.prisma.pushDevice.upsert({
       where: { pushToken },
@@ -93,6 +112,7 @@ export class PushService implements OnModuleDestroy {
   /** A browser on the website, with the keys that encrypt each message to it. */
   async registerWebDevice(userId: string, { endpoint, keys }: WebSubscription): Promise<void> {
     const fields = { platform: 'WEB' as const, webP256dh: keys.p256dh, webAuth: keys.auth };
+    await this.leaveGuest(endpoint);
     await this.prisma.pushDevice.upsert({
       where: { pushToken: endpoint },
       create: { userId, pushToken: endpoint, ...fields },
@@ -105,43 +125,75 @@ export class PushService implements OnModuleDestroy {
     await this.prisma.pushDevice.deleteMany({ where: { userId, pushToken } });
   }
 
+  /**
+   * Someone signed in on a device a guest wrote from: while signed in it belongs to the account only, so a guest's
+   * notice never opens there as if it were the account's. Signed out again, the app registers it as the guest's once more.
+   */
+  private async leaveGuest(pushToken: string): Promise<void> {
+    await this.prisma.supportGuestDevice.deleteMany({ where: { pushToken } });
+  }
+
+  /** A guest who wrote to support: support's replies reach their phone or browser with no account. */
+  async registerGuestDevice(guestKeyHash: string, pushToken: string, platform: 'IOS' | 'ANDROID'): Promise<void> {
+    await this.prisma.supportGuestDevice.upsert({
+      where: { pushToken },
+      create: { guestKeyHash, pushToken, platform },
+      update: { guestKeyHash, platform, lastSeenAt: new Date() },
+    });
+  }
+
+  async registerGuestWebDevice(guestKeyHash: string, { endpoint, keys }: WebSubscription): Promise<void> {
+    const fields = { platform: 'WEB' as const, webP256dh: keys.p256dh, webAuth: keys.auth };
+    await this.prisma.supportGuestDevice.upsert({
+      where: { pushToken: endpoint },
+      create: { guestKeyHash, pushToken: endpoint, ...fields },
+      update: { guestKeyHash, ...fields, lastSeenAt: new Date() },
+    });
+  }
+
   async deliver(messages: PushMessage[]): Promise<void> {
     if (!this.enabled || messages.length === 0) return;
     const devices = await this.prisma.pushDevice.findMany({
       where: { userId: { in: [...new Set(messages.map(({ userId }) => userId))] } },
-      select: { userId: true, pushToken: true, platform: true, webP256dh: true, webAuth: true },
+      select: DEVICE_SELECT,
     });
-    if (devices.length === 0) return;
+    await this.send(messages.flatMap((message) => devices.filter(({ userId }) => userId === message.userId).map((device) => ({ message, device }))));
+  }
 
-    const browsers = devices.filter(({ platform }) => platform === 'WEB');
-    if (browsers.length > 0) await this.deliverToBrowsers(messages, browsers);
+  /** To a guest's devices. Nothing is stored for a guest to read later: the conversation itself is the record. */
+  async deliverToGuest(guestKeyHash: string, message: Omit<PushMessage, 'userId'>): Promise<void> {
+    if (!this.enabled) return;
+    const devices = await this.prisma.supportGuestDevice.findMany({ where: { guestKeyHash }, select: GUEST_DEVICE_SELECT });
+    await this.send(devices.map((device) => ({ message, device })));
+  }
 
-    const tokensByUser = new Map<string, string[]>();
-    for (const { userId, pushToken } of devices.filter(({ platform }) => platform !== 'WEB')) tokensByUser.set(userId, [...(tokensByUser.get(userId) ?? []), pushToken]);
+  private async send(pairs: Pair[]): Promise<void> {
+    if (pairs.length === 0) return;
+    const browsers = pairs.filter(({ device }) => device.platform === 'WEB');
+    if (browsers.length > 0) await this.deliverToBrowsers(browsers);
 
-    const pairs = messages.flatMap((message) => (tokensByUser.get(message.userId) ?? []).map((to) => ({ message, to })));
-    const direct = pairs.filter(({ to }) => APNS_TOKEN.test(to));
+    const phones = pairs.filter(({ device }) => device.platform !== 'WEB');
+    const direct = phones.filter(({ device }) => APNS_TOKEN.test(device.pushToken));
     if (direct.length > 0) await this.deliverToApple(direct);
 
-    const outgoing = pairs
-      .filter(({ to }) => !APNS_TOKEN.test(to))
-      .map(({ message, to }) => ({
-        to,
+    const outgoing = phones
+      .filter(({ device }) => !APNS_TOKEN.test(device.pushToken))
+      .map(({ message, device }) => ({
+        to: device.pushToken,
         title: message.title,
         body: message.body,
         sound: 'default',
         channelId: 'default',
         priority: 'high',
-        data: { notificationId: message.id, type: message.type, ...message.opens },
+        data: payloadData(message),
       }));
 
     for (let start = 0; start < outgoing.length; start += BATCH) {
       const batch = outgoing.slice(start, start + BATCH);
       try {
         const tickets = await this.post(batch);
-        const gone = batch.filter((_, index) => tickets[index]?.details?.error === 'DeviceNotRegistered').map(({ to }) => to);
         // The app was removed or the token replaced: sending there again only fails again.
-        if (gone.length > 0) await this.prisma.pushDevice.deleteMany({ where: { pushToken: { in: gone } } });
+        await this.forget(batch.filter((_, index) => tickets[index]?.details?.error === 'DeviceNotRegistered').map(({ to }) => to));
         const failed = tickets.filter(({ status, details }) => status === 'error' && details?.error !== 'DeviceNotRegistered');
         if (failed.length > 0) this.logger.warn(`${failed.length} push messages refused: ${failed[0].details?.error ?? failed[0].message}`);
       } catch (error) {
@@ -150,24 +202,28 @@ export class PushService implements OnModuleDestroy {
     }
   }
 
-  private async deliverToBrowsers(
-    messages: PushMessage[],
-    browsers: { userId: string; pushToken: string; webP256dh: string | null; webAuth: string | null }[],
-  ): Promise<void> {
+  /** Tokens that will never take a message again, whether a student's or a guest's. */
+  private async forget(tokens: string[]): Promise<void> {
+    if (tokens.length === 0) return;
+    await Promise.all([
+      this.prisma.pushDevice.deleteMany({ where: { pushToken: { in: tokens } } }),
+      this.prisma.supportGuestDevice.deleteMany({ where: { pushToken: { in: tokens } } }),
+    ]);
+  }
+
+  private async deliverToBrowsers(pairs: Pair[]): Promise<void> {
     const vapid = this.vapid;
     if (!vapid) {
-      this.logger.warn(`${browsers.length} browsers skipped: VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY and VAPID_SUBJECT are not set`);
+      this.logger.warn(`${pairs.length} browsers skipped: VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY and VAPID_SUBJECT are not set`);
       return;
     }
-    const pairs = messages.flatMap((message) =>
-      browsers.filter(({ userId, webP256dh, webAuth }) => userId === message.userId && webP256dh && webAuth).map((to) => ({ message, to })),
-    );
+    const ready = pairs.filter(({ device }) => device.webP256dh && device.webAuth);
     const results = await Promise.all(
-      pairs.map(({ message, to }) =>
+      ready.map(({ message, device }) =>
         webpush
           .sendNotification(
-            { endpoint: to.pushToken, keys: { p256dh: to.webP256dh!, auth: to.webAuth! } },
-            JSON.stringify({ title: message.title, body: message.body, data: { notificationId: message.id, type: message.type, ...message.opens } }),
+            { endpoint: device.pushToken, keys: { p256dh: device.webP256dh!, auth: device.webAuth! } },
+            JSON.stringify({ title: message.title, body: message.body, data: payloadData(message) }),
             { vapidDetails: vapid, TTL: WEB_TTL_SECONDS, urgency: 'high', timeout: 15_000 },
           )
           .then(
@@ -181,29 +237,21 @@ export class PushService implements OnModuleDestroy {
           ),
       ),
     );
-    const gone = pairs.filter((_, index) => !results[index].ok && (results[index] as { gone: boolean }).gone).map(({ to }) => to.pushToken);
-    if (gone.length > 0) await this.prisma.pushDevice.deleteMany({ where: { pushToken: { in: gone } } });
+    await this.forget(ready.filter((_, index) => !results[index].ok && (results[index] as { gone: boolean }).gone).map(({ device }) => device.pushToken));
     const failed = results.filter((r): r is Extract<typeof r, { ok: false }> => !r.ok && !r.gone);
     if (failed.length > 0) this.logger.warn(`${failed.length} browser push messages refused: ${failed[0].reason}`);
   }
 
-  private async deliverToApple(pairs: { message: PushMessage; to: string }[]): Promise<void> {
+  private async deliverToApple(pairs: Pair[]): Promise<void> {
     if (!this.apns) {
       this.logger.warn(`${pairs.length} iPhone push messages skipped: APNS_KEY_ID, APNS_TEAM_ID and APNS_PRIVATE_KEY_BASE64 are not set`);
       return;
     }
     const apns = this.apns;
     const results = await Promise.all(
-      pairs.map(({ message, to }) =>
-        apns.send(to, {
-          title: message.title,
-          body: message.body,
-          data: { notificationId: message.id, type: message.type, ...message.opens },
-        }),
-      ),
+      pairs.map(({ message, device }) => apns.send(device.pushToken, { title: message.title, body: message.body, data: payloadData(message) })),
     );
-    const gone = pairs.filter((_, index) => !results[index].ok && (results[index] as { gone: boolean }).gone).map(({ to }) => to);
-    if (gone.length > 0) await this.prisma.pushDevice.deleteMany({ where: { pushToken: { in: gone } } });
+    await this.forget(pairs.filter((_, index) => !results[index].ok && (results[index] as { gone: boolean }).gone).map(({ device }) => device.pushToken));
     const failed = results.filter((r): r is Extract<typeof r, { ok: false }> => !r.ok && !r.gone);
     if (failed.length > 0) this.logger.warn(`${failed.length} iPhone push messages refused: ${failed[0].reason}`);
   }

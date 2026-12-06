@@ -116,6 +116,8 @@ export const createCircleSchema = z.strictObject({
   teacherId: idSchema.optional(),
   capacity: capacity.optional(),
   trackId: idSchema,
+  /** حلقة إسماع. False leaves the session step out of its students' wird. */
+  hasRecitation: z.boolean().optional(),
 });
 export type CreateAdminCircleDto = z.infer<typeof createCircleSchema>;
 
@@ -126,6 +128,7 @@ export const updateCircleSchema = z
     teacherId: idSchema.nullable().optional(),
     capacity: capacity.optional(),
     trackId: idSchema.optional(),
+    hasRecitation: z.boolean().optional(),
   })
   .refine((value) => Object.keys(value).length > 0, 'nothing to update');
 export type UpdateAdminCircleDto = z.infer<typeof updateCircleSchema>;

@@ -216,4 +216,71 @@ describe('support conversations', () => {
     studentSide.socket.close();
     supportSide.socket.close();
   });
+
+  describe('guests', () => {
+    const guestTicket = (key?: string) => {
+      const call = t.http().post('/v1/support/guest/tickets');
+      if (key) call.set({ Authorization: `Guest ${key}` });
+      return call.send({ name: 'زائر الاختبار', age: 24, phone: '0501234567', subject: 'لا أستطيع الدخول', category: 'ACCOUNT', body: 'نسيت رقمي.' });
+    };
+
+    it('lets someone who is not signed in reach the same support inbox, with their name, age and phone', async () => {
+      const { body: created } = await guestTicket().expect(201);
+      const first = created as { guestKey: string; ticket: Ticket; messages: Message[] };
+      expect(first.guestKey).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      const asGuest = { Authorization: `Guest ${first.guestKey}` };
+
+      // The same device keeps its key: a second conversation hands out no new one.
+      const { body: second } = await guestTicket(first.guestKey).expect(201);
+      expect((second as { guestKey: string | null }).guestKey).toBeNull();
+      const { body: mine } = await t.http().get('/v1/support/guest/tickets').set(asGuest).expect(200);
+      expect((mine as { total: number }).total).toBe(2);
+
+      const { body: inbox } = await admin.get('/v1/admin/support/tickets').query({ requesterRole: 'GUEST' }).expect(200);
+      const listed = (inbox as { items: (Ticket & { requester: unknown; guest: { name: string; age: number; phone: string } | null })[] }).items.find(
+        ({ id }) => id === first.ticket.id,
+      );
+      expect(listed?.requester).toBeNull();
+      expect(listed?.guest).toEqual({ name: 'زائر الاختبار', age: 24, phone: '+966501234567' });
+
+      await admin.post(`/v1/admin/support/tickets/${first.ticket.id}/messages`).send({ body: 'أرسل لنا رقمك.' }).expect(201);
+      const { body: thread } = await t.http().get(`/v1/support/guest/tickets/${first.ticket.id}`).set(asGuest).expect(200);
+      expect((thread as { messages: Message[] }).messages.map(({ fromSupport }) => fromSupport)).toEqual([false, true]);
+      await t.http().post(`/v1/support/guest/tickets/${first.ticket.id}/messages`).set(asGuest).send({ body: '0501234567' }).expect(201);
+    });
+
+    it('keeps a guest to their own conversations', async () => {
+      const { body } = await guestTicket().expect(201);
+      const { ticket } = body as { ticket: Ticket };
+      const { body: other } = await guestTicket().expect(201);
+      const asOther = { Authorization: `Guest ${(other as { guestKey: string }).guestKey}` };
+      await t.http().get(`/v1/support/guest/tickets/${ticket.id}`).set(asOther).expect(404);
+      await t.http().get(`/v1/support/guest/tickets/${ticket.id}`).expect(401);
+      // A student's conversation is never a guest's.
+      const { ticket: theirs } = await openTicket();
+      await t.http().get(`/v1/support/guest/tickets/${theirs.id}`).set(asOther).expect(404);
+    });
+
+    it('refuses a guest without a valid age or phone', async () => {
+      await t
+        .http()
+        .post('/v1/support/guest/tickets')
+        .send({ name: 'زائر', age: 2, phone: '123', subject: 'مرحبا', body: 'مرحبا' })
+        .expect(400);
+    });
+
+    it('links a guest device for push', async () => {
+      const { body } = await guestTicket().expect(201);
+      const asGuest = { Authorization: `Guest ${(body as { guestKey: string }).guestKey}` };
+      const pushToken = `ExponentPushToken[${randomId().slice(0, 22)}]`;
+      await t.http().post('/v1/support/guest/push-devices').set(asGuest).send({ pushToken, platform: 'android' }).expect(204);
+      expect(await t.prisma.supportGuestDevice.count({ where: { pushToken } })).toBe(1);
+    });
+  });
+
+  it('shows the platform contact details, set from the dashboard, to everyone', async () => {
+    await admin.put('/v1/admin/settings/contact').send({ phone: '0501112222', whatsapp: '+966503334444', email: null }).expect(204);
+    const { body } = await t.http().get('/v1/app-config').expect(200);
+    expect((body as { contact: unknown }).contact).toEqual({ phone: '+966501112222', whatsapp: '+966503334444', email: null });
+  });
 });

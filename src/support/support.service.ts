@@ -7,8 +7,11 @@ import type { Prisma } from '../generated/prisma/client.js';
 import { AuditService } from '../prisma/audit.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { NotificationsService } from '../program/notifications.service.js';
+import { PushService } from '../program/push.service.js';
+import { guestHubId, guestKeyHashOf, isGuestHubId, newGuestKey, hashGuestKey } from './guest-key.js';
 import { SupportHub } from './support-hub.service.js';
 import {
+  type CreateGuestTicketDto,
   type CreateTicketDto,
   MAX_OPEN_TICKETS,
   type MessagesQueryDto,
@@ -36,6 +39,10 @@ const ticketSelect = {
   closedAt: true,
   createdAt: true,
   requester: { select: { id: true, fullName: true, role: true } },
+  guestName: true,
+  guestAge: true,
+  guestPhone: true,
+  guestKeyHash: true,
   assignee: { select: { id: true, fullName: true } },
   messages: { orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 1, select: { body: true, fromSupport: true, createdAt: true } },
 } satisfies Prisma.SupportTicketSelect;
@@ -74,9 +81,25 @@ const toRequesterMessage = ({ id, body, fromSupport, createdAt }: MessageRow) =>
 const toSupportTicket = (row: TicketRow) => ({
   ...common(row),
   unread: row.supportUnread,
+  /** Null for a guest, who is described in guest instead. */
   requester: row.requester,
+  guest: row.requester ? null : { name: row.guestName ?? '', age: row.guestAge, phone: row.guestPhone },
   assignee: row.assignee,
 });
+
+/** Whose conversations a request may reach: a signed-in account, or a guest's device by the hash of its key. */
+export type Requester = { userId: string; guestKeyHash?: never } | { guestKeyHash: string; userId?: never };
+
+const ownedBy = (requester: Requester): Prisma.SupportTicketWhereInput =>
+  requester.userId ? { requesterId: requester.userId } : { guestKeyHash: requester.guestKeyHash };
+
+const hubIdOf = (requester: Requester): string => requester.userId ?? guestHubId(requester.guestKeyHash!);
+
+/** Where the live hub reaches the conversation's requester. */
+const requesterHubId = (row: TicketRow): string => row.requester?.id ?? guestHubId(row.guestKeyHash!);
+
+/** How support sees whoever wrote, in a notification. */
+const requesterLabel = (row: TicketRow): string => row.requester?.fullName ?? `${row.guestName ?? ''} (زائر)`;
 const toSupportMessage = ({ id, body, fromSupport, createdAt, author }: MessageRow) => ({ id, body, fromSupport, createdAt, author });
 
 /**
@@ -90,61 +113,84 @@ export class SupportService {
     private readonly hub: SupportHub,
     private readonly notifications: NotificationsService,
     private readonly audit: AuditService,
+    private readonly push: PushService,
   ) {}
 
   // ---------- The requester's side ----------
 
-  async listMine(userId: string, { status, ...page }: MyTicketsQueryDto) {
-    const where = { requesterId: userId, ...(status && { status }) };
+  async listMine(requester: Requester, { status, ...page }: MyTicketsQueryDto) {
+    const where = { ...ownedBy(requester), ...(status && { status }) };
     const [total, unread, rows] = await Promise.all([
       this.prisma.supportTicket.count({ where }),
-      this.prisma.supportTicket.count({ where: { requesterId: userId, requesterUnread: { gt: 0 } } }),
+      this.prisma.supportTicket.count({ where: { ...ownedBy(requester), requesterUnread: { gt: 0 } } }),
       this.prisma.supportTicket.findMany({ where, orderBy: { lastMessageAt: 'desc' }, select: ticketSelect, ...pageArgs(page) }),
     ]);
     return { total, unread, items: rows.map(toRequesterTicket) };
   }
 
   /** How many of the requester's conversations have a reply she hasn't read, for a badge. */
-  async unreadMine(userId: string) {
-    return { unread: await this.prisma.supportTicket.count({ where: { requesterId: userId, requesterUnread: { gt: 0 } } }) };
+  async unreadMine(requester: Requester) {
+    return { unread: await this.prisma.supportTicket.count({ where: { ...ownedBy(requester), requesterUnread: { gt: 0 } } }) };
   }
 
-  async create(userId: string, { subject, category, body }: CreateTicketDto) {
-    const open = await this.prisma.supportTicket.count({ where: { requesterId: userId, status: 'OPEN' } });
+  create(userId: string, dto: CreateTicketDto) {
+    return this.open({ userId }, dto, { requesterId: userId });
+  }
+
+  /**
+   * A guest's conversation. A first one, from a device with no key yet, is given a key: the device keeps it and
+   * sends it back with every later request. It is returned only then, so it never shows up again.
+   */
+  async createAsGuest(guestKeyHash: string | null, { name, age, phone, ...dto }: CreateGuestTicketDto) {
+    const guestKey = guestKeyHash ? null : newGuestKey();
+    const hash = guestKeyHash ?? hashGuestKey(guestKey!);
+    const result = await this.open({ guestKeyHash: hash }, dto, { guestKeyHash: hash, guestName: name, guestAge: age, guestPhone: phone });
+    return { ...result, guestKey };
+  }
+
+  private async open(
+    requester: Requester,
+    { subject, category, body }: CreateTicketDto,
+    owner: Pick<Prisma.SupportTicketUncheckedCreateInput, 'requesterId' | 'guestKeyHash' | 'guestName' | 'guestAge' | 'guestPhone'>,
+  ) {
+    const open = await this.prisma.supportTicket.count({ where: { ...ownedBy(requester), status: 'OPEN' } });
     if (open >= MAX_OPEN_TICKETS) throw new ApiError(409, 'too_many_open_tickets', { limit: MAX_OPEN_TICKETS });
 
     const created = await this.prisma.supportTicket.create({
       data: {
-        requesterId: userId,
+        ...owner,
         subject,
         category,
         supportUnread: 1,
-        messages: { create: { authorId: userId, fromSupport: false, body } },
+        messages: { create: { authorId: requester.userId ?? null, fromSupport: false, body } },
       },
       select: { id: true, messages: { select: messageSelect } },
     });
     const row = await this.ticketRow(created.id);
     this.hub.toSupport({ type: 'ticket', ticket: toSupportTicket(row) });
-    this.hub.toRequester(userId, { type: 'ticket', ticket: toRequesterTicket(row) });
+    this.hub.toRequester(hubIdOf(requester), { type: 'ticket', ticket: toRequesterTicket(row) });
 
     // Not awaited: telling the staff must not hold up the request.
     void this.notifySupportOfNewTicket(row).catch(() => undefined);
     return { ticket: toRequesterTicket(row), messages: created.messages.map(toRequesterMessage) };
   }
 
-  async getMine(userId: string, id: string, query: MessagesQueryDto) {
-    const row = await this.prisma.supportTicket.findFirst({ where: { id, requesterId: userId }, select: ticketSelect });
+  async getMine(requester: Requester, id: string, query: MessagesQueryDto) {
+    const row = await this.prisma.supportTicket.findFirst({ where: { id, ...ownedBy(requester) }, select: ticketSelect });
     if (!row) throw new ApiError(404, 'not_found');
     const { messages, hasMore } = await this.messages(id, query);
     return { ticket: toRequesterTicket(row), messages: messages.map(toRequesterMessage), hasMore };
   }
 
   /** A message on a closed conversation opens it again, so the requester never has to start over. */
-  async replyAsRequester(userId: string, id: string, body: string) {
-    await this.ownTicket(userId, id);
+  async replyAsRequester(requester: Requester, id: string, body: string) {
+    await this.ownTicket(requester, id);
     const now = new Date();
     const [message] = await this.prisma.$transaction([
-      this.prisma.supportMessage.create({ data: { ticketId: id, authorId: userId, fromSupport: false, body, createdAt: now }, select: messageSelect }),
+      this.prisma.supportMessage.create({
+        data: { ticketId: id, authorId: requester.userId ?? null, fromSupport: false, body, createdAt: now },
+        select: messageSelect,
+      }),
       this.prisma.supportTicket.update({
         where: { id },
         data: { status: 'OPEN', closedAt: null, lastMessageAt: now, requesterUnread: 0, supportUnread: { increment: 1 } },
@@ -154,15 +200,15 @@ export class SupportService {
     return toRequesterMessage(message);
   }
 
-  async readMine(userId: string, id: string): Promise<void> {
-    await this.ownTicket(userId, id);
+  async readMine(requester: Requester, id: string): Promise<void> {
+    await this.ownTicket(requester, id);
     // Only a change is announced, so opening a read conversation tells no one anything.
     const { count } = await this.prisma.supportTicket.updateMany({ where: { id, requesterUnread: { gt: 0 } }, data: { requesterUnread: 0 } });
     if (count > 0) await this.announce(id);
   }
 
-  async closeMine(userId: string, id: string) {
-    await this.ownTicket(userId, id);
+  async closeMine(requester: Requester, id: string) {
+    await this.ownTicket(requester, id);
     await this.prisma.supportTicket.updateMany({ where: { id, status: 'OPEN' }, data: { status: 'CLOSED', closedAt: new Date() } });
     const row = await this.announce(id);
     return toRequesterTicket(row);
@@ -177,10 +223,15 @@ export class SupportService {
       ...(assigned === 'me' && { assigneeId: staff.id }),
       ...(assigned === 'none' && { assigneeId: null }),
       ...(unread !== undefined && { supportUnread: unread ? { gt: 0 } : 0 }),
-      ...(requesterRole && { requester: { role: requesterRole } }),
-      // By the requester's name or the subject.
+      ...(requesterRole && (requesterRole === 'GUEST' ? { requesterId: null } : { requester: { role: requesterRole } })),
+      // By the requester's name, a guest's name or number, or the subject.
       ...(q && {
-        OR: [{ subject: { contains: q, mode: 'insensitive' } }, { requester: { fullName: { contains: q, mode: 'insensitive' } } }],
+        OR: [
+          { subject: { contains: q, mode: 'insensitive' } },
+          { requester: { fullName: { contains: q, mode: 'insensitive' } } },
+          { guestName: { contains: q, mode: 'insensitive' } },
+          { guestPhone: { contains: q } },
+        ],
       }),
     };
     const [total, rows] = await Promise.all([
@@ -236,14 +287,12 @@ export class SupportService {
     const row = await this.announce(id, message);
     // Only the first reply she hasn't read yet notifies her: a burst of messages is one notification.
     if (ticket.requesterUnread === 0) {
-      void this.notifications
-        .send([row.requester.id], {
-          type: 'GENERAL',
-          title: 'ردّ الدعم الفني على رسالتك',
-          body: row.subject,
-          dedupeKey: supportReplyKey(id, message.id),
-        })
-        .catch(() => undefined);
+      const notice = { type: 'GENERAL' as const, title: 'ردّ الدعم الفني على رسالتك', body: row.subject };
+      // A guest has no notifications list: the push goes straight to their devices, and opens the conversation.
+      const sent = row.requester
+        ? this.notifications.send([row.requester.id], { ...notice, dedupeKey: supportReplyKey(id, message.id) })
+        : this.push.deliverToGuest(row.guestKeyHash!, { ...notice, id: message.id, opens: { opens: 'support', ticketId: id } });
+      void sent.catch(() => undefined);
     }
     return toSupportMessage(message);
   }
@@ -293,12 +342,22 @@ export class SupportService {
     ]);
     const allowed = new Set<string>();
     for (const { id } of requesters) allowed.add(`REQUESTER:${id}`);
+    // A guest listens for as long as their key has a conversation.
+    const guests = ids.filter(isGuestHubId);
+    if (guests.length > 0) {
+      const rows = await this.prisma.supportTicket.findMany({
+        where: { guestKeyHash: { in: guests.map(guestKeyHashOf) } },
+        distinct: ['guestKeyHash'],
+        select: { guestKeyHash: true },
+      });
+      for (const { guestKeyHash } of rows) allowed.add(`REQUESTER:${guestHubId(guestKeyHash!)}`);
+    }
     for (const { id } of support) allowed.add(`SUPPORT:${id}`);
     return allowed;
   }
 
-  private async ownTicket(userId: string, id: string): Promise<void> {
-    const found = await this.prisma.supportTicket.findFirst({ where: { id, requesterId: userId }, select: { id: true } });
+  private async ownTicket(requester: Requester, id: string): Promise<void> {
+    const found = await this.prisma.supportTicket.findFirst({ where: { id, ...ownedBy(requester) }, select: { id: true } });
     if (!found) throw new ApiError(404, 'not_found');
   }
 
@@ -310,10 +369,10 @@ export class SupportService {
   private async announce(id: string, message?: MessageRow): Promise<TicketRow> {
     const row = await this.ticketRow(id);
     if (message) {
-      this.hub.toRequester(row.requester.id, { type: 'message', ticketId: id, message: toRequesterMessage(message) });
+      this.hub.toRequester(requesterHubId(row), { type: 'message', ticketId: id, message: toRequesterMessage(message) });
       this.hub.toSupport({ type: 'message', ticketId: id, message: toSupportMessage(message) });
     }
-    this.hub.toRequester(row.requester.id, { type: 'ticket', ticket: toRequesterTicket(row) });
+    this.hub.toRequester(requesterHubId(row), { type: 'ticket', ticket: toRequesterTicket(row) });
     this.hub.toSupport({ type: 'ticket', ticket: toSupportTicket(row) });
     return row;
   }
@@ -334,7 +393,7 @@ export class SupportService {
     const staff = await this.prisma.user.findMany({ where: SUPPORT_STAFF, select: { id: true } });
     await this.notifications.send(
       staff.map(({ id }) => id),
-      { type: 'GENERAL', title: 'محادثة دعم فني جديدة', body: `${row.requester.fullName} · ${row.subject}`, dedupeKey: supportNewKey(row.id) },
+      { type: 'GENERAL', title: 'محادثة دعم فني جديدة', body: `${requesterLabel(row)} · ${row.subject}`, dedupeKey: supportNewKey(row.id) },
     );
   }
 }

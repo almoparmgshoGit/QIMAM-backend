@@ -433,14 +433,21 @@ export const DEFAULT_WIRD_STEPS: WirdStepDef[] = [
   { id: 5, kind: 'TASK', title: 'سرد وربط السورتين السابقتين', subtitle: 'مع النصاب الجديد' },
 ];
 
-export function wirdConfigOf(template: {
-  wirdSteps: unknown;
-  recitationMode?: RecitationMode;
-  repeatTarget: number;
-  reviewTarget: number;
-  listenTarget: number;
-}): WirdConfig {
-  const recitationMode = template.recitationMode ?? 'LIVE';
+/**
+ * The wird a track gives. `circleHasRecitation` false, for a student whose circle has no isma, takes the track as
+ * one without recitation, whatever its own mode.
+ */
+export function wirdConfigOf(
+  template: {
+    wirdSteps: unknown;
+    recitationMode?: RecitationMode;
+    repeatTarget: number;
+    reviewTarget: number;
+    listenTarget: number;
+  },
+  circleHasRecitation = true,
+): WirdConfig {
+  const recitationMode = circleHasRecitation ? (template.recitationMode ?? 'LIVE') : 'NONE';
   const steps = (template.wirdSteps as WirdStepDef[] | null) ?? DEFAULT_WIRD_STEPS;
   return {
     // The step stays in the track, so switching back to a mode with recitation brings it back as it was.

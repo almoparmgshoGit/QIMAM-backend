@@ -12,6 +12,7 @@ import { CertificatesModule } from './certificates/certificates.module.js';
 import { OriginGuard } from './auth/origin.guard.js';
 import { AllExceptionsFilter } from './common/all-exceptions.filter.js';
 import { validateEnv } from './config/env.js';
+import { LessonsModule } from './lessons/lessons.module.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 import { ProgramModule } from './program/program.module.js';
 import { RecordingsModule } from './recordings/recordings.module.js';
@@ -39,6 +40,7 @@ import { UsersModule } from './users/users.module.js';
     BadgesModule,
     CertificatesModule,
     SupportModule,
+    LessonsModule,
   ],
   controllers: [AppController],
   providers: [

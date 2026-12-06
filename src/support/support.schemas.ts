@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { idSchema, pageFields, textField } from '../common/staff-api.js';
+import { idSchema, pageFields, phoneField, textField } from '../common/staff-api.js';
 
 export const SUPPORT_CATEGORIES = ['TECHNICAL', 'ACCOUNT', 'PROGRAM', 'OTHER'] as const;
 export const MAX_MESSAGE_LENGTH = 4000;
@@ -14,6 +14,14 @@ export const createTicketSchema = z.strictObject({
   body: messageBody,
 });
 export type CreateTicketDto = z.infer<typeof createTicketSchema>;
+
+/** Someone who isn't signed in says who they are, so support knows whom it is answering and can call back. */
+export const createGuestTicketSchema = createTicketSchema.extend({
+  name: z.string().trim().min(2).max(80),
+  age: z.number().int().min(5).max(120),
+  phone: phoneField,
+});
+export type CreateGuestTicketDto = z.infer<typeof createGuestTicketSchema>;
 
 export const sendMessageSchema = z.strictObject({ body: messageBody });
 export type SendMessageDto = z.infer<typeof sendMessageSchema>;
@@ -37,7 +45,8 @@ export const supportTicketsQuerySchema = z.strictObject({
   /** "me": assigned to the caller. "none": waiting for someone to take it. */
   assigned: z.enum(['me', 'none']).optional(),
   category: z.enum(SUPPORT_CATEGORIES).optional(),
-  requesterRole: z.enum(['STUDENT', 'TEACHER', 'SUPERVISOR']).optional(),
+  /** GUEST: those who wrote without signing in. */
+  requesterRole: z.enum(['STUDENT', 'TEACHER', 'SUPERVISOR', 'GUEST']).optional(),
   /** Only those with messages support has not read. */
   unread: z
     .enum(['true', 'false'])

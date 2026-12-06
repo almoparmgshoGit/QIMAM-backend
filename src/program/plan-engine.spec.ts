@@ -409,6 +409,15 @@ describe('the wird steps', () => {
     expect(firstOpenStep(counts([2, 3], 0, 2, 2), none, true)?.id).toBe(4);
   });
 
+  it('leaves the session step out for a circle without isma, whatever the track', () => {
+    const template = { wirdSteps: null, repeatTarget: 3, reviewTarget: 2, listenTarget: 2 };
+    for (const recitationMode of ['LIVE', 'RECORDING'] as const) {
+      const config = wirdConfigOf({ ...template, recitationMode }, false);
+      expect(config.recitationMode).toBe('NONE');
+      expect(config.steps.some(({ kind }) => kind === 'SESSION')).toBe(false);
+    }
+  });
+
   it('lets a student mark only the steps her track allows', () => {
     const session = { id: 1, kind: 'SESSION' as const, title: '', subtitle: '' };
     expect(canSelfMark(session)).toBe(false);

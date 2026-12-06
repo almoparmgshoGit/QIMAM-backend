@@ -94,9 +94,10 @@ export class RecordingsService {
 
     const membership = await this.prisma.circleMembership.findFirst({
       where: { studentId, leftAt: null, circle: { archivedAt: null } },
-      select: { circleId: true },
+      select: { circleId: true, circle: { select: { hasRecitation: true } } },
     });
     if (!membership) throw new ApiError(409, 'no_circle');
+    if (!membership.circle.hasRecitation) throw new ApiError(409, 'circle_has_no_recitation');
     // Only a track that recites by recording takes them. Students with no track yet keep the default, online.
     const student = await this.prisma.user.findUnique({
       where: { id: studentId },

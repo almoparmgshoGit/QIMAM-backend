@@ -331,4 +331,17 @@ export class AppConfigController {
     response.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
     return new StreamableFile(data, { type: 'application/pdf', length: data.length, disposition: `inline; filename*=UTF-8''${encodeURIComponent(`${name}.pdf`)}` });
   }
+
+  /**
+   * A teacher's picture of her circle's week plan. Public by its id, which no one can guess, so the app's image
+   * view can load it without the account's token. A replaced picture has a new id, so it caches for good.
+   */
+  @Public()
+  @Get('week-plans/:id')
+  async weekPlan(@Param('id', { schema: idSchema }) id: string, @Res({ passthrough: true }) response: Response) {
+    const { mimeType, data } = await this.view.weekPlanFile(id);
+    response.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
+    response.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    return new StreamableFile(data, { type: mimeType, length: data.length });
+  }
 }

@@ -7,11 +7,13 @@ import { TeacherProgramController } from './teacher-program.controller.js';
 import { TeacherProgramService } from './teacher-program.service.js';
 import { TeacherController } from './teacher.controller.js';
 import { TeacherService } from './teacher.service.js';
+import { WeekPlanController } from './week-plan.controller.js';
+import { WeekPlanService } from './week-plan.service.js';
 
 @Module({
   imports: [VoiceModule, StudentsModule],
-  controllers: [TeacherProgramController, TeacherController, IsmaController],
+  controllers: [TeacherProgramController, TeacherController, IsmaController, WeekPlanController],
   exports: [TeacherService, TeacherProgramService],
-  providers: [TeacherService, TeacherProgramService, IsmaService],
+  providers: [TeacherService, TeacherProgramService, IsmaService, WeekPlanService],
 })
 export class TeacherModule {}

@@ -67,6 +67,15 @@ const envSchema = z
     VAPID_SUBJECT: z.string().regex(/^(mailto:|https:\/\/)/).optional(),
     /** Needed only when "enhanced push security" is turned on for the project in Expo. */
     EXPO_ACCESS_TOKEN: z.string().min(10).optional(),
+    /**
+     * The group voice rooms of tadabbur lessons. LIVEKIT_URL is what phones and browsers connect to, such as
+     * wss://qimam1.tech/livekit. Set the three together, or none: lessons in the app's room then can't start.
+     */
+    LIVEKIT_URL: z.string().regex(/^wss?:\/\//).optional(),
+    LIVEKIT_API_KEY: z.string().min(3).optional(),
+    LIVEKIT_API_SECRET: z.string().min(16).optional(),
+    /** Where this server calls LiveKit to mute and move people. It runs on the same machine. */
+    LIVEKIT_API_URL: z.url().default('http://127.0.0.1:7880'),
   })
   .superRefine((env, ctx) => {
     if (Boolean(env.TURN_URLS?.length) !== Boolean(env.TURN_SECRET)) {
@@ -80,6 +89,9 @@ const envSchema = z
     }
     if (new Set([Boolean(env.VAPID_PUBLIC_KEY), Boolean(env.VAPID_PRIVATE_KEY), Boolean(env.VAPID_SUBJECT)]).size > 1) {
       ctx.addIssue({ code: 'custom', path: ['VAPID_PUBLIC_KEY'], message: 'VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY and VAPID_SUBJECT go together' });
+    }
+    if (new Set([Boolean(env.LIVEKIT_URL), Boolean(env.LIVEKIT_API_KEY), Boolean(env.LIVEKIT_API_SECRET)]).size > 1) {
+      ctx.addIssue({ code: 'custom', path: ['LIVEKIT_URL'], message: 'LIVEKIT_URL, LIVEKIT_API_KEY and LIVEKIT_API_SECRET go together' });
     }
     if (env.MAIL_DELIVERY === 'smtp' && (!env.SMTP_URL || !env.MAIL_FROM)) {
       ctx.addIssue({ code: 'custom', path: ['SMTP_URL'], message: 'smtp delivery needs SMTP_URL and MAIL_FROM' });

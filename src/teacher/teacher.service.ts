@@ -464,6 +464,11 @@ export class TeacherService {
     const circleId = dto.studentId
       ? (await this.memberOrThrow(teacher.id, dto.studentId)).circleId
       : await this.resolveCircle(teacher.id, dto.circleId);
+    // A circle without isma takes no recitation sessions, for one student or the whole circle.
+    if (dto.kind === 'RECITATION' || dto.kind === 'ISMA') {
+      const circle = await this.prisma.circle.findUnique({ where: { id: circleId }, select: { hasRecitation: true } });
+      if (circle && !circle.hasRecitation) throw new ApiError(409, 'circle_has_no_recitation');
+    }
     // A student recites in a voice session only on a track that recites online.
     if (dto.kind === 'RECITATION' && dto.studentId) {
       const student = await this.prisma.user.findUnique({
@@ -711,7 +716,7 @@ export class TeacherService {
   private circles(teacherId: string) {
     return this.prisma.circle.findMany({
       where: { teacherId, archivedAt: null },
-      select: { id: true, name: true, capacity: true },
+      select: { id: true, name: true, capacity: true, hasRecitation: true },
       orderBy: { createdAt: 'asc' },
     });
   }
