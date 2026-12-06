@@ -45,17 +45,21 @@ const TEST_SELECT = {
   status: true,
   scheduledAt: true,
   startedAt: true,
-  teacher: { select: { id: true, fullName: true } },
+  teacher: { select: { id: true, fullName: true, role: true } },
 } satisfies Prisma.AdmissionTestSelect;
 
 type TestRow = Prisma.AdmissionTestGetPayload<{ select: typeof TEST_SELECT }>;
 
+/**
+ * `teacher` is whoever gives the test: usually the assigned teacher, or the supervisor or the administration
+ * when they hold the session themselves. `role` tells the student which.
+ */
 const toTest = (row: TestRow) => ({
   id: row.id,
   status: row.status,
   scheduledAt: row.scheduledAt,
   startedAt: row.startedAt,
-  teacher: row.teacher ? { id: row.teacher.id, name: row.teacher.fullName } : null,
+  teacher: row.teacher ? { id: row.teacher.id, name: row.teacher.fullName, role: row.teacher.role } : null,
 });
 
 /** «الأحد 16 نوفمبر، 7:30 م» on the reader's own clock. */
@@ -262,6 +266,85 @@ export class AdmissionService {
         : (note ?? 'لم يتم القبول هذه المرة، ويمكنك إعادة الاختبار لاحقًا.'),
     });
     await this.audit.record(staff, accepted ? 'admission.accept' : 'admission.reject', { type: 'student', id: studentId }, { score, trackId: trackData.trackTemplateId ?? null });
+  }
+
+  /**
+   * The supervisor or the administration holds the test session with a waiting student themselves, now: the
+   * student's open test becomes theirs and starts, or one is made for them. A supervisor tests her own section
+   * only. Calling it again for one's own session in progress just returns it, to go back into the room.
+   */
+  async host(staff: StaffActor, studentId: string) {
+    const [student, host] = await Promise.all([
+      this.prisma.user.findFirst({
+        where: { id: studentId, role: 'STUDENT', admissionStatus: { in: ['PENDING', 'REJECTED'] } },
+        select: { id: true, section: true },
+      }),
+      this.prisma.user.findUniqueOrThrow({ where: { id: staff.id }, select: { section: true, role: true } }),
+    ]);
+    if (!student) throw notFound();
+    if (!isAdministration(staff) && host.section !== student.section) throw new ApiError(409, 'section_mismatch');
+
+    const { test, previousTeacherId, resumed } = await this.prisma.$transaction(async (tx) => {
+      const open = await tx.admissionTest.findFirst({ where: { studentId, status: { in: [...OPEN] } }, select: { id: true, status: true, teacherId: true } });
+      if (open?.status === 'IN_PROGRESS') {
+        if (open.teacherId !== staff.id) throw new ApiError(409, 'test_in_progress');
+        return { test: await tx.admissionTest.findUniqueOrThrow({ where: { id: open.id }, select: TEST_SELECT }), previousTeacherId: null, resumed: true };
+      }
+      const startedAt = new Date();
+      if (open) {
+        // A time booked with the assigned teacher is hers, so taking the test over frees it.
+        await tx.admissionSlot.updateMany({ where: { testId: open.id }, data: { testId: null } });
+        const { count } = await tx.admissionTest.updateMany({
+          where: { id: open.id, status: 'SCHEDULED' },
+          data: { teacherId: staff.id, status: 'IN_PROGRESS', startedAt, scheduledAt: startedAt },
+        });
+        if (count !== 1) throw new ApiError(409, 'test_in_progress');
+        return {
+          test: await tx.admissionTest.findUniqueOrThrow({ where: { id: open.id }, select: TEST_SELECT }),
+          previousTeacherId: open.teacherId !== staff.id ? open.teacherId : null,
+          resumed: false,
+        };
+      }
+      const created = await tx.admissionTest.create({
+        data: { studentId, teacherId: staff.id, status: 'IN_PROGRESS', startedAt, scheduledAt: startedAt },
+        select: TEST_SELECT,
+      });
+      return { test: created, previousTeacherId: null, resumed: false };
+    });
+
+    if (resumed) return toTest(test);
+
+    const hostTitle = host.role === 'SUPERVISOR' ? '{{المشرف|المشرفة}}' : 'الإدارة';
+    await this.notifications.send([studentId], {
+      type: 'GENERAL',
+      title: 'بدأت جلسة اختبار القبول',
+      body: `${hostTitle} في غرفة الاختبار الآن، {{فادخل|فادخلي}} من التطبيق.`,
+    });
+    if (previousTeacherId) {
+      const name = (await this.prisma.user.findUnique({ where: { id: studentId }, select: { fullName: true } }))?.fullName ?? '';
+      await this.notifications.send([previousTeacherId], {
+        type: 'GENERAL',
+        title: 'تولّت الإدارة اختبار قبول',
+        body: `${name} · لم يعد هذا الاختبار مسندًا إليك.`,
+      });
+    }
+    await this.audit.record(staff, 'admission.host', { type: 'student', id: studentId }, { testId: test.id });
+    return toTest(test);
+  }
+
+  /** Ends the session this staff member holds. The result is recorded apart, from the decision. */
+  async hostEnd(staff: StaffActor, testId: string): Promise<void> {
+    const { count } = await this.prisma.admissionTest.updateMany({
+      where: { id: testId, teacherId: staff.id, status: 'IN_PROGRESS' },
+      data: { status: 'COMPLETED', endedAt: new Date() },
+    });
+    if (count !== 1) throw await this.stateError(staff, testId);
+    this.voice.endAdmissionRoom(testId);
+  }
+
+  /** The way into the room of a session this staff member holds. */
+  hostVoiceTicket(staff: StaffActor, testId: string) {
+    return this.voice.ticketForAdmissionTeacher(staff.id, testId);
   }
 
   /** A decision ends whatever test was still open: one in the room is finished, one not yet held is cancelled. */

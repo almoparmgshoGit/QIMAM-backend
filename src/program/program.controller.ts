@@ -56,6 +56,26 @@ export class AdmissionsController {
     return this.admissions.assign(staff, id, body);
   }
 
+  /** Holds the test session with this student now, in place of a teacher. */
+  @Post(':id/session')
+  @HttpCode(200)
+  host(@CurrentStaff() staff: StaffActor, @Param('id', { schema: idSchema }) id: string) {
+    return this.admissions.host(staff, id);
+  }
+
+  /** A one-time ticket into the room of a session this staff member holds. */
+  @Post('tests/:id/voice-ticket')
+  @HttpCode(200)
+  voiceTicket(@CurrentStaff() staff: StaffActor, @Param('id', { schema: idSchema }) id: string) {
+    return this.admissions.hostVoiceTicket(staff, id);
+  }
+
+  @Post('tests/:id/end')
+  @HttpCode(204)
+  async end(@CurrentStaff() staff: StaffActor, @Param('id', { schema: idSchema }) id: string) {
+    await this.admissions.hostEnd(staff, id);
+  }
+
   @Post(':id/decision')
   @HttpCode(204)
   async decide(

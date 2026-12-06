@@ -985,6 +985,49 @@ describe('program', () => {
       }
     });
 
+    it('lets the supervisor hold the admission session herself, and the waiting student sees it start', async () => {
+      await setAdmission(true);
+      try {
+        const student = await newStudent();
+        const fresh = await newStudent();
+        const teacher = await newStaff('TEACHER', supervisorAId);
+        const me = () => t.http().get('/v1/me/admission').set(bearer(student.accessToken));
+
+        // A test assigned to a teacher is taken over, and the teacher is told.
+        const { body: assigned } = await supervisorA.put(`/v1/admissions/${student.id}/test`).send({ teacherId: teacher.id, scheduledAt: null }).expect(200);
+        const { body: hosted } = await supervisorA.post(`/v1/admissions/${student.id}/session`).expect(200);
+        const testId = (hosted as { id: string }).id;
+        expect(testId).toBe((assigned as { id: string }).id);
+        expect(hosted).toMatchObject({ status: 'IN_PROGRESS', teacher: { id: supervisorAId, role: 'SUPERVISOR' } });
+        expect(await t.prisma.notification.count({ where: { userId: teacher.id, title: 'تولّت الإدارة اختبار قبول' } })).toBe(1);
+        await teacher.client.post(`/v1/teacher/admission/tests/${testId}/start`).expect(404);
+
+        const view = (await me().expect(200)).body as { test: { id: string; status: string; teacher: { role: string } } };
+        expect(view.test).toMatchObject({ id: testId, status: 'IN_PROGRESS', teacher: { role: 'SUPERVISOR' } });
+        expect(await t.prisma.notification.count({ where: { userId: student.id, title: 'بدأت جلسة اختبار القبول' } })).toBe(1);
+
+        // Both may enter, and asking again goes back into the same session.
+        await t.http().post(`/v1/me/admission/tests/${testId}/voice-ticket`).set(bearer(student.accessToken)).expect(200);
+        await supervisorA.post(`/v1/admissions/tests/${testId}/voice-ticket`).expect(200);
+        await admin.post(`/v1/admissions/tests/${testId}/voice-ticket`).expect(404);
+        expect(((await supervisorA.post(`/v1/admissions/${student.id}/session`).expect(200)).body as { id: string }).id).toBe(testId);
+        // Someone else can't take over a session in progress.
+        await admin.post(`/v1/admissions/${student.id}/session`).expect(409);
+
+        await supervisorA.post(`/v1/admissions/tests/${testId}/end`).expect(204);
+        await t.http().post(`/v1/me/admission/tests/${testId}/voice-ticket`).set(bearer(student.accessToken)).expect(409);
+        await supervisorA.post(`/v1/admissions/${student.id}/decision`).send({ accepted: true, score: 8, note: null }).expect(204);
+
+        // With no test given yet, one is made for the session.
+        const { body: made } = await admin.post(`/v1/admissions/${fresh.id}/session`).expect(200);
+        expect(made).toMatchObject({ status: 'IN_PROGRESS', teacher: { role: 'ADMIN' } });
+        await admin.post(`/v1/admissions/${fresh.id}/decision`).send({ accepted: false, score: null, note: null }).expect(204);
+        expect((await t.prisma.admissionTest.findUniqueOrThrow({ where: { id: (made as { id: string }).id } })).status).toBe('COMPLETED');
+      } finally {
+        await setAdmission(false);
+      }
+    });
+
     it('sends reminders at the student\'s own time, in their own zone', async () => {
       const student = await newStudent();
       await t.http().patch('/v1/me').set(bearer(student.accessToken)).send({ preferences: { timeZone: 'America/New_York', reminderMinutes: 18 * 60 } }).expect(200);
