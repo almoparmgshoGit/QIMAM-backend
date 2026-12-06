@@ -715,7 +715,7 @@ export class AdminCurriculumService {
     const lastMonth = new Date(Date.UTC(dayStart.getUTCFullYear(), dayStart.getUTCMonth() - 1, 1));
     const student = { role: 'STUDENT' as const };
     // The same students as the list's "awaiting assignment" filter and the supervisor's distribution board.
-    const awaitingAssignmentWhere = { ...student, status: 'ACTIVE' as const, admissionStatus: 'ACCEPTED' as const, memberships: { none: { leftAt: null } } };
+    const awaitingAssignmentWhere = { ...student, status: 'ACTIVE' as const, admissionStatus: { in: ['ACCEPTED' as const, 'PENDING' as const] }, memberships: { none: { leftAt: null } } };
     // Registered and not yet decided: waiting for the admission test or its result.
     const awaitingAdmissionWhere = { ...student, status: 'ACTIVE' as const, admissionStatus: 'PENDING' as const };
 

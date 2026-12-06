@@ -300,7 +300,7 @@ export class AdminService {
       ...(query.section ? { section: query.section } : {}),
       ...(query.status === 'suspended' ? { status: 'SUSPENDED' as const } : {}),
       ...(query.status === 'active' ? { status: 'ACTIVE' as const, memberships: { some: { leftAt: null } } } : {}),
-      ...(query.status === 'awaitingAssignment' ? { status: 'ACTIVE' as const, admissionStatus: 'ACCEPTED' as const, memberships: { none: { leftAt: null } } } : {}),
+      ...(query.status === 'awaitingAssignment' ? { status: 'ACTIVE' as const, admissionStatus: { in: ['ACCEPTED' as const, 'PENDING' as const] }, memberships: { none: { leftAt: null } } } : {}),
     };
     const [total, items] = await Promise.all([
       this.prisma.user.count({ where }),
@@ -317,6 +317,7 @@ export class AdminService {
           section: true,
           trackTemplate: { select: { id: true, name: true } },
           status: true,
+          admissionStatus: true,
           createdAt: true,
           memberships: { where: { leftAt: null }, select: { circle: { select: { id: true, name: true } } } },
         },
@@ -324,8 +325,9 @@ export class AdminService {
     ]);
     return {
       total,
-      items: items.map(({ fullName, memberships, phone, trackTemplate, status, ...row }) => ({
+      items: items.map(({ fullName, memberships, phone, trackTemplate, status, admissionStatus, ...row }) => ({
         ...row,
+        admissionPending: admissionStatus === 'PENDING',
         name: fullName,
         phone: maskPhone(phone),
         track: trackTemplate,

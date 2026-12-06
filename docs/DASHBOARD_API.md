@@ -72,7 +72,7 @@
 | `PUT /admissions/:id/test` | `{ teacherId, scheduledAt }` يُسند الاختبار أو يعدّله. `scheduledAt` يكون `null` ليبقى الموعد مفتوحًا، ويُرفض بـ `409 student_picks_time` إن كانت الإعدادات `STUDENT`، و`409 test_in_progress` أثناء الاختبار |
 | `POST /admissions/:id/decision` | `{ accepted, score, note }`. القبول يبدأ الخطة ويصل الطالبة تنبيه. القرار يُنهي الاختبار المفتوح أو يلغيه |
 
-يضبطه `PUT /admin/settings/admission` بالجسم `{ required, scheduling }`، و`scheduling` واحد من: `SUPERVISOR` (المشرفة تحدد الموعد عند الإسناد)، `STUDENT` (الطالبة تحجز من مواعيد المعلمة)، `BOTH` (للمشرفة أن تحدده، وإن تركته تحجز الطالبة). والطالبة غير المقبولة لا خطة لها ولا تظهر في التوزيع (`409 student_not_admitted`).
+يضبطه `PUT /admin/settings/admission` بالجسم `{ required, scheduling }`، و`scheduling` واحد من: `SUPERVISOR` (المشرفة تحدد الموعد عند الإسناد)، `STUDENT` (الطالبة تحجز من مواعيد المعلمة)، `BOTH` (للمشرفة أن تحدده، وإن تركته تحجز الطالبة). والطالبة غير المقبولة لا خطة لها. ومن لم تُختبر بعد (`PENDING`) تظهر في التوزيع وفي «بانتظار الإسناد» بعلامة `admissionPending`، وإسنادها إلى حلقة يقبلها دون اختبار (`admission.waive` في السجل) ويغلق اختباراتها المفتوحة ويبدأ خطتها.
 
 ### المعلمة المختبِرة: `/teacher/admission` (TEACHER فقط)
 

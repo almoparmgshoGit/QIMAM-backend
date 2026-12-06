@@ -269,6 +269,25 @@ export class AdmissionService {
   }
 
   /**
+   * Accepts a student whom staff put in a circle without the admission test. Her open tests are closed, as on a
+   * decision. The caller starts her plan once she is in the circle. Does nothing for a student already accepted.
+   */
+  async admitWithoutTest(staff: StaffActor, studentId: string): Promise<void> {
+    const { count } = await this.prisma.user.updateMany({
+      where: { id: studentId, role: 'STUDENT', admissionStatus: { in: ['PENDING', 'REJECTED'] } },
+      data: { admissionStatus: 'ACCEPTED', admissionScore: null, admissionNote: null, admissionDecidedAt: new Date() },
+    });
+    if (count !== 1) return;
+    await this.closeOpenTests(studentId);
+    await this.notifications.send([studentId], {
+      type: 'GENERAL',
+      title: 'تم قبولك في البرنامج',
+      body: '{{انضممت|انضممتِ}} إلى حلقتك، وبدأت خطتك الآن. بارك الله فيك.',
+    });
+    await this.audit.record(staff, 'admission.waive', { type: 'student', id: studentId });
+  }
+
+  /**
    * The supervisor or the administration holds the test session with a waiting student themselves, now: the
    * student's open test becomes theirs and starts, or one is made for them. A supervisor tests her own section
    * only. Calling it again for one's own session in progress just returns it, to go back into the room.

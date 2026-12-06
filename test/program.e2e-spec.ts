@@ -842,8 +842,26 @@ describe('program', () => {
   describe('gaps from the map', () => {
     const setAdmission = (required: boolean) => admin.put('/v1/admin/settings/admission').send({ required }).expect(204);
 
-    it('holds a new student at the admission test until accepted', async () => {
+    it('accepts a student put in a circle before the admission test', async () => {
       const room = await classroom();
+      await setAdmission(true);
+      try {
+        const student = await newStudent();
+        const board = (await supervisorA.get('/v1/supervisor/distribution').expect(200)).body as { unassigned: { id: string; admissionPending: boolean }[] };
+        expect(board.unassigned.find(({ id }) => id === student.id)?.admissionPending).toBe(true);
+
+        await supervisorA.post(`/v1/supervisor/circles/${room.circleId}/students`).send({ studentId: student.id }).expect(204);
+        const me = (await t.http().get('/v1/me').set(bearer(student.accessToken)).expect(200)).body as { admission: { status: string } };
+        expect(me.admission.status).toBe('accepted');
+        expect(await t.prisma.studentPlan.count({ where: { studentId: student.id } })).toBe(1);
+        const list = (await supervisorA.get('/v1/admissions').expect(200)).body as { applicants: { id: string }[] };
+        expect(list.applicants.some(({ id }) => id === student.id)).toBe(false);
+      } finally {
+        await setAdmission(false);
+      }
+    });
+
+    it('holds a new student at the admission test until accepted', async () => {
       await setAdmission(true);
       try {
         const student = await newStudent();
@@ -855,9 +873,6 @@ describe('program', () => {
         const list = (await supervisorA.get('/v1/admissions').expect(200)).body as { scheduling: string; applicants: { id: string; phone: string }[] };
         expect(list.scheduling).toBe('SUPERVISOR');
         expect(list.applicants.some(({ id }) => id === student.id)).toBe(true);
-        const { body: refused } = await supervisorA.post(`/v1/supervisor/circles/${room.circleId}/students`).send({ studentId: student.id }).expect(409);
-        expect(refused).toMatchObject({ code: 'student_not_admitted' });
-
         await supervisorA.post(`/v1/admissions/${student.id}/decision`).send({ accepted: false, score: 4, note: 'أعيدي بعد شهر' }).expect(204);
         const rejected = (await t.http().get('/v1/me').set(bearer(student.accessToken)).expect(200)).body as { admission: { status: string; note: string } };
         expect(rejected.admission).toEqual({ status: 'rejected', note: 'أعيدي بعد شهر' });

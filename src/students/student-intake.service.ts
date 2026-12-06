@@ -8,6 +8,7 @@ import { idSchema, isUniqueViolation, phoneField, textField } from '../common/st
 import type { StudentSection } from '../generated/prisma/enums.js';
 import { AuditService } from '../prisma/audit.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { AdmissionService } from '../program/admission.service.js';
 import { PlanService } from '../program/plan.service.js';
 import { assertStudentFitsCircle } from '../supervisor/circle-track.js';
 
@@ -34,6 +35,7 @@ export class StudentIntakeService {
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
     private readonly plans: PlanService,
+    private readonly admissions: AdmissionService,
   ) {}
 
   /** Into the teacher's own circle. */
@@ -62,9 +64,8 @@ export class StudentIntakeService {
    * administration's assignments, so every way into a circle passes the same checks.
    */
   async enroll(actor: StaffActor, circleId: string, studentId: string): Promise<void> {
-    const student = await this.prisma.user.findFirst({ where: { id: studentId, role: 'STUDENT', status: 'ACTIVE' }, select: { admissionStatus: true } });
+    const student = await this.prisma.user.findFirst({ where: { id: studentId, role: 'STUDENT', status: 'ACTIVE' }, select: { id: true } });
     if (!student) throw notFound();
-    if (student.admissionStatus !== 'ACCEPTED') throw new ApiError(409, 'student_not_admitted');
     await assertStudentFitsCircle(this.prisma, circleId, studentId);
 
     try {
@@ -81,6 +82,8 @@ export class StudentIntakeService {
       if (isUniqueViolation(error)) throw new ApiError(409, 'already_assigned');
       throw error;
     }
+    // Staff may put a student in a circle before her admission test: joining it accepts her.
+    await this.admissions.admitWithoutTest(actor, studentId);
     // Joining a circle is when the student's plan begins.
     await this.plans.startPlan(studentId);
     await this.audit.record(actor, 'student.assign', { type: 'student', id: studentId }, { circleId });

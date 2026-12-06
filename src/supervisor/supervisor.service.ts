@@ -305,11 +305,12 @@ export class SupervisorService {
         where: {
           role: 'STUDENT',
           status: 'ACTIVE',
-          admissionStatus: 'ACCEPTED',
+          // A student still waiting for her admission test may be placed too: joining a circle accepts her.
+          admissionStatus: { in: ['ACCEPTED', 'PENDING'] },
           memberships: { none: { leftAt: null } },
         },
         orderBy: { createdAt: 'asc' },
-        select: { id: true, fullName: true, trackTemplate: { select: { id: true, name: true } } },
+        select: { id: true, fullName: true, admissionStatus: true, trackTemplate: { select: { id: true, name: true } } },
       }),
       this.prisma.transferRequest.findMany({
         where: { status: { in: [...OPEN_TRANSFER] }, toCircle: supervisedCircle(staff.id) },
@@ -325,11 +326,12 @@ export class SupervisorService {
       }),
     ]);
 
-    const toStudent = (student: { id: string; fullName: string; trackTemplate: { id: string; name: string } | null }) => ({
+    const toStudent = (student: { id: string; fullName: string; admissionStatus?: string; trackTemplate: { id: string; name: string } | null }) => ({
       id: student.id,
       name: student.fullName,
       track: student.trackTemplate?.name ?? null,
       trackId: student.trackTemplate?.id ?? null,
+      admissionPending: student.admissionStatus === 'PENDING',
     });
 
     return {
