@@ -83,6 +83,9 @@ interface GateContext {
   reflected: boolean;
 }
 
+/** The later of two days. A null second day leaves the first. */
+const laterOf = (day: Date, other: Date | null): Date => (other && other > day ? other : day);
+
 @Injectable()
 export class PlanService {
   private readonly unitCache = new Map<string, PlanUnit[]>();
@@ -102,6 +105,7 @@ export class PlanService {
       select: {
         admissionStatus: true,
         trackStart: true,
+        planStartsOn: true,
         trackTemplate: { select: { id: true, kind: true, surahOrder: true, juzFrom: true, juzTo: true, durationMonths: true } },
       },
     });
@@ -116,7 +120,7 @@ export class PlanService {
     const from = startSurah === null ? 0 : Math.max(order.indexOf(startSurah), 0);
     const surahOrder = [...order.slice(from), ...order.slice(0, from)];
 
-    const startOn = riyadhDate();
+    const startOn = laterOf(riyadhDate(), student.planStartsOn);
     await this.prisma.studentPlan.createMany({
       data: [
         {
@@ -130,6 +134,35 @@ export class PlanService {
       ],
       skipDuplicates: true,
     });
+  }
+
+  /**
+   * Sets the day the student's plan begins, or clears it with null to begin today. A plan she has already worked on
+   * keeps its start, so the date can't undo her progress. Without a plan yet, the date waits for the plan to start.
+   */
+  async setStartDate(studentId: string, startsOn: Date | null): Promise<{ startOn: Date | null }> {
+    const today = riyadhDate();
+    if (startsOn && startsOn < today) throw new ApiError(422, 'start_date_past');
+    const plan = await this.prisma.studentPlan.findUnique({
+      where: { studentId },
+      select: { id: true, completedUnits: true, template: { select: { kind: true, durationMonths: true } }, _count: { select: { logs: true, progress: true } } },
+    });
+    // Begun means a portion she or her teacher recorded, or a step ticked. A starting point the administration set
+    // isn't work of hers, so it moves with the new date.
+    if (plan && (plan._count.logs > 0 || plan._count.progress > 0)) {
+      throw new ApiError(409, 'plan_started');
+    }
+    const startOn = laterOf(today, startsOn);
+    await this.prisma.$transaction(async (tx) => {
+      await tx.user.update({ where: { id: studentId }, data: { planStartsOn: startsOn } });
+      if (plan) {
+        await tx.studentPlan.updateMany({
+          where: { id: plan.id, completedUnits: plan.completedUnits },
+          data: { startOn, reviewEndsOn: plan.template.kind === 'REVIEW' ? reviewEndsOnFor(startOn, plan.template.durationMonths) : null },
+        });
+      }
+    });
+    return { startOn: plan ? startOn : null };
   }
 
   /**
@@ -247,6 +280,8 @@ export class PlanService {
    * finished has its consolidation days before the next one opens.
    */
   async assertWirdOpen(planId: string): Promise<void> {
+    const plan = await this.prisma.studentPlan.findUnique({ where: { id: planId }, select: { startOn: true } });
+    if (plan && plan.startOn > riyadhDate()) throw new ApiError(409, 'plan_not_started');
     const wird = await this.todayWird(planId);
     if (wird.hold) throw new ApiError(409, 'consolidation_pending');
     if (wird.doneUnit !== null) throw new ApiError(409, 'wird_done_today');
@@ -296,9 +331,9 @@ export class PlanService {
   async markSessionStep(studentId: string, event: SessionEvent): Promise<void> {
     const plan = await this.prisma.studentPlan.findUnique({
       where: { studentId },
-      select: { id: true, status: true, completedUnits: true, template: { select: { wirdSteps: true, recitationMode: true, repeatTarget: true, reviewTarget: true, listenTarget: true } } },
+      select: { id: true, status: true, completedUnits: true, startOn: true, template: { select: { wirdSteps: true, recitationMode: true, repeatTarget: true, reviewTarget: true, listenTarget: true } } },
     });
-    if (!plan || plan.status !== 'ACTIVE') return;
+    if (!plan || plan.status !== 'ACTIVE' || plan.startOn > riyadhDate()) return;
     const config = wirdConfigOf(plan.template, await studentCircleHasRecitation(this.prisma, studentId));
     const step = config.steps.find(({ kind }) => kind === 'SESSION');
     if (!step || !sessionEventFinishes(stepOptions(step).completion, event, config.recitationMode)) return;
@@ -646,9 +681,13 @@ export class PlanService {
     index: number,
     where: Prisma.StudentPlanWhereInput = {},
     extra: Prisma.StudentPlanUpdateManyMutationInput = {},
+    from: Date = riyadhDate(),
   ): Promise<void> {
     // Gates of the surahs still to memorize go, and so does any gate still waiting before them.
     const ahead = [...new Set(units.slice(index).map((unit) => unit.surah))];
+    const student = await this.prisma.user.findUnique({ where: { id: plan.studentId }, select: { planStartsOn: true } });
+    // A plan set to begin later still begins then. Otherwise the clock starts on `from`, today unless told otherwise.
+    const startOn = laterOf(from, student?.planStartsOn ?? null);
     await this.prisma.$transaction(async (tx) => {
       const moved = await tx.studentPlan.updateMany({
         where: { ...where, id: plan.id, completedUnits: plan.completedUnits },
@@ -656,7 +695,7 @@ export class PlanService {
           ...extra,
           completedUnits: index,
           baseUnits: index,
-          startOn: riyadhDate(),
+          startOn,
           creditedDays: 0,
           status: 'ACTIVE',
           completedAt: null,
@@ -671,8 +710,8 @@ export class PlanService {
   }
 
   /**
-   * The student's own choice of where her wird begins, for one who memorized before the program. She may make it
-   * once, even after starting the wird, such as when she began from the wrong place. A finished track is left to the administration.
+   * The student's own choice of where her wird begins, for one who memorized before the program or who began from
+   * the wrong place. She may change it as often as she needs. A finished track is left to the administration.
    */
   async ownPositionOptions(studentId: string) {
     const plan = await this.prisma.studentPlan.findUnique({
@@ -681,11 +720,8 @@ export class PlanService {
     });
     const options = await this.positionOptions(studentId);
     if (!plan || !options) return null;
-    const reason =
-      plan.selfPositionedAt ? 'already_set'
-      // A finished track has its certificate, so moving it is for the administration.
-      : plan.status === 'COMPLETED' ? 'started'
-      : null;
+    // A finished track has its certificate, so moving it is for the administration.
+    const reason = plan.status === 'COMPLETED' ? 'started' : null;
     return { ...options, allowed: reason === null, reason, setAt: plan.selfPositionedAt };
   }
 
@@ -704,18 +740,23 @@ export class PlanService {
     };
   }
 
-  /** Sets where her wird begins: she memorized `fromAyah` to `toAyah` of `surah`, and goes on after it. */
-  async setOwnPosition(studentId: string, surah: number, fromAyah: number, toAyah: number) {
+  /**
+   * Sets where her wird begins: she memorized `fromAyah` to `toAyah` of `surah`, and goes on after it. With
+   * `startsOn` 'today' the portion after it is today's wird; with 'tomorrow' today is free and it is tomorrow's.
+   */
+  async setOwnPosition(studentId: string, surah: number, fromAyah: number, toAyah: number, startsOn: 'today' | 'tomorrow' = 'today') {
     if (fromAyah > toAyah) throw new ApiError(400, 'invalid_range');
     const options = await this.ownPositionOptions(studentId);
     if (!options) throw new ApiError(404, 'no_plan');
-    if (!options.allowed) throw new ApiError(409, options.reason === 'already_set' ? 'position_already_set' : 'plan_started');
+    if (!options.allowed) throw new ApiError(409, 'plan_started');
     const range = options.surahs.find((item) => item.surah === surah);
     if (!range || fromAyah < range.fromAyah || toAyah > range.toAyah) throw new ApiError(400, 'position_outside_plan');
 
     const { plan, units, index } = await this.ownResume(studentId, surah, toAyah);
-    // Once only, checked again in the update itself. Work she recorded from the new place on is undone.
-    await this.moveTo(plan, units, index, { selfPositionedAt: null }, { selfPositionedAt: new Date() });
+    // Work she recorded from the new place on is undone. A finished plan is checked again in the update itself.
+    const today = riyadhDate();
+    const from = startsOn === 'tomorrow' ? plusDays(today, 1) : today;
+    await this.moveTo(plan, units, index, { status: { not: 'COMPLETED' } }, { selfPositionedAt: new Date() }, from);
     await this.prisma.auditLog.create({
       data: {
         actorId: studentId,
@@ -723,7 +764,7 @@ export class PlanService {
         action: 'plan.self_position',
         targetType: 'student',
         targetId: studentId,
-        metadata: { surah, fromAyah, toAyah, to: index },
+        metadata: { surah, fromAyah, toAyah, to: index, startsOn },
       },
     });
     return this.previewOwnPosition(studentId, surah, toAyah);

@@ -177,3 +177,9 @@ export const setPlanPositionSchema = z.strictObject({
   ayah: z.number().int().min(1).max(286),
 });
 export type SetPlanPositionDto = z.infer<typeof setPlanPositionSchema>;
+
+/** The day the student's plan begins, as YYYY-MM-DD in Riyadh's calendar, or null to begin it today. */
+export const setPlanStartSchema = z.strictObject({
+  startsOn: z.iso.date().nullable(),
+});
+export type SetPlanStartDto = z.infer<typeof setPlanStartSchema>;

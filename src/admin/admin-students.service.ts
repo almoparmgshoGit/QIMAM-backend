@@ -12,7 +12,7 @@ import { assertStudentFitsCircle } from '../supervisor/circle-track.js';
 import { SupervisorService } from '../supervisor/supervisor.service.js';
 import { TeacherProgramService } from '../teacher/teacher-program.service.js';
 import { TeacherService } from '../teacher/teacher.service.js';
-import type { SetPlanPositionDto, UpdateStudentDto } from './admin.schemas.js';
+import type { SetPlanPositionDto, SetPlanStartDto, UpdateStudentDto } from './admin.schemas.js';
 
 const notFound = () => new ApiError(404, 'not_found');
 const OPEN_TRANSFER = ['PENDING_ADMIN', 'PENDING_TEACHER'] as const;
@@ -48,6 +48,7 @@ export class AdminStudentsService {
         language: true,
         status: true,
         trackStart: true,
+        planStartsOn: true,
         admissionStatus: true,
         admissionScore: true,
         admissionNote: true,
@@ -92,6 +93,8 @@ export class AdminStudentsService {
       trackId: student.trackTemplate?.id ?? null,
       trackCode: student.trackTemplate?.code ?? null,
       trackStart: student.trackStart,
+      /** The day the administration set for the plan to begin, as YYYY-MM-DD. Null begins it on acceptance. */
+      planStartsOn: student.planStartsOn?.toISOString().slice(0, 10) ?? null,
       admission: {
         status: student.admissionStatus,
         score: student.admissionScore === null ? null : Number(student.admissionScore),
@@ -260,6 +263,15 @@ export class AdminStudentsService {
     await this.audit.record(admin, 'student.delete', { type: 'student', id: studentId });
     // Apple asks that an app deleting an account also ends its link to the Apple ID.
     if (student.appleRefreshToken && student.appleClientId) await this.apple.revoke(student.appleRefreshToken, student.appleClientId);
+  }
+
+  /** Sets the day the student's plan begins, or clears it. Refused once the student has worked on the plan. */
+  async setPlanStart(admin: StaffActor, studentId: string, dto: SetPlanStartDto): Promise<{ startOn: string | null }> {
+    await this.studentOrThrow(studentId);
+    const startsOn = dto.startsOn === null ? null : new Date(`${dto.startsOn}T00:00:00Z`);
+    const { startOn } = await this.plans.setStartDate(studentId, startsOn);
+    await this.audit.record(admin, 'student.plan_start', { type: 'student', id: studentId }, { startsOn: dto.startsOn });
+    return { startOn: startOn?.toISOString().slice(0, 10) ?? null };
   }
 
   private async restartPlan(studentId: string): Promise<void> {

@@ -6,7 +6,9 @@ import {
   type MoveStudentDto,
   moveStudentSchema,
   type SetPlanPositionDto,
+  type SetPlanStartDto,
   setPlanPositionSchema,
+  setPlanStartSchema,
   type UpdateStudentDto,
   updateStudentSchema,
 } from './admin.schemas.js';
@@ -66,6 +68,15 @@ export class AdminStudentsController {
     @Body({ schema: setPlanPositionSchema }) body: SetPlanPositionDto,
   ) {
     return this.students.setPlanPosition(admin, id, body);
+  }
+
+  @Post(':id/plan-start')
+  setPlanStart(
+    @CurrentStaff() admin: StaffActor,
+    @Param('id', { schema: idSchema }) id: string,
+    @Body({ schema: setPlanStartSchema }) body: SetPlanStartDto,
+  ) {
+    return this.students.setPlanStart(admin, id, body);
   }
 
   @Post(':id/sign-out')

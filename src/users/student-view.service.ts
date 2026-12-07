@@ -27,6 +27,9 @@ import {
   unitLabel,
   wirdConfigOf,
   wirdCountsOf,
+  type ConsolidationHold,
+  type PlanRules,
+  type PlanUnit,
 } from '../program/plan-engine.js';
 import { scopeLabel } from '../program/scope.js';
 import { PlanService } from '../program/plan.service.js';
@@ -57,6 +60,23 @@ const iso = (date: Date) => date.toISOString().slice(0, 10);
 const plusDays = (date: Date, days: number) => new Date(date.getTime() + days * DAY_MS);
 
 /** Everything the app's own screens show. Each query is limited to the signed-in student. */
+/**
+ * When she would finish. A plan set to begin later is laid out from its first day, and the days left still count
+ * from today, so they include the wait.
+ */
+function finishOf(
+  units: PlanUnit[],
+  rules: PlanRules,
+  completed: number,
+  today: Date,
+  hold: ConsolidationHold | null,
+  startOn: Date,
+): { remainingDays: number; finishOn: Date } | null {
+  if (startOn <= today) return projectFinish(units, rules, completed, today, hold);
+  const finish = projectFinish(units, rules, completed, startOn, hold);
+  return finish && { finishOn: finish.finishOn, remainingDays: Math.round((finish.finishOn.getTime() - today.getTime()) / DAY_MS) };
+}
+
 @Injectable()
 export class StudentViewService {
   constructor(
@@ -152,7 +172,9 @@ export class StudentViewService {
       gateOpenedOn: gateRows[0]?.openedOn ?? null,
     };
     const week = buildWeek(units, rules, position, today, doneDates, hold);
-    const finish = projectFinish(units, rules, plan.completedUnits, today, hold);
+    // A plan set to begin later counts its days from then.
+    const notStarted = plan.startOn > today;
+    const finish = finishOf(units, rules, plan.completedUnits, today, hold, plan.startOn);
     // Once she has done today's wird, the day shows it finished, and the next unit opens tomorrow.
     // A missed day carries over, so today's wird can hold several portions, done one after another.
     const todayWird = await this.plans.todayWird(plan.id);
@@ -204,6 +226,8 @@ export class StudentViewService {
 
     return {
       trackName: plan.template.name,
+      /** The day her plan begins, as YYYY-MM-DD, while it is still ahead. Null once it has begun: no wird opens before it. */
+      startsOn: notStarted ? iso(plan.startOn) : null,
       /** Her track's plan as a PDF. Null while the administration hasn't uploaded one. */
       planFileUrl: trackPlanUrl(plan.template),
       rule: `${dailyUnitLabel(rules.dailyUnit, rules.dailyAyahs)} · ${formatDays(rules.wirdDays)}`,
@@ -442,7 +466,7 @@ export class StudentViewService {
     const todayKey = iso(today);
     for (const week of weeks) if (week.from <= todayKey && todayKey <= week.to) week.current = true;
 
-    const finish = projectFinish(units, rules, plan.completedUnits, today, hold);
+    const finish = finishOf(units, rules, plan.completedUnits, today, hold, plan.startOn);
     const config = wirdConfigOf(plan.template, await studentCircleHasRecitation(this.prisma, studentId));
     return {
       trackName: plan.template.name,
@@ -595,7 +619,7 @@ export class StudentViewService {
       absenceLevel: absenceLevel(attendance.flatMap(({ attendance: status }) => (status ? [status] : []))),
       progress: summary?.status === 'no_plan' ? null : (summary?.progress ?? null),
       finish:
-        plan && resolved && units.length > 0 ? projectFinish(units, resolved.rules, plan.completedUnits, today, resolved.hold) : null,
+        plan && resolved && units.length > 0 ? finishOf(units, resolved.rules, plan.completedUnits, today, resolved.hold, plan.startOn) : null,
       stageExam: exam && { stage: exam.stage, score: Number(exam.score), passed: exam.passed },
     };
   }

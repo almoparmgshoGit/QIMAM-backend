@@ -51,8 +51,8 @@ export class StudentProgramService {
     return this.plans.previewOwnPosition(studentId, surah, toAyah);
   }
 
-  setPlanPosition(studentId: string, body: { surah: number; fromAyah: number; toAyah: number }) {
-    return this.plans.setOwnPosition(studentId, body.surah, body.fromAyah, body.toAyah);
+  setPlanPosition(studentId: string, body: { surah: number; fromAyah: number; toAyah: number; startsOn: 'today' | 'tomorrow' }) {
+    return this.plans.setOwnPosition(studentId, body.surah, body.fromAyah, body.toAyah, body.startsOn);
   }
 
   async markTafsirRead(studentId: string, surah: number): Promise<void> {
