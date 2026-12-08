@@ -169,14 +169,20 @@ export class AuthService {
       // A stopped track takes no new students, whatever an old copy of the app sends.
       const found = await this.prisma.trackTemplate.findUnique({
         where: { code: registration.trackId },
-        select: { id: true, active: true, kind: true, recitationMode: true },
+        select: { id: true, active: true, enrollmentOpen: true, kind: true, recitationMode: true },
       });
-      if (!found?.active || found.kind !== 'MEMORIZATION') throw new ApiError(409, 'track_closed');
+      if (!found?.active || !found.enrollmentOpen || found.kind !== 'MEMORIZATION') throw new ApiError(409, 'track_closed');
       assertTrackFitsSection(found.recitationMode, section);
       template = found;
     }
     // Acceptance is recorded against the wording in force now. The version rises when the wording changes.
-    const [{ version }, admission] = await Promise.all([this.settings.get('pledges'), this.settings.get('admission')]);
+    const [{ version }, admission, enrollment] = await Promise.all([
+      this.settings.get('pledges'),
+      this.settings.get('admission'),
+      this.settings.get('enrollment'),
+    ]);
+    // Closed enrollment still makes the account, on the waitlist, so she hears the moment it opens.
+    const admissionStatus = !enrollment.open ? 'WAITLISTED' : admission.required ? 'PENDING' : 'ACCEPTED';
     try {
       const user = await this.prisma.$transaction(async (tx) => {
         const created = await tx.user.create({
@@ -191,7 +197,7 @@ export class AuthService {
             trackId: registration.trackId ? toTrackId(registration.trackId) : null,
             trackTemplateId: template?.id ?? null,
             trackStart: registration.trackStart ? toStabilizationStart(registration.trackStart) : null,
-            admissionStatus: admission.required ? 'PENDING' : 'ACCEPTED',
+            admissionStatus,
             consents: { create: CONSENTS.map((type) => ({ type, version: String(version) })) },
             notificationPrefs: { create: DEFAULT_NOTIFICATIONS },
           },

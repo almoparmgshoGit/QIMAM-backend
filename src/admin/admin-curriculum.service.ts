@@ -5,7 +5,7 @@ import { createPrivateKey, randomBytes, randomInt } from 'node:crypto';
 import { basename } from 'node:path';
 import { z } from 'zod';
 import type { StaffActor } from '../auth/staff.decorators.js';
-import type { SignInUpdateDto } from './admin-curriculum.schemas.js';
+import type { SignInUpdateDto, TrackEnrollmentDto } from './admin-curriculum.schemas.js';
 import { ApiError } from '../common/api-error.js';
 import { randomId } from '../common/ids.js';
 import { ATTENDANCE_DAY, attendanceRate, pageArgs, riyadhDate, riyadhDayStart } from '../common/staff-api.js';
@@ -74,8 +74,9 @@ export class AdminCurriculumService {
   // ---------- Tracks ----------
 
   async listTracks() {
-    const [tracks, enrollment] = await Promise.all([
+    const [tracks, waitlists, enrollment] = await Promise.all([
       this.prisma.trackTemplate.findMany({ orderBy: TRACK_ORDER }),
+      this.prisma.trackWaitlistEntry.groupBy({ by: ['trackTemplateId'], _count: true }),
       this.prisma.user.groupBy({
         by: ['trackTemplateId', 'section'],
         where: { role: 'STUDENT', status: 'ACTIVE', trackTemplateId: { not: null } },
@@ -91,6 +92,8 @@ export class AdminCurriculumService {
         scopeLabel: track.kind !== 'CORRECTION' ? scopeLabel(track.memorizationOrder, track.juzFrom, track.juzTo, track.selectedSurahs, track.startSurah) : null,
         reviewDays: [0, 1, 2, 3, 4, 5, 6].filter((day) => !track.wirdDays.includes(day)),
         planFileUrl: trackPlanUrl(track),
+        /** Students waiting for this track to open. */
+        waitlisted: waitlists.find((row) => row.trackTemplateId === track.id)?._count ?? 0,
         enrollment: {
           total: rows.reduce((sum, row) => sum + row._count, 0),
           women: rows.find((row) => row.section === 'WOMEN')?._count ?? 0,
@@ -98,6 +101,38 @@ export class AdminCurriculumService {
         },
       };
     });
+  }
+
+  /**
+   * Opens or closes tracks to new students: the ones named, or all. A closed track shows as closed, takes no one new,
+   * and keeps a waitlist. Opening tells each student waiting for it, unless she is on it already, and clears its list.
+   */
+  async setTrackEnrollment(admin: StaffActor, { open, trackIds }: TrackEnrollmentDto): Promise<{ changed: number; notified: number }> {
+    const where = { ...(trackIds ? { id: { in: trackIds } } : {}), enrollmentOpen: !open };
+    const tracks = await this.prisma.trackTemplate.findMany({ where, select: { id: true, name: true } });
+    if (tracks.length === 0) return { changed: 0, notified: 0 };
+    const ids = tracks.map(({ id }) => id);
+    await this.prisma.trackTemplate.updateMany({ where: { id: { in: ids } }, data: { enrollmentOpen: open } });
+    await this.audit.record(admin, open ? 'track.enrollment_open' : 'track.enrollment_close', { type: 'track', id: ids.join(',').slice(0, 200) }, { trackIds: ids });
+    if (!open) return { changed: ids.length, notified: 0 };
+
+    const entries = await this.prisma.trackWaitlistEntry.findMany({
+      where: { trackTemplateId: { in: ids } },
+      select: { studentId: true, trackTemplateId: true, student: { select: { trackTemplateId: true, status: true } } },
+    });
+    let notified = 0;
+    for (const track of tracks) {
+      const waiting = entries
+        .filter((entry) => entry.trackTemplateId === track.id && entry.student.status === 'ACTIVE' && entry.student.trackTemplateId !== track.id)
+        .map(({ studentId }) => studentId);
+      notified += await this.notifications.send(waiting, {
+        type: 'GENERAL',
+        title: `فُتح التسجيل في «${track.name}»`,
+        body: 'المسار الذي كنت{{|ِ}} تنتظر{{|ين}}ه أصبح متاحًا الآن. افتح{{|ي}} التطبيق لاختياره قبل اكتمال العدد.',
+      });
+    }
+    await this.prisma.trackWaitlistEntry.deleteMany({ where: { trackTemplateId: { in: ids } } });
+    return { changed: ids.length, notified };
   }
 
   async createTrack(admin: StaffActor, input: CreateTrackDto) {
@@ -422,7 +457,7 @@ export class AdminCurriculumService {
   // ---------- Settings ----------
 
   async settingsOverview() {
-    const [features, permissions, pledges, admission, stageExam, contact, supportGroups, pages, packs] = await Promise.all([
+    const [features, permissions, pledges, admission, stageExam, contact, supportGroups, pages, packs, enrollment, waitlisted, appUpdates] = await Promise.all([
       this.settings.get('features'),
       this.settings.get('permissions'),
       this.settings.get('pledges'),
@@ -432,8 +467,58 @@ export class AdminCurriculumService {
       this.settings.get('supportGroups'),
       this.prisma.infoPage.findMany({ orderBy: { slug: 'asc' } }),
       this.prisma.languagePack.findMany({ select: { code: true, updatedAt: true } }),
+      this.settings.get('enrollment'),
+      this.prisma.user.count({ where: { role: 'STUDENT', status: 'ACTIVE', admissionStatus: 'WAITLISTED' } }),
+      this.settings.get('appUpdates'),
     ]);
-    return { features, permissions, pledges, admission, stageExam, contact, supportGroups, pages, languagePacks: packs };
+    return {
+      features,
+      permissions,
+      pledges,
+      admission,
+      stageExam,
+      contact,
+      supportGroups,
+      pages,
+      languagePacks: packs,
+      enrollment: { ...enrollment, waitlisted },
+      appUpdates,
+    };
+  }
+
+  /**
+   * Opens or closes enrollment. Opening moves every waiting student into admission, as if she had signed up now: to
+   * the recitation test when one is required, or straight into her plan, and tells her so.
+   */
+  async saveEnrollment(admin: StaffActor, value: SettingValue<'enrollment'>): Promise<{ released: number }> {
+    await this.saveSetting(admin, 'enrollment', value);
+    if (!value.open) return { released: 0 };
+
+    const { required } = await this.settings.get('admission');
+    const waiting = await this.prisma.user.findMany({
+      where: { role: 'STUDENT', admissionStatus: 'WAITLISTED' },
+      orderBy: { createdAt: 'asc' },
+      select: { id: true },
+    });
+    if (waiting.length === 0) return { released: 0 };
+    const ids = waiting.map(({ id }) => id);
+
+    // Only those still waiting move: a second admin opening at the same moment releases no one twice.
+    await this.prisma.user.updateMany({
+      where: { id: { in: ids }, admissionStatus: 'WAITLISTED' },
+      data: { admissionStatus: required ? 'PENDING' : 'ACCEPTED' },
+    });
+    if (!required) for (const id of ids) await this.plans.startPlan(id);
+
+    await this.notifications.send(ids, {
+      type: 'GENERAL',
+      title: 'فُتح التسجيل في قمم',
+      body: required
+        ? 'انتهت فترة الانتظار، وانتقل حسابك إلى اختبار القبول. افتح{{|ي}} التطبيق لمتابعة الخطوة التالية.'
+        : 'انتهت فترة الانتظار، وبدأت خطتك. افتح{{|ي}} التطبيق وابدأ{{|ي}} وردك.',
+    });
+    await this.audit.record(admin, 'enrollment.release', { type: 'setting', id: 'enrollment' }, { released: ids.length });
+    return { released: ids.length };
   }
 
   async saveSetting<K extends SettingKey>(admin: StaffActor, key: K, value: SettingValue<K>): Promise<void> {
@@ -633,6 +718,7 @@ export class AdminCurriculumService {
           startsAt: true,
           endsAt: true,
           recipients: true,
+          public: true,
           createdAt: true,
           circle: { select: { id: true, name: true } },
           track: { select: { id: true, name: true } },
@@ -663,6 +749,7 @@ export class AdminCurriculumService {
       startsAt: dto.startsAt ? new Date(dto.startsAt) : new Date(),
       endsAt: dto.endsAt ? new Date(dto.endsAt) : null,
       publishedAt: new Date(),
+      public: dto.public ?? false,
     };
     const row = await this.prisma.announcement.create({ data, select: { id: true } });
 

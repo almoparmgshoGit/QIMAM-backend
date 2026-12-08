@@ -177,7 +177,7 @@ export class TadabburLessonsService {
     if (lesson.status === 'ENDED' || lesson.status === 'CANCELLED') throw new ApiError(409, 'lesson_over');
     const inviteToken = newInviteToken();
     await this.prisma.tadabburLesson.update({ where: { id }, data: { inviteToken } });
-    if (lesson.status === 'LIVE') await this.livekit.remove(id, GUEST_IDENTITY).catch(() => undefined);
+    if (lesson.status === 'LIVE') await this.livekit.remove(LiveKitService.roomName(id), GUEST_IDENTITY).catch(() => undefined);
     await this.audit.record(admin, 'tadabbur.lesson_invite_renew', { type: 'tadabbur_lesson', id });
     return { inviteToken };
   }
@@ -193,7 +193,7 @@ export class TadabburLessonsService {
       data: { status: 'CANCELLED', endedAt: new Date() },
     });
     if (count !== 1) throw notFound();
-    await this.livekit.close(id);
+    await this.livekit.close(LiveKitService.roomName(id));
     await this.audit.record(admin, 'tadabbur.lesson_cancel', { type: 'tadabbur_lesson', id });
     const lesson = await this.prisma.tadabburLesson.findUniqueOrThrow({ where: { id }, select: LESSON_SELECT });
     await this.announce(lesson, 'cancelled');
@@ -262,7 +262,7 @@ export class TadabburLessonsService {
         where: { surah: lesson.surah, student: audienceOf(lesson) },
         select: { studentId: true, status: true },
       }),
-      lesson.mode === 'LIVE' && lesson.status === 'LIVE' ? this.livekit.studentsInRoom(id) : Promise.resolve([]),
+      lesson.mode === 'LIVE' && lesson.status === 'LIVE' ? this.livekit.studentsInRoom(LiveKitService.roomName(id)) : Promise.resolve([]),
     ]);
     return {
       ...describe(lesson),
@@ -326,17 +326,17 @@ export class TadabburLessonsService {
       data: { status: 'ENDED', endedAt: new Date() },
     });
     if (count === 1 && actor) await this.audit.record(actor, 'tadabbur.lesson_end', { type: 'tadabbur_lesson', id });
-    await this.livekit.close(id);
+    await this.livekit.close(LiveKitService.roomName(id));
   }
 
   async setSpeaking(staff: StaffActor, id: string, studentId: string, speaking: boolean): Promise<void> {
     await this.liveRoom(staff, id);
-    await this.livekit.setSpeaking(id, studentId, speaking);
+    await this.livekit.setSpeaking(LiveKitService.roomName(id), studentId, speaking);
   }
 
   async lowerHand(staff: StaffActor, id: string, studentId: string): Promise<void> {
     await this.liveRoom(staff, id);
-    await this.livekit.lowerHand(id, studentId);
+    await this.livekit.lowerHand(LiveKitService.roomName(id), studentId);
   }
 
   /** Every student's microphone is taken. Hosts keep theirs. */
@@ -346,13 +346,13 @@ export class TadabburLessonsService {
   }
 
   private async muteStudents(id: string): Promise<void> {
-    const students = await this.livekit.studentsInRoom(id);
-    await Promise.all(students.map((studentId) => this.livekit.setSpeaking(id, studentId, false).catch(() => undefined)));
+    const students = await this.livekit.studentsInRoom(LiveKitService.roomName(id));
+    await Promise.all(students.map((studentId) => this.livekit.setSpeaking(LiveKitService.roomName(id), studentId, false).catch(() => undefined)));
   }
 
   async removeFromRoom(staff: StaffActor, id: string, studentId: string): Promise<void> {
     await this.liveRoom(staff, id);
-    await this.livekit.remove(id, studentId);
+    await this.livekit.remove(LiveKitService.roomName(id), studentId);
     await this.audit.record(staff, 'tadabbur.lesson_remove', { type: 'student', id: studentId }, { lessonId: id });
   }
 
@@ -374,7 +374,7 @@ export class TadabburLessonsService {
       if (!fits) throw notFound();
       return { sent: await this.notifications.send([studentId], { type: 'GENERAL', ...message }) };
     }
-    const present = live ? await this.livekit.studentsInRoom(id) : [];
+    const present = live ? await this.livekit.studentsInRoom(LiveKitService.roomName(id)) : [];
     return { sent: await this.notifyStudents(lesson, present, message) };
   }
 
@@ -435,7 +435,7 @@ export class TadabburLessonsService {
     const lesson = await this.prisma.tadabburLesson.findUniqueOrThrow({ where: { id }, select: LESSON_SELECT });
     const person = await this.prisma.user.findUniqueOrThrow({ where: { id: staff.id }, select: { fullName: true } });
     const role: RoomRole = lesson.sheikhId === staff.id ? 'SHEIKH' : 'HOST';
-    return this.livekit.ticket(id, { id: staff.id, name: person.fullName, role });
+    return this.livekit.ticket(LiveKitService.roomName(id), { id: staff.id, name: person.fullName, role });
   }
 
   // ---------- The guest sheikh, by invite link ----------
@@ -468,7 +468,7 @@ export class TadabburLessonsService {
       throw new ApiError(409, 'lesson_too_early');
     }
     await this.open(lesson, null);
-    return this.livekit.ticket(lesson.id, { id: GUEST_IDENTITY, name: lesson.guestSheikhName!, role: 'SHEIKH' });
+    return this.livekit.ticket(LiveKitService.roomName(lesson.id), { id: GUEST_IDENTITY, name: lesson.guestSheikhName!, role: 'SHEIKH' });
   }
 
   async guestEnd(token: string): Promise<void> {
@@ -483,17 +483,17 @@ export class TadabburLessonsService {
 
   async guestSetSpeaking(token: string, studentId: string, speaking: boolean): Promise<void> {
     const lesson = assertLive(await this.invited(token));
-    await this.livekit.setSpeaking(lesson.id, studentId, speaking);
+    await this.livekit.setSpeaking(LiveKitService.roomName(lesson.id), studentId, speaking);
   }
 
   async guestLowerHand(token: string, studentId: string): Promise<void> {
     const lesson = assertLive(await this.invited(token));
-    await this.livekit.lowerHand(lesson.id, studentId);
+    await this.livekit.lowerHand(LiveKitService.roomName(lesson.id), studentId);
   }
 
   async guestRemove(token: string, studentId: string): Promise<void> {
     const lesson = assertLive(await this.invited(token));
-    await this.livekit.remove(lesson.id, studentId);
+    await this.livekit.remove(LiveKitService.roomName(lesson.id), studentId);
   }
 
   /** A link renewed, a sheikh changed to one of the staff, or a lesson moved to a meeting link: the old link is dead. */
@@ -546,7 +546,7 @@ export class TadabburLessonsService {
     const lesson = await this.studentLesson(studentId, id);
     if (lesson.mode !== 'LIVE') throw new ApiError(409, 'not_a_live_lesson');
     if (lesson.status !== 'LIVE') throw new ApiError(409, lesson.status === 'SCHEDULED' ? 'lesson_not_started' : 'lesson_over');
-    const ticket = await this.livekit.ticket(id, { id: studentId, name: lesson.studentName, role: 'STUDENT' });
+    const ticket = await this.livekit.ticket(LiveKitService.roomName(id), { id: studentId, name: lesson.studentName, role: 'STUDENT' });
     const now = new Date();
     await this.prisma.tadabburLessonAttendance.upsert({
       where: { lessonId_studentId: { lessonId: id, studentId } },
@@ -673,7 +673,7 @@ export class TadabburLessonsService {
           where: { id: lesson.id, status: { in: ['SCHEDULED', 'LIVE'] } },
           data: { status: 'ENDED', endedAt: now },
         });
-        if (lesson.mode === 'LIVE') await this.livekit.close(lesson.id);
+        if (lesson.mode === 'LIVE') await this.livekit.close(LiveKitService.roomName(lesson.id));
       }
     } catch (error) {
       this.logger.error(`Tadabbur lesson upkeep failed: ${(error as Error).message}`);

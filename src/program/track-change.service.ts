@@ -56,7 +56,7 @@ export class TrackChangeService {
     });
     if (!student) throw notFound();
     // A review track is given only after the admission test, never chosen by the student.
-    const track = await this.prisma.trackTemplate.findFirst({ where: { code: dto.trackCode, active: true, kind: { not: 'REVIEW' } }, select: { id: true, name: true, recitationMode: true } });
+    const track = await this.prisma.trackTemplate.findFirst({ where: { code: dto.trackCode, active: true, enrollmentOpen: true, kind: { not: 'REVIEW' } }, select: { id: true, name: true, recitationMode: true } });
     if (!track) throw new ApiError(409, 'track_closed');
     assertTrackFitsSection(track.recitationMode, student.section);
     if (track.id === student.trackTemplateId) throw new ApiError(409, 'same_track');
@@ -141,14 +141,15 @@ export class TrackChangeService {
         studentId: true,
         circleId: true,
         toTrackId: true,
-        toTrack: { select: { name: true, active: true, recitationMode: true } },
+        toTrack: { select: { name: true, active: true, enrollmentOpen: true, recitationMode: true } },
         circle: { select: CIRCLE_SUPERVISOR_SELECT },
         student: { select: { section: true } },
       },
     });
     if (!request?.circleId || !request.circle) throw notFound();
     const circleId = request.circleId;
-    if (approve && !request.toTrack.active) throw new ApiError(409, 'track_closed');
+    // A track closed to new students since the request takes no one, whoever approves.
+    if (approve && (!request.toTrack.active || !request.toTrack.enrollmentOpen)) throw new ApiError(409, 'track_closed');
     if (approve) assertTrackFitsSection(request.toTrack.recitationMode, request.student.section);
 
     await this.prisma.$transaction(async (tx) => {

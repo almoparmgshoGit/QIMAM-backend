@@ -3,7 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { AccessToken, RoomServiceClient, TrackSource } from 'livekit-server-sdk';
 import { ApiError } from '../common/api-error.js';
 
-/** What a person is in a lesson's room. Hosts run it; students listen until they are let speak. */
+/** What a person is in a room. Hosts run it; in a lesson, students listen until they are let speak. */
 export type RoomRole = 'SHEIKH' | 'HOST' | 'STUDENT';
 
 /** A ticket outlives the lesson's longest stretch, so nobody drops out mid-lesson. */
@@ -37,14 +37,27 @@ export class LiveKitService {
     return Boolean(this.url && this.rooms);
   }
 
+  /** A tadabbur lesson's room. */
   static roomName(lessonId: string): string {
     return `tadabbur-${lessonId}`;
   }
 
-  /** Students enter without a microphone. Raising a hand is an attribute they set on themselves. */
-  async ticket(lessonId: string, person: { id: string; name: string; role: RoomRole }): Promise<{ url: string; token: string }> {
+  /** A teacher's session for her whole circle: everyone hears everyone. */
+  static circleRoomName(sessionId: string): string {
+    return `circle-session-${sessionId}`;
+  }
+
+  /**
+   * In a lesson students enter without a microphone and raise a hand, an attribute they set on themselves.
+   * In an `open` room, as a circle's session, they enter with one, as in a call.
+   */
+  async ticket(
+    room: string,
+    person: { id: string; name: string; role: RoomRole },
+    options: { open?: boolean } = {},
+  ): Promise<{ url: string; token: string }> {
     if (!this.url || !this.apiKey || !this.apiSecret) throw new ApiError(503, 'voice_rooms_unavailable');
-    const host = person.role !== 'STUDENT';
+    const host = person.role !== 'STUDENT' || options.open === true;
     const token = new AccessToken(this.apiKey, this.apiSecret, {
       identity: person.id,
       name: person.name,
@@ -52,7 +65,7 @@ export class LiveKitService {
       attributes: { role: person.role },
     });
     token.addGrant({
-      room: LiveKitService.roomName(lessonId),
+      room,
       roomJoin: true,
       ...(host ? SPEAKING : LISTENING),
     });
@@ -60,9 +73,9 @@ export class LiveKitService {
   }
 
   /** Lets a student speak, or takes her microphone away. Taking it unpublishes her track at once. */
-  async setSpeaking(lessonId: string, identity: string, speaking: boolean): Promise<void> {
+  async setSpeaking(room: string, identity: string, speaking: boolean): Promise<void> {
     await this.call(() =>
-      this.rooms!.updateParticipant(LiveKitService.roomName(lessonId), identity, {
+      this.rooms!.updateParticipant(room, identity, {
         permission: speaking ? SPEAKING : LISTENING,
         // Her hand comes down either way: she was answered.
         attributes: { hand: '' },
@@ -70,23 +83,33 @@ export class LiveKitService {
     );
   }
 
-  async lowerHand(lessonId: string, identity: string): Promise<void> {
-    await this.call(() => this.rooms!.updateParticipant(LiveKitService.roomName(lessonId), identity, { attributes: { hand: '' } }));
+  async lowerHand(room: string, identity: string): Promise<void> {
+    await this.call(() => this.rooms!.updateParticipant(room, identity, { attributes: { hand: '' } }));
+  }
+
+  /**
+   * Turns a person's microphone off, as a host does in a call. Unlike `setSpeaking` she keeps the right to turn
+   * it back on herself.
+   */
+  async muteMicrophone(room: string, identity: string): Promise<void> {
+    const person = await this.call(() => this.rooms!.getParticipant(room, identity));
+    const tracks = person.tracks.filter((track) => track.source === TrackSource.MICROPHONE && !track.muted);
+    await Promise.all(tracks.map((track) => this.call(() => this.rooms!.mutePublishedTrack(room, identity, track.sid, true))));
   }
 
   /** The identities of the students in the room now. */
-  async studentsInRoom(lessonId: string): Promise<string[]> {
-    const people = await this.tryCall(() => this.rooms!.listParticipants(LiveKitService.roomName(lessonId)), []);
+  async studentsInRoom(room: string): Promise<string[]> {
+    const people = await this.tryCall(() => this.rooms!.listParticipants(room), []);
     return people.filter((person) => (person.attributes?.role ?? 'STUDENT') === 'STUDENT').map((person) => person.identity);
   }
 
-  async remove(lessonId: string, identity: string): Promise<void> {
-    await this.call(() => this.rooms!.removeParticipant(LiveKitService.roomName(lessonId), identity));
+  async remove(room: string, identity: string): Promise<void> {
+    await this.call(() => this.rooms!.removeParticipant(room, identity));
   }
 
   /** Ends the room for everyone in it. */
-  async close(lessonId: string): Promise<void> {
-    await this.tryCall(() => this.rooms!.deleteRoom(LiveKitService.roomName(lessonId)), undefined);
+  async close(room: string): Promise<void> {
+    await this.tryCall(() => this.rooms!.deleteRoom(room), undefined);
   }
 
   /** A person who already left is reported as such; any other failure as the media server's. */

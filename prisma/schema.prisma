@@ -55,6 +55,8 @@ enum AdmissionStatus {
   PENDING
   ACCEPTED
   REJECTED
+  /// Signed up while enrollment was closed: no test and no plan until it opens.
+  WAITLISTED
 }
 
 /// SCHEDULED with no time yet means it waits for the supervisor or the student to pick one.
@@ -467,6 +469,7 @@ model User {
   lessonsCreated          TadabburLesson[]           @relation("LessonCreator")
   lessonsHosting          TadabburLessonHost[]
   lessonAttendance        TadabburLessonAttendance[] @relation("LessonAttendee")
+  trackWaitlist           TrackWaitlistEntry[]
 
   @@index([role, status])
   @@index([admissionStatus])
@@ -966,6 +969,8 @@ model Announcement {
   title           String            @db.VarChar(160)
   body            String            @db.VarChar(2000)
   publishedAt     DateTime?         @map("published_at") @db.Timestamptz
+  /// Also shown before signing in, on the welcome, sign-in and sign-up screens. Only for an announcement to everyone.
+  public          Boolean           @default(false)
   createdAt       DateTime          @default(now()) @map("created_at") @db.Timestamptz
 
   supervisor User?          @relation("AnnouncementSupervisor", fields: [supervisorId], references: [id], onDelete: Cascade)
@@ -1135,6 +1140,8 @@ model TrackTemplate {
   /// Whether the teachers of this track's circles may upload a picture of each week's plan, which their students see
   /// with their weekly plan. Off by default.
   teacherWeekPlans  Boolean           @default(false) @map("teacher_week_plans")
+  /// Whether the track takes new students. Closed, it shows as closed with a waitlist; its own students go on.
+  enrollmentOpen    Boolean           @default(true) @map("enrollment_open")
   createdAt         DateTime          @default(now()) @map("created_at") @db.Timestamptz
   updatedAt         DateTime          @updatedAt @map("updated_at") @db.Timestamptz
 
@@ -1148,8 +1155,23 @@ model TrackTemplate {
   changesTo       TrackChangeRequest[]  @relation("TrackChangeTo")
   reviewNextTrack TrackTemplate?        @relation("ReviewNextTrack", fields: [reviewNextTrackId], references: [id], onDelete: SetNull)
   reviewFrom      TrackTemplate[]       @relation("ReviewNextTrack")
+  waitlist        TrackWaitlistEntry[]
 
   @@map("track_templates")
+}
+
+/// A student waiting for a closed track to open. She is told when it opens, and the entry goes.
+model TrackWaitlistEntry {
+  studentId       String   @map("student_id") @db.VarChar(32)
+  trackTemplateId String   @map("track_template_id") @db.VarChar(32)
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  student User          @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  track   TrackTemplate @relation(fields: [trackTemplateId], references: [id], onDelete: Cascade)
+
+  @@id([studentId, trackTemplateId])
+  @@index([trackTemplateId, createdAt])
+  @@map("track_waitlist")
 }
 
 /// A student's place in a track. The schedule itself is computed, not stored.

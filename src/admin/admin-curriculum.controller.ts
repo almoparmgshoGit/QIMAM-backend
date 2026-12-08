@@ -9,6 +9,8 @@ import { MAX_TRACK_PLAN_BYTES } from '../program/track-plan-file.js';
 import {
   type ReorderTracksDto,
   reorderTracksSchema,
+  trackEnrollmentSchema,
+  type TrackEnrollmentDto,
   createBroadcastSchema,
   type CreateBroadcastDto,
   createTeacherIncentiveSchema,
@@ -20,6 +22,8 @@ import {
   createTrackSchema,
   type CreateTrackDto,
   admissionSettingsSchema,
+  appUpdatesSettingsSchema,
+  enrollmentSettingsSchema,
   contactSettingsSchema,
   supportGroupsSettingsSchema,
   featureSettingsSchema,
@@ -94,6 +98,14 @@ export class AdminCurriculumController {
   @HttpCode(204)
   async reorderTracks(@CurrentStaff() staff: StaffActor, @Body({ schema: reorderTracksSchema }) body: ReorderTracksDto) {
     await this.admin.reorderTracks(staff, body.trackIds);
+  }
+
+  /** Opens or closes tracks to new students. Opening tells each one waiting for them; returns how many were told. */
+  @Put('tracks/enrollment')
+  @Permissions('tracks.manage')
+  @HttpCode(200)
+  setTrackEnrollment(@CurrentStaff() staff: StaffActor, @Body({ schema: trackEnrollmentSchema }) body: TrackEnrollmentDto) {
+    return this.admin.setTrackEnrollment(staff, body);
   }
 
   @Patch('tracks/:id')
@@ -252,6 +264,22 @@ export class AdminCurriculumController {
   @HttpCode(204)
   async saveAdmission(@CurrentStaff() staff: StaffActor, @Body({ schema: admissionSettingsSchema }) body: z.infer<typeof admissionSettingsSchema>) {
     await this.admin.saveSetting(staff, 'admission', body);
+  }
+
+  /** How the phone app takes over-the-air updates, and the oldest store build that may still run. */
+  @Put('settings/app-updates')
+  @Permissions('settings.manage')
+  @HttpCode(204)
+  async saveAppUpdates(@CurrentStaff() staff: StaffActor, @Body({ schema: appUpdatesSettingsSchema }) body: z.infer<typeof appUpdatesSettingsSchema>) {
+    await this.admin.saveSetting(staff, 'appUpdates', body);
+  }
+
+  /** Opens or closes enrollment. Opening releases the waitlist and tells each waiting student; returns how many. */
+  @Put('settings/enrollment')
+  @Permissions('settings.manage')
+  @HttpCode(200)
+  saveEnrollment(@CurrentStaff() staff: StaffActor, @Body({ schema: enrollmentSettingsSchema }) body: z.infer<typeof enrollmentSettingsSchema>) {
+    return this.admin.saveEnrollment(staff, body);
   }
 
   @Put('settings/stage-exam')

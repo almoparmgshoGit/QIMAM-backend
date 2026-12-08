@@ -257,6 +257,10 @@
 | `GET /teacher/sessions/:id` | جلسة واحدة |
 | `POST /teacher/sessions/:id/start` و`/end` و`/cancel` | تغيير الحالة. البدء يرسل تنبيهًا للطالبة، والإنهاء يغلق الغرفة الصوتية للطرفين |
 | `POST /teacher/sessions/:id/voice-ticket` | `{ ticket, iceServers }` لجلسة جارية مع طالبة واحدة أو لحلقة إسماع. التذكرة لمرة واحدة وتنتهي بعد دقيقة. جلسة حلقة كاملة غير الإسماع: `group_voice_unsupported` |
+| `POST /teacher/sessions/:id/group-ticket` | `{ url, token }` لغرفة LiveKit الجماعية في جلسة تصحيح جارية للحلقة كاملة: الكل يسمع الكل والميكروفونات مفتوحة. `session_not_live` قبل البدء، و`voice_rooms_unavailable` دون إعداد LiveKit |
+| `POST /teacher/sessions/:id/group/students/:studentId/mute` | 204. يطفئ ميكروفون الطالبة، ولها أن تشغّله ثانية. `not_in_room` إن لم تكن في الغرفة |
+| `POST /teacher/sessions/:id/group/mute-all` | 204. يطفئ ميكروفونات كل الطالبات في الغرفة |
+| `POST /teacher/sessions/:id/group/students/:studentId/remove` | 204. يخرج الطالبة من الغرفة |
 | `POST /teacher/sessions/:id/evaluation` | تقييم جلسة تسميع منتهية، مرة واحدة |
 | `POST /teacher/sessions/:id/notes` | `{ notes }` لجلسة تصحيح منتهية |
 | `GET /teacher/sessions/:id/isma` | حلقة الإسماع: `{ entryMode, turns }`، ولكل دور `position` و`status` (`WAITING`/`ACTIVE`/`DONE`) و`attendance` و`joinedAt` و`online` و`ahead` و`marks` و`evaluation`. يُنشأ الدور من الحلقة عند البدء، ويصل كل طالبة رقم دورها |

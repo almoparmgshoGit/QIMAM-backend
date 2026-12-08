@@ -1,5 +1,5 @@
 import { Module } from '@nestjs/common';
-import { LiveKitService } from './livekit.service.js';
+import { LiveKitModule } from './livekit.module.js';
 import {
   AdminTadabburLessonsController,
   LessonInvitesController,
@@ -10,8 +10,9 @@ import { TadabburLessonsService } from './tadabbur-lessons.service.js';
 
 /** Tadabbur lessons for a whole track: in the app's group voice room on LiveKit, or on an outside link. */
 @Module({
+  imports: [LiveKitModule],
   controllers: [AdminTadabburLessonsController, StaffTadabburLessonsController, StudentTadabburLessonsController, LessonInvitesController],
-  providers: [LiveKitService, TadabburLessonsService],
+  providers: [TadabburLessonsService],
   exports: [TadabburLessonsService],
 })
 export class LessonsModule {}

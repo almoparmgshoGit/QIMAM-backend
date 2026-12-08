@@ -2,6 +2,7 @@ import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Query } fr
 import { CurrentStaff, Dashboard, Roles, type StaffActor } from '../auth/staff.decorators.js';
 import { idSchema } from '../common/staff-api.js';
 import { type IntakeStudentDto, intakeStudentSchema, StudentIntakeService } from '../students/student-intake.service.js';
+import { CircleVoiceService } from '../voice/circle-voice.service.js';
 import { VoiceService } from '../voice/voice.service.js';
 import {
   type AttendanceDto,
@@ -40,6 +41,7 @@ export class TeacherController {
   constructor(
     private readonly teacher: TeacherService,
     private readonly voice: VoiceService,
+    private readonly circleVoice: CircleVoiceService,
     private readonly intake: StudentIntakeService,
   ) {}
 
@@ -152,6 +154,39 @@ export class TeacherController {
   @HttpCode(200)
   voiceTicket(@CurrentStaff() staff: StaffActor, @Param('id', { schema: idSchema }) id: string) {
     return this.voice.ticketForTeacher(staff.id, id);
+  }
+
+  /** A ticket into the group room of a correction session for the whole circle, once it has started. */
+  @Post('sessions/:id/group-ticket')
+  @HttpCode(200)
+  groupTicket(@CurrentStaff() staff: StaffActor, @Param('id', { schema: idSchema }) id: string) {
+    return this.circleVoice.ticketForTeacher(staff.id, id);
+  }
+
+  @Post('sessions/:id/group/mute-all')
+  @HttpCode(204)
+  async groupMuteAll(@CurrentStaff() staff: StaffActor, @Param('id', { schema: idSchema }) id: string) {
+    await this.circleVoice.muteAll(staff.id, id);
+  }
+
+  @Post('sessions/:id/group/students/:studentId/mute')
+  @HttpCode(204)
+  async groupMute(
+    @CurrentStaff() staff: StaffActor,
+    @Param('id', { schema: idSchema }) id: string,
+    @Param('studentId', { schema: idSchema }) studentId: string,
+  ) {
+    await this.circleVoice.mute(staff.id, id, studentId);
+  }
+
+  @Post('sessions/:id/group/students/:studentId/remove')
+  @HttpCode(204)
+  async groupRemove(
+    @CurrentStaff() staff: StaffActor,
+    @Param('id', { schema: idSchema }) id: string,
+    @Param('studentId', { schema: idSchema }) studentId: string,
+  ) {
+    await this.circleVoice.remove(staff.id, id, studentId);
   }
 
   @Post('sessions/:id/end')

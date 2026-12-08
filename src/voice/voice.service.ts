@@ -108,7 +108,7 @@ export class VoiceService {
       select: { status: true, studentId: true, kind: true },
     });
     if (!session) throw new ApiError(404, 'not_found');
-    // A circle session other than isma has no voice: the room is for one student, or for an isma queue.
+    // A circle session other than isma is a group room on LiveKit, with its own ticket (CircleVoiceService).
     if (!session.studentId && session.kind !== 'ISMA') throw new ApiError(409, 'group_voice_unsupported');
     return this.issue(sessionId, 'TEACHER', session.status, null);
   }

@@ -215,8 +215,10 @@ export class StudentProgramService {
         title: nextSession.title,
         scheduledAt: nextSession.scheduledAt,
         status: nextSession.status,
-        /** A session for one student has a voice room. One for the whole circle doesn't, except حلقة الإسماع. */
+        /** A session for one student has a voice room. */
         individual: nextSession.studentId !== null,
+        /** A correction session for the whole circle: one group room where everyone hears everyone. */
+        group: nextSession.studentId === null && nextSession.kind === 'CORRECTION',
         /** In حلقة الإسماع: her place in the queue, once the session has started. */
         isma:
           nextSession.kind === 'ISMA'
@@ -335,6 +337,50 @@ export class StudentProgramService {
     });
   }
 
+  /** What's showing now to anyone, signed in or not: the announcements to everyone the administration marked public. */
+  publicAnnouncements() {
+    const now = new Date();
+    return this.prisma.announcement.findMany({
+      where: {
+        kind: 'ANNOUNCEMENT',
+        scope: 'ALL',
+        public: true,
+        AND: [
+          { OR: [{ startsAt: null }, { startsAt: { lte: now } }] },
+          { OR: [{ endsAt: null }, { endsAt: { gt: now } }] },
+        ],
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 10,
+      select: { id: true, title: true, body: true, startsAt: true, createdAt: true },
+    });
+  }
+
+  /** The codes of the closed tracks she waits for. */
+  async trackWaitlist(studentId: string): Promise<string[]> {
+    const rows = await this.prisma.trackWaitlistEntry.findMany({ where: { studentId }, select: { track: { select: { code: true } } } });
+    return rows.map(({ track }) => track.code);
+  }
+
+  /** Waits for a closed track. She is told when it opens. An open track needs no waiting: she chooses it. */
+  async joinTrackWaitlist(studentId: string, code: string): Promise<void> {
+    const track = await this.prisma.trackTemplate.findFirst({
+      where: { code, active: true, kind: { not: 'REVIEW' } },
+      select: { id: true, enrollmentOpen: true },
+    });
+    if (!track) throw new ApiError(404, 'not_found');
+    if (track.enrollmentOpen) throw new ApiError(409, 'track_open');
+    await this.prisma.trackWaitlistEntry.upsert({
+      where: { studentId_trackTemplateId: { studentId, trackTemplateId: track.id } },
+      create: { studentId, trackTemplateId: track.id },
+      update: {},
+    });
+  }
+
+  async leaveTrackWaitlist(studentId: string, code: string): Promise<void> {
+    await this.prisma.trackWaitlistEntry.deleteMany({ where: { studentId, track: { code } } });
+  }
+
   badges(studentId: string) {
     return this.badgeService.forStudent(studentId);
   }
@@ -345,7 +391,7 @@ export class StudentProgramService {
 
   /** Public settings the app reads at launch, with no account needed. */
   async appConfig() {
-    const [features, pledges, pages, packs, translations, signIn, contact] = await Promise.all([
+    const [features, pledges, pages, packs, translations, signIn, contact, enrollment, appUpdates] = await Promise.all([
       this.settings.get('features'),
       this.settings.get('pledges'),
       this.prisma.infoPage.findMany({ select: { slug: true, title: true, body: true } }),
@@ -353,6 +399,8 @@ export class StudentProgramService {
       this.prisma.translation.findMany({ where: { status: 'APPROVED' }, select: { id: true, language: true, source: true, updatedAt: true } }),
       this.settings.get('signIn'),
       this.settings.get('contact'),
+      this.settings.get('enrollment'),
+      this.settings.get('appUpdates'),
     ]);
     const { google, apple } = signIn;
     return {
@@ -374,6 +422,10 @@ export class StudentProgramService {
       },
       /** The platform's phone, WhatsApp and email beside «contact support». Null hides each one. */
       contact,
+      /** Closed, a new sign-up goes on the waitlist: the sign-up screen says so before she starts. */
+      enrollment,
+      /** Over-the-air updates and the oldest store build still allowed, as the administration set them. */
+      appUpdates,
     };
   }
 

@@ -1,10 +1,11 @@
-import { Body, Controller, Get, HttpCode, Param, Post, Put, Query, Res, StreamableFile } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, Post, Put, Query, Res, StreamableFile } from '@nestjs/common';
 import type { Response } from 'express';
 import { z } from 'zod';
 import { type PinsDto, pinsSchema } from '../badges/badges.schemas.js';
 import { CurrentUserId } from '../auth/current-user.decorator.js';
 import { Public } from '../auth/public.decorator.js';
 import { idSchema, textField } from '../common/staff-api.js';
+import { CircleVoiceService } from '../voice/circle-voice.service.js';
 import { VoiceService } from '../voice/voice.service.js';
 import { TrackChangeService } from '../program/track-change.service.js';
 import { StudentProgramService } from './student-program.service.js';
@@ -28,6 +29,7 @@ const positionSchema = z.strictObject({
 });
 
 const trackChangeSchema = z.strictObject({ trackCode: textField(40), reason: textField(500) });
+const trackCodeParam = z.string().trim().min(1).max(40);
 
 const languageCode = z.enum(['ar', 'en']);
 // A step's id, which is any non-negative whole number since a track sets its own steps.
@@ -47,6 +49,7 @@ export class StudentProgramController {
     private readonly program: StudentProgramService,
     private readonly view: StudentViewService,
     private readonly voice: VoiceService,
+    private readonly circleVoice: CircleVoiceService,
     private readonly trackChanges: TrackChangeService,
   ) {}
 
@@ -257,6 +260,13 @@ export class StudentProgramController {
     return this.voice.ticketForStudent(id, sessionId);
   }
 
+  /** A ticket into the group room of her circle's correction session, once the teacher has started it. */
+  @Post('sessions/:id/group-ticket')
+  @HttpCode(200)
+  groupTicket(@CurrentUserId() id: string, @Param('id', { schema: idSchema }) sessionId: string) {
+    return this.circleVoice.ticketForStudent(id, sessionId);
+  }
+
   @Get('notifications')
   notifications(@CurrentUserId() id: string) {
     return this.program.notifications(id);
@@ -285,6 +295,24 @@ export class StudentProgramController {
     return this.program.announcements(id);
   }
 
+  /** The closed tracks she waits for, by code. */
+  @Get('track-waitlist')
+  trackWaitlist(@CurrentUserId() id: string) {
+    return this.program.trackWaitlist(id);
+  }
+
+  @Put('track-waitlist/:code')
+  @HttpCode(204)
+  async joinTrackWaitlist(@CurrentUserId() id: string, @Param('code', { schema: trackCodeParam }) code: string) {
+    await this.program.joinTrackWaitlist(id, code);
+  }
+
+  @Delete('track-waitlist/:code')
+  @HttpCode(204)
+  async leaveTrackWaitlist(@CurrentUserId() id: string, @Param('code', { schema: trackCodeParam }) code: string) {
+    await this.program.leaveTrackWaitlist(id, code);
+  }
+
   @Get('badges')
   badges(@CurrentUserId() id: string) {
     return this.program.badges(id);
@@ -309,6 +337,13 @@ export class AppConfigController {
   @Get('app-config')
   appConfig() {
     return this.program.appConfig();
+  }
+
+  /** The announcements shown before signing in, on the welcome, sign-in and sign-up screens. */
+  @Public()
+  @Get('public-announcements')
+  publicAnnouncements() {
+    return this.program.publicAnnouncements();
   }
 
   @Public()

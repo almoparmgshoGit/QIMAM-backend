@@ -2,8 +2,8 @@ import { Body, Controller, Delete, Get, HttpCode, Param, Post, Put } from '@nest
 import { z } from 'zod';
 import { CurrentUserId } from '../auth/current-user.decorator.js';
 import { CurrentStaff, Dashboard, Permissions, Roles, type StaffActor } from '../auth/staff.decorators.js';
-import { idSchema } from '../common/staff-api.js';
-import { type AdmissionDecision, AdmissionService, type AssignTest } from './admission.service.js';
+import { idSchema, textField } from '../common/staff-api.js';
+import { type AdmissionDecision, type AdmissionNotice, AdmissionService, type AssignTest } from './admission.service.js';
 import { NotificationsService } from './notifications.service.js';
 
 const decisionSchema = z.strictObject({
@@ -18,6 +18,13 @@ const decisionSchema = z.strictObject({
 const assignSchema = z.strictObject({
   teacherId: idSchema,
   scheduledAt: z.iso.datetime({ offset: true }).nullable(),
+});
+
+/** A notice to students waiting for the test. Without student ids it goes to every one still waiting. */
+const noticeSchema = z.strictObject({
+  title: textField(160),
+  body: textField(1000),
+  studentIds: z.array(idSchema).min(1).max(200).optional(),
 });
 
 const slotSchema = z.strictObject({ startsAt: z.iso.datetime({ offset: true }) });
@@ -62,6 +69,13 @@ export class AdmissionsController {
   @HttpCode(204)
   async removeSlot(@CurrentStaff() staff: StaffActor, @Param('id', { schema: idSchema }) id: string) {
     await this.admissions.removeSlot(staff, id);
+  }
+
+  /** Sends a notice to waiting students: those chosen, or all who still wait for the test. */
+  @Post('notify')
+  @HttpCode(200)
+  notify(@CurrentStaff() staff: StaffActor, @Body({ schema: noticeSchema }) body: AdmissionNotice) {
+    return this.admissions.notify(staff, body);
   }
 
   /** Teachers this staff member may give a test to. */

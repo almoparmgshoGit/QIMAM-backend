@@ -9,6 +9,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { PlanService, type PlanSummary } from '../program/plan.service.js';
 import { NotificationsService } from '../program/notifications.service.js';
 import { SettingsService } from '../program/settings.service.js';
+import { CircleVoiceService } from '../voice/circle-voice.service.js';
 import { VoiceService } from '../voice/voice.service.js';
 import { IsmaService } from './isma.service.js';
 import type {
@@ -49,6 +50,7 @@ export class TeacherService {
     private readonly settings: SettingsService,
     private readonly notifications: NotificationsService,
     private readonly voice: VoiceService,
+    private readonly circleVoice: CircleVoiceService,
     private readonly isma: IsmaService,
   ) {}
 
@@ -510,6 +512,7 @@ export class TeacherService {
   async endSession(teacher: StaffActor, id: string) {
     const session = await this.moveSession(teacher, id, 'IN_PROGRESS', { status: 'COMPLETED', endedAt: new Date() });
     this.voice.endRoom(id);
+    await this.circleVoice.close(id);
     // A recitation heard in a voice session finishes the wird's session step, where the track counts attending.
     const ended = await this.prisma.liveSession.findUniqueOrThrow({
       where: { id },

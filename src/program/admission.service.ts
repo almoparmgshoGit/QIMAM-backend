@@ -36,6 +36,13 @@ export interface AssignTest {
   scheduledAt: string | null;
 }
 
+export interface AdmissionNotice {
+  title: string;
+  body: string;
+  /** Left out, it goes to every student still waiting for the test. */
+  studentIds?: string[];
+}
+
 const OPEN = ['SCHEDULED', 'IN_PROGRESS'] as const;
 const FALLBACK_TIME_ZONE = 'Asia/Riyadh';
 // Allows for a slow request when picking a time that starts now.
@@ -140,6 +147,28 @@ export class AdmissionService {
     };
   }
 
+  /**
+   * A notice from the supervisor or the administration to students on this page: those chosen, who must still be
+   * waiting or not accepted, or else every one still waiting. Returns how many it reached.
+   */
+  async notify(staff: StaffActor, { title, body, studentIds }: AdmissionNotice) {
+    const rows = await this.prisma.user.findMany({
+      where: {
+        role: 'STUDENT',
+        status: 'ACTIVE',
+        ...(studentIds ? { id: { in: studentIds }, admissionStatus: { in: ['PENDING', 'REJECTED'] } } : { admissionStatus: 'PENDING' }),
+      },
+      select: { id: true },
+    });
+    const recipients = await this.notifications.send(
+      rows.map(({ id }) => id),
+      { type: 'GENERAL', title, body },
+    );
+    const target = studentIds?.length === 1 ? { type: 'student', id: studentIds[0] } : { type: 'admissions', id: 'waiting' };
+    await this.audit.record(staff, 'admission.notify', target, { title, recipients });
+    return { recipients };
+  }
+
   /** Teachers a supervisor may give a test to: those assigned to her. The administration sees every active teacher. */
   async teachers(staff: StaffActor) {
     const rows = await this.prisma.user.findMany({
@@ -211,8 +240,8 @@ export class AdmissionService {
   /** The tracks a tester may put a student on. A track with online recitation is for the women's section only. */
   async tracks() {
     const rows = await this.prisma.trackTemplate.findMany({
-      // A review track is given after the test too, to a student who holds what it reviews.
-      where: { active: true, kind: { in: ['MEMORIZATION', 'REVIEW'] } },
+      // A review track is given after the test too, to a student who holds what it reviews. A closed track takes no one.
+      where: { active: true, enrollmentOpen: true, kind: { in: ['MEMORIZATION', 'REVIEW'] } },
       orderBy: TRACK_ORDER,
       select: { id: true, code: true, name: true, kind: true, recitationMode: true },
     });
@@ -238,7 +267,7 @@ export class AdmissionService {
     let trackData: Pick<Prisma.UserUncheckedUpdateManyInput, 'trackTemplateId' | 'trackId' | 'trackStart'> = {};
     if (accepted && trackId) {
       const track = await this.prisma.trackTemplate.findFirst({
-        where: { id: trackId, active: true, kind: { in: ['MEMORIZATION', 'REVIEW'] } },
+        where: { id: trackId, active: true, enrollmentOpen: true, kind: { in: ['MEMORIZATION', 'REVIEW'] } },
         select: { id: true, code: true, recitationMode: true },
       });
       if (!track) throw new ApiError(409, 'track_closed');

@@ -771,6 +771,8 @@ export class StudentViewService {
         recitationMode: true,
         id: true,
         planFileAt: true,
+        // A closed track still shows, marked closed, with its waitlist.
+        enrollmentOpen: true,
       },
     });
     return tracks.map(({ memorizationOrder, juzFrom, juzTo, selectedSurahs, startSurah, recitationMode, id, planFileAt, ...track }) => ({

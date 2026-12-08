@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { idSchema, pageFields, textField } from '../common/staff-api.js';
-import { admissionSettingsSchema, contactSettingsSchema, supportGroupsSettingsSchema, featureSettingsSchema, gateSettingsSchema, permissionSettingsSchema, signInSettingsSchema, stageExamSettingsSchema } from '../program/settings.service.js';
+import { admissionSettingsSchema, appUpdatesSettingsSchema, enrollmentSettingsSchema, contactSettingsSchema, supportGroupsSettingsSchema, featureSettingsSchema, gateSettingsSchema, permissionSettingsSchema, signInSettingsSchema, stageExamSettingsSchema } from '../program/settings.service.js';
 
 const weekDays = z.array(z.number().int().min(0).max(6)).min(1).max(7).refine((days) => new Set(days).size === days.length, 'days must not repeat');
 
@@ -230,7 +230,7 @@ export type UpdateTrackDto = z.infer<typeof updateTrackSchema>;
 export const gateModeSchema = z.strictObject({ mode: z.enum(['ACTIVE', 'RELAXED', 'TEACHER', 'PAUSED']) });
 export const stageExamModeSchema = z.strictObject({ mode: z.enum(['OFF', 'REQUIRED', 'BLOCKING']) });
 
-export { admissionSettingsSchema, contactSettingsSchema, supportGroupsSettingsSchema, featureSettingsSchema, gateSettingsSchema, permissionSettingsSchema, stageExamSettingsSchema };
+export { admissionSettingsSchema, appUpdatesSettingsSchema, enrollmentSettingsSchema, contactSettingsSchema, supportGroupsSettingsSchema, featureSettingsSchema, gateSettingsSchema, permissionSettingsSchema, stageExamSettingsSchema };
 
 export const createExceptionSchema = z.strictObject({
   studentId: idSchema,
@@ -321,8 +321,13 @@ export const createBroadcastSchema = z
     audience,
     startsAt: z.iso.datetime({ offset: true }).optional(),
     endsAt: z.iso.datetime({ offset: true }).optional(),
+    /** Also shown before signing in. Only an announcement to everyone can be. */
+    public: z.boolean().optional(),
   })
   .superRefine((value, ctx) => {
+    if (value.public && (value.kind !== 'ANNOUNCEMENT' || value.audience.type !== 'ALL')) {
+      ctx.addIssue({ code: 'custom', path: ['public'], message: 'only an announcement to everyone can show before signing in' });
+    }
     if (value.kind === 'ALERT' && (value.startsAt || value.endsAt)) {
       ctx.addIssue({ code: 'custom', path: ['startsAt'], message: 'an alert goes out at once and has no period' });
     }
@@ -338,6 +343,13 @@ export type ListBroadcastsDto = z.infer<typeof listBroadcastsSchema>;
 export const reportDaysSchema = z.strictObject({ days: z.coerce.number().int().min(1).max(365).default(30) });
 
 /** Every track, in the order the administrator dragged them into. */
+/** Opens or closes tracks to new students: the ones named, or every track when none are. */
+export const trackEnrollmentSchema = z.strictObject({
+  open: z.boolean(),
+  trackIds: z.array(idSchema).min(1).max(200).optional(),
+});
+export type TrackEnrollmentDto = z.infer<typeof trackEnrollmentSchema>;
+
 export const reorderTracksSchema = z.strictObject({
   trackIds: z
     .array(idSchema)

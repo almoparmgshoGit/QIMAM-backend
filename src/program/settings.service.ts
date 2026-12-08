@@ -43,6 +43,34 @@ export const admissionSettingsSchema = z.strictObject({
   scheduling: z.enum(['SUPERVISOR', 'STUDENT', 'BOTH']).default('SUPERVISOR'),
 });
 
+/**
+ * Whether new students are taken in. Closed, sign-up still works, but the new account goes on the waitlist: no test
+ * and no plan until the administration opens enrollment again, which tells each waiting student.
+ */
+export const enrollmentSettingsSchema = z.strictObject({
+  open: z.boolean(),
+  /** Shown on the sign-up screen and the waiting screen while closed. Null shows the standard wording. */
+  message: z.string().trim().max(300).nullable(),
+});
+
+const appVersion = z.string().trim().regex(/^\d{1,3}(\.\d{1,3}){0,2}$/, 'not a version such as 1.2.0');
+const storeUrl = z.url({ protocol: /^https$/ }).max(300).nullable();
+
+/**
+ * How the phone app updates. `ota`: whether it fetches the updates published over the air (screens and wording, no
+ * store release), and how a downloaded one takes effect: at the next launch, after asking her, or at once.
+ * `minVersion`: a store build below it shows only «update the app», with the store links. Null lets every build run.
+ */
+export const appUpdatesSettingsSchema = z.strictObject({
+  ota: z.strictObject({
+    enabled: z.boolean(),
+    apply: z.enum(['NEXT_LAUNCH', 'PROMPT', 'IMMEDIATE']),
+  }),
+  minVersion: appVersion.nullable(),
+  message: z.string().trim().max(300).nullable(),
+  storeUrls: z.strictObject({ android: storeUrl, ios: storeUrl }),
+});
+
 const deduction = z.number().min(0).max(10);
 
 export const stageExamSettingsSchema = z.strictObject({
@@ -144,6 +172,8 @@ const SCHEMAS = {
   permissions: permissionSettingsSchema,
   pledges: pledgeSettingsSchema,
   admission: admissionSettingsSchema,
+  enrollment: enrollmentSettingsSchema,
+  appUpdates: appUpdatesSettingsSchema,
   stageExam: stageExamSettingsSchema,
   signIn: signInSettingsSchema,
 } as const;
@@ -159,6 +189,13 @@ const DEFAULTS: { [K in SettingKey]: SettingValue<K> } = {
   features: { englishEnabled: true, smartRecitation: true, offlineRecitation: true, encouragementEnabled: true },
   permissions: { openRecord: true, editTemplates: true },
   admission: { required: true, scheduling: 'SUPERVISOR' },
+  enrollment: { open: true, message: null },
+  appUpdates: {
+    ota: { enabled: true, apply: 'PROMPT' },
+    minVersion: null,
+    message: null,
+    storeUrls: { android: 'https://play.google.com/store/apps/details?id=com.qimam.quran', ios: null },
+  },
   stageExam: {
     division: 'SURAHS',
     scheduling: 'TEACHER',
