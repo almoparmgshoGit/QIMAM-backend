@@ -1,16 +1,25 @@
 import { Injectable } from '@nestjs/common';
 import { ApiError } from '../common/api-error.js';
+import type { Prisma } from '../generated/prisma/client.js';
 import { LiveKitService } from '../lessons/livekit.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 
-/** Only a correction session with no one student, which is for the whole circle, has this room. */
-const GROUP_SESSION = { kind: 'CORRECTION', studentId: null } as const;
+/**
+ * Only a session for the whole circle with no queue has this room: a correction session with no one student, and
+ * an isma session whose students all come in together (GROUP).
+ */
+const GROUP_SESSION = {
+  OR: [
+    { kind: 'CORRECTION', studentId: null },
+    { kind: 'ISMA', entryMode: 'GROUP' },
+  ],
+} satisfies Prisma.LiveSessionWhereInput;
 
 /**
  * A teacher's correction session for her whole circle, as one group voice room on LiveKit: everyone hears everyone,
  * with microphones open as in a call. The teacher runs it and may turn a student's microphone off or send her out.
  * The direct call in `VoiceService` carries two people only, which is why this room is on the media server.
- * Nothing is recorded, and neither is attendance.
+ * No audio is recorded. A correction session records no attendance; an isma session keeps its own (IsmaService).
  */
 @Injectable()
 export class CircleVoiceService {
@@ -37,10 +46,14 @@ export class CircleVoiceService {
   async ticketForStudent(studentId: string, sessionId: string) {
     const session = await this.prisma.liveSession.findFirst({
       where: { id: sessionId, ...GROUP_SESSION, circle: { memberships: { some: { studentId, leftAt: null } } } },
-      select: { status: true },
+      select: { status: true, kind: true },
     });
     if (!session) throw new ApiError(404, 'not_found');
     if (session.status !== 'IN_PROGRESS') throw new ApiError(409, 'session_not_live');
+    // In an isma, coming in is what marks her present when the session ends, if the teacher marks nothing.
+    if (session.kind === 'ISMA') {
+      await this.prisma.ismaTurn.updateMany({ where: { sessionId, studentId, joinedAt: null }, data: { joinedAt: new Date() } });
+    }
     const student = await this.prisma.user.findUniqueOrThrow({ where: { id: studentId }, select: { fullName: true } });
     return this.livekit.ticket(
       LiveKitService.circleRoomName(sessionId),
@@ -66,6 +79,11 @@ export class CircleVoiceService {
   async remove(teacherId: string, sessionId: string, studentId: string): Promise<void> {
     await this.liveOrThrow(teacherId, sessionId);
     await this.livekit.remove(LiveKitService.circleRoomName(sessionId), studentId);
+  }
+
+  /** The students in the room now. */
+  async present(sessionId: string): Promise<Set<string>> {
+    return new Set(await this.livekit.studentsInRoom(LiveKitService.circleRoomName(sessionId)));
   }
 
   /** Ends the room for everyone in it, when the session ends. A session that never had one is left alone. */

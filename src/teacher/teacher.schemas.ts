@@ -121,7 +121,7 @@ export const createSessionSchema = z
     kind: sessionKind,
     title: textField(120),
     /** An isma session's: whether the whole circle may stay in the room, or each student enters for her turn. */
-    entryMode: z.enum(['OPEN', 'TURN']).optional(),
+    entryMode: z.enum(['OPEN', 'TURN', 'GROUP']).optional(),
     scheduledAt: z.iso.datetime({ offset: true }),
     studentId: idSchema.optional(),
     circleId: idSchema.optional(),

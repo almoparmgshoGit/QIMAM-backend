@@ -14,7 +14,7 @@ export interface IsmaState {
   /** Nobody waits before her: she recites as soon as the current turn ends. */
   next: boolean;
   status: 'WAITING' | 'ACTIVE' | 'DONE';
-  entryMode: 'OPEN' | 'TURN';
+  entryMode: 'OPEN' | 'TURN' | 'GROUP';
 }
 
 /**
@@ -94,6 +94,8 @@ export class VoiceService {
       select: { status: true, kind: true, entryMode: true, turns: { where: { studentId }, select: { status: true } } },
     });
     if (!session) throw new ApiError(404, 'not_found');
+    // An isma with no queue is a group room on LiveKit (CircleVoiceService).
+    if (session.kind === 'ISMA' && session.entryMode === 'GROUP') throw new ApiError(409, 'group_voice_unsupported');
     // A room that admits each student for her turn only, keeps everyone else out until then.
     const live = session.status === 'IN_PROGRESS';
     if (live && session.kind === 'ISMA' && session.entryMode === 'TURN' && session.turns[0]?.status !== 'ACTIVE') {
@@ -105,11 +107,11 @@ export class VoiceService {
   async ticketForTeacher(teacherId: string, sessionId: string) {
     const session = await this.prisma.liveSession.findFirst({
       where: { id: sessionId, teacherId },
-      select: { status: true, studentId: true, kind: true },
+      select: { status: true, studentId: true, kind: true, entryMode: true },
     });
     if (!session) throw new ApiError(404, 'not_found');
-    // A circle session other than isma is a group room on LiveKit, with its own ticket (CircleVoiceService).
-    if (!session.studentId && session.kind !== 'ISMA') throw new ApiError(409, 'group_voice_unsupported');
+    // A circle session other than an isma with a queue is a group room on LiveKit, with its own ticket (CircleVoiceService).
+    if (!session.studentId && (session.kind !== 'ISMA' || session.entryMode === 'GROUP')) throw new ApiError(409, 'group_voice_unsupported');
     return this.issue(sessionId, 'TEACHER', session.status, null);
   }
 

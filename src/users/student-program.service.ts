@@ -217,11 +217,16 @@ export class StudentProgramService {
         status: nextSession.status,
         /** A session for one student has a voice room. */
         individual: nextSession.studentId !== null,
-        /** A correction session for the whole circle: one group room where everyone hears everyone. */
-        group: nextSession.studentId === null && nextSession.kind === 'CORRECTION',
-        /** In حلقة الإسماع: her place in the queue, once the session has started. */
+        /**
+         * A session for the whole circle with no queue: one group room where everyone hears everyone. A correction
+         * session, or an isma whose students all come in together.
+         */
+        group:
+          nextSession.studentId === null &&
+          (nextSession.kind === 'CORRECTION' || (nextSession.kind === 'ISMA' && nextSession.entryMode === 'GROUP')),
+        /** In حلقة الإسماع with a queue: her place in it, once the session has started. */
         isma:
-          nextSession.kind === 'ISMA'
+          nextSession.kind === 'ISMA' && nextSession.entryMode !== 'GROUP'
             ? { entryMode: nextSession.entryMode ?? 'OPEN', turn: ismaStateOf(nextSession.turns, studentId, nextSession.entryMode ?? 'OPEN') }
             : null,
       },

@@ -133,9 +133,11 @@ enum LiveSessionKind {
 }
 
 /// Who may be in an isma room. OPEN: every student of the circle, all session long. TURN: a student only once her turn has begun.
+/// GROUP: every student, with no queue: one group room on LiveKit where everyone hears everyone, as in a correction session.
 enum IsmaEntryMode {
   OPEN
   TURN
+  GROUP
 }
 
 enum IsmaTurnStatus {

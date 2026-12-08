@@ -850,7 +850,7 @@ type SessionRow = {
   endedAt: Date | null;
   student: { id: string; fullName: string } | null;
   circle: { id: string; name: string } | null;
-  entryMode: 'OPEN' | 'TURN' | null;
+  entryMode: 'OPEN' | 'TURN' | 'GROUP' | null;
   evaluations: { id: string }[];
 };
 

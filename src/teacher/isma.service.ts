@@ -6,6 +6,7 @@ import type { AttendanceStatus, IsmaEntryMode, IsmaMarkKind, IsmaTurnStatus } fr
 import { AuditService } from '../prisma/audit.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { NotificationsService } from '../program/notifications.service.js';
+import { CircleVoiceService } from '../voice/circle-voice.service.js';
 import { type IsmaState, VoiceService } from '../voice/voice.service.js';
 import type { IsmaNotifyDto } from './teacher.schemas.js';
 
@@ -13,6 +14,13 @@ type QueueTurn = { studentId: string; position: number; status: IsmaTurnStatus }
 type Notice = { title: string; body: string };
 
 const notFound = () => new ApiError(404, 'not_found');
+/** An isma with no queue (GROUP) has no turns to give, order or finish. */
+const noQueue = () => new ApiError(409, 'isma_no_queue');
+
+const groupReminder: Notice = {
+  title: 'حلقة الإسماع جارية الآن',
+  body: '{{ادخل|ادخلي}} الجلسة، فالحلقة كلها فيها معًا.',
+};
 
 /**
  * Where one student stands: her number in the whole queue, and how many are still before her. The student
@@ -46,7 +54,8 @@ const turnReminder = (state: IsmaState) =>
 
 /**
  * حلقة الإسماع: the circle's students recite one after another in a single voice room, in an order the teacher
- * sets and changes as she goes. Everything she records here, the marks, attendance and evaluations, is saved
+ * sets and changes as she goes. In a GROUP session there is no queue: everyone is in one group room on LiveKit,
+ * and the turns are only the roster her marks, attendance and evaluations hang on. Everything she records here, the marks, attendance and evaluations, is saved
  * as it happens, so nothing waits for the session to end.
  */
 @Injectable()
@@ -54,6 +63,7 @@ export class IsmaService implements OnModuleInit {
   constructor(
     private readonly prisma: PrismaService,
     private readonly voice: VoiceService,
+    private readonly circleVoice: CircleVoiceService,
     private readonly notifications: NotificationsService,
     private readonly audit: AuditService,
   ) {}
@@ -76,6 +86,18 @@ export class IsmaService implements OnModuleInit {
       skipDuplicates: true,
     });
     const session = await this.queue(sessionId);
+    if (session.entryMode === 'GROUP') {
+      await this.notifications.send(
+        session.turns.map(({ studentId }) => studentId),
+        {
+          type: 'GENERAL',
+          title: 'بدأت حلقة الإسماع',
+          body: `${title}. الحلقة كلها معًا، {{وتستطيع|وتستطيعين}} الدخول الآن.`,
+          dedupeKey: `isma-start:${sessionId}`,
+        },
+      );
+      return;
+    }
     for (const { studentId } of session.turns) {
       const state = ismaStateOf(session.turns, studentId, session.entryMode);
       if (!state) continue;
@@ -114,7 +136,7 @@ export class IsmaService implements OnModuleInit {
         select: { id: true, studentId: true, title: true, score: true, maxScore: true, segmentStatus: true },
       }),
     ]);
-    const present = this.voice.present(sessionId);
+    const present = await this.presentIn(sessionId, session.entryMode);
     const evaluationOf = new Map(evaluations.map((row) => [row.studentId, row]));
     const queue = turns.map(({ student, status, position }) => ({ studentId: student.id, status, position }));
 
@@ -152,6 +174,7 @@ export class IsmaService implements OnModuleInit {
    */
   async reorder(teacher: StaffActor, sessionId: string, turnIds: string[]): Promise<void> {
     const session = await this.liveSession(teacher, sessionId);
+    if (session.entryMode === 'GROUP') throw noQueue();
     const turns = await this.prisma.ismaTurn.findMany({ where: { sessionId }, select: { id: true, studentId: true, position: true, status: true } });
     if (turnIds.length !== turns.length || new Set(turnIds).size !== turns.length || turnIds.some((id) => !turns.some((turn) => turn.id === id))) {
       throw new ApiError(400, 'invalid_order');
@@ -180,6 +203,7 @@ export class IsmaService implements OnModuleInit {
    */
   async activate(teacher: StaffActor, sessionId: string, turnId: string): Promise<void> {
     const session = await this.liveSession(teacher, sessionId);
+    if (session.entryMode === 'GROUP') throw noQueue();
     const turn = await this.ownTurn(sessionId, turnId);
     const now = new Date();
     await this.prisma.$transaction([
@@ -198,6 +222,7 @@ export class IsmaService implements OnModuleInit {
   /** The student reciting now has finished, and nobody holds the turn until the teacher gives it. */
   async finishTurn(teacher: StaffActor, sessionId: string, turnId: string): Promise<void> {
     const session = await this.liveSession(teacher, sessionId);
+    if (session.entryMode === 'GROUP') throw noQueue();
     const { count } = await this.prisma.ismaTurn.updateMany({
       where: { id: turnId, sessionId, status: 'ACTIVE' },
       data: { status: 'DONE', endedAt: new Date() },
@@ -255,14 +280,21 @@ export class IsmaService implements OnModuleInit {
     const session = await this.liveSession(teacher, sessionId);
     const turns = await this.queueTurns(sessionId);
     if (dto.studentId && !turns.some(({ studentId }) => studentId === dto.studentId)) throw notFound();
+    const group = session.entryMode === 'GROUP';
+    // With no queue, a reminder goes to whoever is not in the room yet.
+    const absent = group && dto.kind === 'TURN_REMINDER' ? await this.presentIn(sessionId, 'GROUP') : null;
     const targets = turns.filter(({ studentId, status }) =>
-      dto.studentId ? studentId === dto.studentId : dto.kind === 'CUSTOM' || status === 'WAITING',
+      dto.studentId
+        ? studentId === dto.studentId
+        : dto.kind === 'CUSTOM' || (absent ? !absent.has(studentId) : status === 'WAITING'),
     );
 
     let sent = 0;
     for (const { studentId } of targets) {
       let message: Notice;
-      if (dto.kind === 'TURN_REMINDER') {
+      if (dto.kind === 'TURN_REMINDER' && group) {
+        message = groupReminder;
+      } else if (dto.kind === 'TURN_REMINDER') {
         const state = ismaStateOf(turns, studentId, session.entryMode)!;
         if (state.status === 'DONE') continue;
         message = turnReminder(state);
@@ -281,14 +313,24 @@ export class IsmaService implements OnModuleInit {
    */
   async close(sessionId: string) {
     await this.prisma.ismaTurn.updateMany({ where: { sessionId, status: 'ACTIVE' }, data: { status: 'DONE', endedAt: new Date() } });
-    const turns = await this.prisma.ismaTurn.findMany({
-      where: { sessionId },
-      select: { studentId: true, status: true, attendance: true, joinedAt: true },
-    });
+    const [{ entryMode }, turns] = await Promise.all([
+      this.prisma.liveSession.findUniqueOrThrow({ where: { id: sessionId }, select: { entryMode: true } }),
+      this.prisma.ismaTurn.findMany({
+        where: { sessionId },
+        select: { studentId: true, status: true, attendance: true, joinedAt: true },
+      }),
+    ]);
+    // With no queue, everyone who came in recited with the circle.
+    const recited = entryMode === 'GROUP' ? turns.filter(({ joinedAt }) => joinedAt) : turns.filter(({ status }) => status === 'DONE');
     return {
       unmarkedPresent: turns.filter(({ joinedAt, attendance }) => joinedAt && !attendance).map(({ studentId }) => studentId),
-      recited: turns.filter(({ status }) => status === 'DONE').map(({ studentId }) => studentId),
+      recited: recited.map(({ studentId }) => studentId),
     };
+  }
+
+  /** Who is in the room now: the group room on LiveKit, or the teacher's own room for an isma with a queue. */
+  private presentIn(sessionId: string, entryMode: IsmaEntryMode | null): Promise<Set<string>> | Set<string> {
+    return entryMode === 'GROUP' ? this.circleVoice.present(sessionId) : this.voice.present(sessionId);
   }
 
   /** On her phone, and in the room as well when she is in it, in the wording of her own section. */
