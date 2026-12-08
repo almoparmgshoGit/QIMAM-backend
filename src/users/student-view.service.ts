@@ -33,7 +33,8 @@ import {
 } from '../program/plan-engine.js';
 import { scopeLabel } from '../program/scope.js';
 import { PlanService } from '../program/plan.service.js';
-import { SettingsService } from '../program/settings.service.js';
+import { landingImageId, SettingsService } from '../program/settings.service.js';
+import { LANDING_IMAGE_TYPES, landingImageUrl } from '../program/landing-image.js';
 import { trackPlanUrl } from '../program/track-plan-file.js';
 import { weekPlanUrl, weekStartOf } from '../program/week-plan-image.js';
 import { filePaths, StorageService } from '../storage/storage.service.js';
@@ -109,6 +110,46 @@ export class StudentViewService {
   }
 
   /** A picture of a circle's week plan, served by its id alone. Only a picture that still exists is served. */
+  /**
+   * The welcome page before signing in: what the administration wrote, the tracks with whether each takes new
+   * students, and how to reach the centre. Pictures are given as addresses under the API.
+   */
+  async landing() {
+    const [page, contact, enrollment, tracks] = await Promise.all([
+      this.settings.get('landing'),
+      this.settings.get('contact'),
+      this.settings.get('enrollment'),
+      this.publicTracks(),
+    ]);
+    return {
+      hero: { title: page.hero.title, subtitle: page.hero.subtitle, imageUrl: landingImageUrl(page.hero.imageId) },
+      buttons: page.buttons,
+      about: page.about,
+      tracks: {
+        show: page.tracks.show,
+        title: page.tracks.title,
+        subtitle: page.tracks.subtitle,
+        items: tracks.map((track) => ({ ...track, imageUrl: landingImageUrl(page.tracks.images[track.code] ?? null) })),
+      },
+      contact: { ...page.contact, ...contact },
+      location: {
+        show: page.location.show,
+        title: page.location.title,
+        address: page.location.address,
+        mapUrl: page.location.mapUrl,
+        imageUrl: landingImageUrl(page.location.imageId),
+      },
+      /** Closed for everyone: the apps still show the page, and sign-up puts her on the waitlist. */
+      enrollment: { open: enrollment.open, message: enrollment.message },
+    };
+  }
+
+  async landingImageFile(id: string): Promise<{ mimeType: string; data: Buffer }> {
+    const data = landingImageId.safeParse(id).success ? await this.storage.read(filePaths.landingImage(id)) : null;
+    if (!data) throw new ApiError(404, 'not_found');
+    return { mimeType: LANDING_IMAGE_TYPES[id.slice(id.lastIndexOf('.') + 1)] ?? 'application/octet-stream', data };
+  }
+
   async weekPlanFile(id: string): Promise<{ mimeType: string; data: Buffer }> {
     const image = await this.prisma.weekPlanImage.findUnique({ where: { id }, select: { mimeType: true } });
     const data = image ? await this.storage.read(filePaths.weekPlan(id, image.mimeType)) : null;

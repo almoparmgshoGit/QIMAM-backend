@@ -164,6 +164,66 @@ export const supportGroupsSettingsSchema = z.strictObject({
   men: z.array(supportGroupSchema).max(20),
 });
 
+/** A picture uploaded for the welcome page: its file name under uploads/landing/, which is also its public id. */
+export const landingImageId = z.string().regex(/^[A-Za-z0-9_-]{16,40}\.(png|jpg|webp)$/, 'not a landing image id');
+
+/** Places inside the apps a welcome-page button may open, beside web, phone and email links. */
+export const LANDING_APP_TARGETS = ['app:register', 'app:login', 'app:tracks', 'app:contact', 'app:location'] as const;
+
+const landingTarget = z
+  .string()
+  .trim()
+  .max(300)
+  .refine(
+    (value) =>
+      (LANDING_APP_TARGETS as readonly string[]).includes(value) ||
+      /^https:\/\/\S+$/.test(value) ||
+      /^tel:\+?[0-9]{5,15}$/.test(value) ||
+      /^mailto:[^\s@]+@[^\s@]+$/.test(value),
+    'not a link the apps can open',
+  );
+
+export const landingButtonSchema = z.strictObject({
+  id: z.string().trim().min(1).max(40),
+  label: z.string().trim().min(1).max(40),
+  target: landingTarget,
+  /** One of the program's own button looks, so every page stays in its colours. */
+  style: z.enum(['PRIMARY', 'SECONDARY', 'OUTLINE', 'WHATSAPP']),
+});
+
+const sectionTitle = z.string().trim().min(1).max(80);
+
+/**
+ * The welcome page before signing in, in the app and on the website. Its sections and their order are fixed, so it
+ * keeps one look. The administration writes what is in them, chooses the pictures and the buttons, and hides any
+ * section. The tracks come from the tracks themselves; the phone, WhatsApp and email from the contact setting.
+ */
+export const landingSettingsSchema = z.strictObject({
+  hero: z.strictObject({
+    title: z.string().trim().min(1).max(80),
+    subtitle: z.string().trim().max(300).nullable(),
+    imageId: landingImageId.nullable(),
+  }),
+  buttons: z.array(landingButtonSchema).max(6),
+  about: z.strictObject({ show: z.boolean(), title: sectionTitle, body: z.string().trim().max(1500) }),
+  tracks: z.strictObject({
+    show: z.boolean(),
+    title: sectionTitle,
+    subtitle: z.string().trim().max(300).nullable(),
+    /** A picture for each track, by its code. A track with none shows the program's own pattern. */
+    images: z.record(z.string().trim().min(1).max(40), landingImageId),
+  }),
+  contact: z.strictObject({ show: z.boolean(), title: sectionTitle }),
+  location: z.strictObject({
+    show: z.boolean(),
+    title: sectionTitle,
+    address: z.string().trim().max(300).nullable(),
+    /** A map link (Google Maps or another), opened as it is. */
+    mapUrl: z.url({ protocol: /^https$/ }).max(500).nullable(),
+    imageId: landingImageId.nullable(),
+  }),
+});
+
 const SCHEMAS = {
   contact: contactSettingsSchema,
   supportGroups: supportGroupsSettingsSchema,
@@ -176,6 +236,7 @@ const SCHEMAS = {
   appUpdates: appUpdatesSettingsSchema,
   stageExam: stageExamSettingsSchema,
   signIn: signInSettingsSchema,
+  landing: landingSettingsSchema,
 } as const;
 
 type Schemas = typeof SCHEMAS;
@@ -206,6 +267,21 @@ const DEFAULTS: { [K in SettingKey]: SettingValue<K> } = {
   signIn: {
     google: { enabled: false, webClientId: null, iosClientId: null },
     apple: { enabled: false, bundleId: 'com.qimam.quran', servicesId: null, teamId: null, keyId: null, privateKey: null },
+  },
+  landing: {
+    hero: {
+      title: 'قمم لحفظ القرآن الكريم',
+      subtitle: 'برنامج لحفظ القرآن الكريم وتثبيته ومراجعته، بخطة واضحة لكل مسار ومتابعة يومية.',
+      imageId: null,
+    },
+    buttons: [
+      { id: 'register', label: 'التسجيل في البرنامج', target: 'app:register', style: 'PRIMARY' },
+      { id: 'login', label: 'تسجيل الدخول', target: 'app:login', style: 'OUTLINE' },
+    ],
+    about: { show: false, title: 'عن البرنامج', body: '' },
+    tracks: { show: true, title: 'المسارات', subtitle: 'اختر المسار الذي يناسبك، واطّلع على خطته قبل التسجيل.', images: {} },
+    contact: { show: true, title: 'تواصل معنا' },
+    location: { show: false, title: 'موقع المركز', address: null, mapUrl: null, imageId: null },
   },
   pledges: {
     version: 1,

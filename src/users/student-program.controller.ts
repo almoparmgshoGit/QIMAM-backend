@@ -8,6 +8,7 @@ import { idSchema, textField } from '../common/staff-api.js';
 import { CircleVoiceService } from '../voice/circle-voice.service.js';
 import { VoiceService } from '../voice/voice.service.js';
 import { TrackChangeService } from '../program/track-change.service.js';
+import { landingImageId } from '../program/settings.service.js';
 import { StudentProgramService } from './student-program.service.js';
 import { StudentViewService } from './student-view.service.js';
 
@@ -356,6 +357,23 @@ export class AppConfigController {
   @Get('translations/:id/surahs/:surah')
   translationSurah(@Param('id', { schema: idSchema }) id: string, @Param('surah', { schema: surahParam }) surah: number) {
     return this.program.translationSurah(id, surah);
+  }
+
+  /** The welcome page before signing in, in the app and on the website. */
+  @Public()
+  @Get('landing')
+  landing() {
+    return this.view.landing();
+  }
+
+  /** A welcome-page picture. Its id is new for each upload, so it caches for good. */
+  @Public()
+  @Get('landing-images/:id')
+  async landingImage(@Param('id', { schema: landingImageId }) id: string, @Res({ passthrough: true }) response: Response) {
+    const { mimeType, data } = await this.view.landingImageFile(id);
+    response.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    response.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    return new StreamableFile(data, { type: mimeType, length: data.length });
   }
 
   /** Before signing up, a student chooses from the tracks open now. */

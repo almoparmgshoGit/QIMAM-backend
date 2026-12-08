@@ -6,6 +6,7 @@ import { ANY_EMPLOYEE } from '../auth/permissions.js';
 import { CurrentStaff, Dashboard, Permissions, Roles, type StaffActor } from '../auth/staff.decorators.js';
 import { idSchema } from '../common/staff-api.js';
 import { MAX_TRACK_PLAN_BYTES } from '../program/track-plan-file.js';
+import { MAX_LANDING_IMAGE_BYTES } from '../program/landing-image.js';
 import {
   type ReorderTracksDto,
   reorderTracksSchema,
@@ -23,6 +24,7 @@ import {
   type CreateTrackDto,
   admissionSettingsSchema,
   appUpdatesSettingsSchema,
+  landingSettingsSchema,
   enrollmentSettingsSchema,
   contactSettingsSchema,
   supportGroupsSettingsSchema,
@@ -58,6 +60,7 @@ import { AdminCurriculumService } from './admin-curriculum.service.js';
 const MB = 1024 * 1024;
 const translationUpload = FileInterceptor('file', { storage: memoryStorage(), limits: { fileSize: 20 * MB, files: 1 } });
 const languageUpload = FileInterceptor('file', { storage: memoryStorage(), limits: { fileSize: 2 * MB, files: 1 } });
+const landingImageUpload = FileInterceptor('file', { storage: memoryStorage(), limits: { fileSize: MAX_LANDING_IMAGE_BYTES, files: 1 } });
 const trackPlanUpload = FileInterceptor('file', { storage: memoryStorage(), limits: { fileSize: MAX_TRACK_PLAN_BYTES, files: 1 } });
 
 type UploadedDoc = { originalname: string; buffer: Buffer } | undefined;
@@ -297,6 +300,21 @@ export class AdminCurriculumController {
   }
 
   /** The platform's phone, WhatsApp and email, shown beside «contact support» in the app, the website and the dashboard. */
+  /** The welcome page before signing in. Its pictures are uploaded first, then named here. */
+  @Put('settings/landing')
+  @Permissions('settings.manage')
+  @HttpCode(204)
+  async saveLanding(@CurrentStaff() staff: StaffActor, @Body({ schema: landingSettingsSchema }) body: z.infer<typeof landingSettingsSchema>) {
+    await this.admin.saveSetting(staff, 'landing', body);
+  }
+
+  @Post('landing/images')
+  @Permissions('settings.manage')
+  @UseInterceptors(landingImageUpload)
+  uploadLandingImage(@CurrentStaff() staff: StaffActor, @UploadedFile() file: { buffer: Buffer } | undefined) {
+    return this.admin.uploadLandingImage(staff, file);
+  }
+
   @Put('settings/contact')
   @Permissions('settings.manage')
   @HttpCode(204)

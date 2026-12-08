@@ -21,6 +21,7 @@ import { PlanService } from '../program/plan.service.js';
 import { type SettingKey, SettingsService, type SettingValue } from '../program/settings.service.js';
 import { assertPdf, trackPlanUrl } from '../program/track-plan-file.js';
 import { filePaths, StorageService } from '../storage/storage.service.js';
+import { landingImageUrl, MAX_LANDING_IMAGE_BYTES, newLandingImage } from '../program/landing-image.js';
 import { announcementStatus } from '../supervisor/supervisor-program.service.js';
 import {
   dailyAmountIsValid,
@@ -471,6 +472,7 @@ export class AdminCurriculumService {
       this.prisma.user.count({ where: { role: 'STUDENT', status: 'ACTIVE', admissionStatus: 'WAITLISTED' } }),
       this.settings.get('appUpdates'),
     ]);
+    const landing = await this.settings.get('landing');
     return {
       features,
       permissions,
@@ -483,7 +485,17 @@ export class AdminCurriculumService {
       languagePacks: packs,
       enrollment: { ...enrollment, waitlisted },
       appUpdates,
+      landing,
     };
+  }
+
+  /** A picture for the welcome page. It is used once the page that names it is saved. */
+  async uploadLandingImage(admin: StaffActor, file: { buffer: Buffer } | undefined) {
+    if (file && file.buffer.length > MAX_LANDING_IMAGE_BYTES) throw new ApiError(413, 'payload_too_large');
+    const { id, data } = newLandingImage(file);
+    await this.storage.write(filePaths.landingImage(id), data);
+    await this.audit.record(admin, 'landing.image', { type: 'setting', id: 'landing' }, { imageId: id });
+    return { id, url: landingImageUrl(id) };
   }
 
   /**

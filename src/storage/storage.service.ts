@@ -24,6 +24,7 @@ const extensionOf = (mimeType: string) => EXTENSIONS[mimeType] ?? 'bin';
  *     recordings/<studentId>/<recordingId>.<m4a|webm>
  *     tracks/plans/<trackId>.pdf
  *     circles/week-plans/<imageId>.<png|jpg|webp>
+ *     landing/<imageId>.<png|jpg|webp>
  */
 export const filePaths = {
   trackPlan: (trackId: string) => `tracks/plans/${trackId}.pdf`,
@@ -31,6 +32,8 @@ export const filePaths = {
   badgeImage: (badgeId: string) => `badges/${badgeId}.png`,
   certificateBackground: (templateId: string, mimeType: string) => `certificates/backgrounds/${templateId}.${extensionOf(mimeType)}`,
   certificateAsset: (assetId: string) => `certificates/assets/${assetId}.png`,
+  /** The id is the file's own name, extension included, so it is served without a database row. */
+  landingImage: (imageId: string) => `landing/${imageId}`,
   recording: (studentId: string, recordingId: string, mimeType: string) => `recordings/${studentId}/${recordingId}.${extensionOf(mimeType)}`,
 };
 

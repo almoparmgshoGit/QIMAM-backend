@@ -52,9 +52,10 @@ export class UsersService {
   async updateProfile(userId: string, changes: UpdateProfileDto) {
     let trackTemplateId: string | undefined;
     if (changes.track) {
-      // The track is chosen after the admission test is passed, never before.
+      // An applicant chooses her track before the admission test, and the tester may change it on accepting her.
+      // Until then she has no plan and no circle, so the checks below on them pass.
       const student = await this.prisma.user.findUnique({ where: { id: userId }, select: { admissionStatus: true, section: true, trackTemplateId: true } });
-      if (student?.admissionStatus !== 'ACCEPTED') throw new ApiError(409, 'admission_pending');
+      if (!student) throw new ApiError(404, 'not_found');
       // Once work has begun the plan is built on its track, so moving is an administrator's decision.
       const plan = await this.prisma.studentPlan.findUnique({ where: { studentId: userId }, select: { completedUnits: true } });
       if (plan && plan.completedUnits > 0) throw new ApiError(409, 'plan_in_progress');

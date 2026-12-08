@@ -906,17 +906,15 @@ describe('program', () => {
         const profile = async (token: string) =>
           (await t.http().get('/v1/me').set(bearer(token)).expect(200)).body as { trackId: string | null; trackStart: string | null };
 
-        // No track at sign-up, and none can be chosen before the test is passed.
+        // An applicant chooses her track before the test, but no plan begins until she is accepted.
         const chooser = await signUp('women');
         expect((await profile(chooser.token)).trackId).toBeNull();
-        const early = await t.http().patch('/v1/me').set(bearer(chooser.token)).send({ track: { trackId: 'steady', trackStart: null } }).expect(409);
-        expect(early.body).toMatchObject({ code: 'admission_pending' });
-
-        // Accepted with the track left open: no plan until she chooses one.
-        await supervisorA.post(`/v1/admissions/${chooser.id}/decision`).send({ accepted: true, score: 8, note: null }).expect(204);
-        expect(await t.prisma.studentPlan.count({ where: { studentId: chooser.id } })).toBe(0);
         await t.http().patch('/v1/me').set(bearer(chooser.token)).send({ track: { trackId: 'steady', trackStart: null } }).expect(200);
         expect((await profile(chooser.token)).trackId).toBe('steady');
+        expect(await t.prisma.studentPlan.count({ where: { studentId: chooser.id } })).toBe(0);
+
+        // Accepted on the track she chose: the plan begins on it.
+        await supervisorA.post(`/v1/admissions/${chooser.id}/decision`).send({ accepted: true, score: 8, note: null }).expect(204);
         expect(await t.prisma.studentPlan.count({ where: { studentId: chooser.id } })).toBe(1);
 
         // The tester chooses the track, and the plan begins on it.

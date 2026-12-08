@@ -599,6 +599,10 @@ export class AdmissionService {
     const { scheduling } = await this.settings.get('admission');
     if (scheduling === 'SUPERVISOR') throw new ApiError(409, 'supervisor_picks_time');
 
+    // She tests for a track, so she chooses it first.
+    const student = await this.prisma.user.findUnique({ where: { id: studentId }, select: { trackTemplateId: true } });
+    if (!student?.trackTemplateId) throw new ApiError(409, 'track_required');
+
     const booked = await this.prisma.$transaction(async (tx) => {
       const test = await tx.admissionTest.findFirst({
         where: { studentId, status: 'SCHEDULED', scheduledAt: null, teacherId: { not: null } },
