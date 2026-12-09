@@ -18,3 +18,13 @@ export function assertPdf(file: { buffer: Buffer } | undefined): Buffer {
   if (!file.buffer.subarray(0, PDF_SIGNATURE.length).equals(PDF_SIGNATURE)) throw new ApiError(400, 'invalid_pdf');
   return file.buffer;
 }
+
+/** The most PDFs a track may have beside its plan. */
+export const MAX_TRACK_FILES = 10;
+
+/** A track's other PDFs, such as a tafsir file, each where the app, the website and the dashboard open it. */
+export const trackFilesOut = (files: { id: string; title: string }[]) =>
+  files.map(({ id, title }) => ({ id, title, url: `/track-files/${id}` }));
+
+/** The track's other PDFs in the order they were added, as `trackFilesOut` takes them. */
+export const TRACK_FILES_SELECT = { orderBy: { createdAt: 'asc' }, select: { id: true, title: true } } as const;

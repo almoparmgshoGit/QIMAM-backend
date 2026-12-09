@@ -83,7 +83,7 @@ const DAILY_AMOUNT_ERROR = { message: 'a number of ayahs a day goes with AYAHS o
 /** Optional sessions a day, such as morning and evening, that share the day's portion. Null keeps it whole. */
 const dailySessions = z.number().int().min(2).max(4);
 /** Online voice sessions, recordings sent from the app, or neither. It decides how the wird's session step is done. */
-const recitationMode = z.enum(['LIVE', 'RECORDING', 'NONE']);
+const recitationMode = z.enum(['LIVE', 'RECORDING', 'BOTH', 'NONE']);
 /** What ends a consolidation day after a surah: the wird day passing, or the student marking it done. */
 const consolidationEnd = z.enum(['DAY', 'STUDENT']);
 
@@ -265,6 +265,10 @@ export const tadabburSchema = z.strictObject({
 export type TadabburDto = z.infer<typeof tadabburSchema>;
 
 export const surahParam = z.coerce.number().int().min(1).max(114);
+
+/** The title a track's extra PDF shows under, such as «ملف التفسير». */
+export const trackFileSchema = z.strictObject({ title: textField(80) });
+export type TrackFileDto = z.infer<typeof trackFileSchema>;
 
 export const uploadTranslationSchema = z.strictObject({ language: textField(40), source: textField(160) });
 export type UploadTranslationDto = z.infer<typeof uploadTranslationSchema>;

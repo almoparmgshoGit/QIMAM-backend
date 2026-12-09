@@ -477,7 +477,8 @@ export class TeacherService {
         where: { id: dto.studentId },
         select: { section: true, trackTemplate: { select: { recitationMode: true } } },
       });
-      if ((student?.trackTemplate?.recitationMode ?? 'LIVE') !== 'LIVE') throw new ApiError(409, 'track_has_no_live_recitation');
+      const mode = student?.trackTemplate?.recitationMode ?? 'LIVE';
+      if (mode !== 'LIVE' && mode !== 'BOTH') throw new ApiError(409, 'track_has_no_live_recitation');
       // Online recitation is for the women's section only.
       if (student?.section === 'MEN') throw new ApiError(409, 'live_recitation_women_only');
     }
@@ -659,6 +660,8 @@ export class TeacherService {
       await tx.circleMembership.updateMany({ where: { studentId: transfer.studentId, leftAt: null }, data: { leftAt: new Date() } });
       await tx.circleMembership.create({ data: { studentId: transfer.studentId, circleId: transfer.toCircleId } });
     });
+    // A plan not yet begun follows the new circle's start date.
+    await this.plans.followStartDate([transfer.studentId]);
     await this.audit.record(teacher, 'transfer.accept', { type: 'transfer', id: transfer.id }, { studentId: transfer.studentId });
     await this.notifications.transferDecided(transfer.id, true);
   }

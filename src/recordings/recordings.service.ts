@@ -98,12 +98,13 @@ export class RecordingsService {
     });
     if (!membership) throw new ApiError(409, 'no_circle');
     if (!membership.circle.hasRecitation) throw new ApiError(409, 'circle_has_no_recitation');
-    // Only a track that recites by recording takes them. Students with no track yet keep the default, online.
+    // Only a track that recites by recording, alone or beside voice sessions, takes them. Students with no track yet keep the default, online.
     const student = await this.prisma.user.findUnique({
       where: { id: studentId },
       select: { trackTemplate: { select: { recitationMode: true } } },
     });
-    if (student?.trackTemplate?.recitationMode !== 'RECORDING') throw new ApiError(409, 'track_has_no_recordings');
+    const mode = student?.trackTemplate?.recitationMode;
+    if (mode !== 'RECORDING' && mode !== 'BOTH') throw new ApiError(409, 'track_has_no_recordings');
     const pending = await this.prisma.recitationRecording.count({ where: { studentId, reviewedAt: null } });
     if (pending >= MAX_PENDING_RECORDINGS) throw new ApiError(409, 'too_many_pending_recordings');
 

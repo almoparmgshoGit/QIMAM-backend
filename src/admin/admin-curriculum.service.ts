@@ -19,7 +19,7 @@ import { buildUnits, DAY_MS, DEFAULT_WIRD_STEPS } from '../program/plan-engine.j
 import { scopeLabel, surahOrderFor } from '../program/scope.js';
 import { PlanService } from '../program/plan.service.js';
 import { type SettingKey, SettingsService, type SettingValue } from '../program/settings.service.js';
-import { assertPdf, trackPlanUrl } from '../program/track-plan-file.js';
+import { assertPdf, MAX_TRACK_FILES, TRACK_FILES_SELECT, trackFilesOut, trackPlanUrl } from '../program/track-plan-file.js';
 import { filePaths, StorageService } from '../storage/storage.service.js';
 import { landingImageUrl, MAX_LANDING_IMAGE_BYTES, newLandingImage } from '../program/landing-image.js';
 import { announcementStatus } from '../supervisor/supervisor-program.service.js';
@@ -76,7 +76,7 @@ export class AdminCurriculumService {
 
   async listTracks() {
     const [tracks, waitlists, enrollment] = await Promise.all([
-      this.prisma.trackTemplate.findMany({ orderBy: TRACK_ORDER }),
+      this.prisma.trackTemplate.findMany({ orderBy: TRACK_ORDER, include: { files: TRACK_FILES_SELECT } }),
       this.prisma.trackWaitlistEntry.groupBy({ by: ['trackTemplateId'], _count: true }),
       this.prisma.user.groupBy({
         by: ['trackTemplateId', 'section'],
@@ -84,15 +84,19 @@ export class AdminCurriculumService {
         _count: true,
       }),
     ]);
-    return tracks.map(({ surahOrder: _order, reviewPassScore, ...track }) => {
+    return tracks.map(({ surahOrder: _order, reviewPassScore, planStartsOn, files, ...track }) => {
       const rows = enrollment.filter((row) => row.trackTemplateId === track.id);
       return {
         ...track,
+        /** The day plans on the track begin, as YYYY-MM-DD. Null begins each on acceptance. */
+        planStartsOn: planStartsOn?.toISOString().slice(0, 10) ?? null,
         wirdSteps: track.wirdSteps ?? DEFAULT_WIRD_STEPS,
         reviewPassScore: reviewPassScore === null ? null : Number(reviewPassScore),
         scopeLabel: track.kind !== 'CORRECTION' ? scopeLabel(track.memorizationOrder, track.juzFrom, track.juzTo, track.selectedSurahs, track.startSurah) : null,
         reviewDays: [0, 1, 2, 3, 4, 5, 6].filter((day) => !track.wirdDays.includes(day)),
         planFileUrl: trackPlanUrl(track),
+        /** PDFs beside the plan, such as a tafsir file, each with its title. */
+        files: trackFilesOut(files),
         /** Students waiting for this track to open. */
         waitlisted: waitlists.find((row) => row.trackTemplateId === track.id)?._count ?? 0,
         enrollment: {
@@ -264,6 +268,39 @@ export class AdminCurriculumService {
     if (count !== 1) throw notFound();
     await this.storage.remove(filePaths.trackPlan(id));
     await this.audit.record(admin, 'track.plan_file_remove', { type: 'track', id });
+  }
+
+  /** Adds a PDF beside the track's plan, under its own title, such as a tafsir file. */
+  async addTrackFile(admin: StaffActor, trackId: string, title: string, file: { buffer: Buffer } | undefined) {
+    const data = assertPdf(file);
+    const track = await this.prisma.trackTemplate.findUnique({ where: { id: trackId }, select: { _count: { select: { files: true } } } });
+    if (!track) throw notFound();
+    if (track._count.files >= MAX_TRACK_FILES) throw new ApiError(409, 'track_files_full');
+    const created = await this.prisma.trackFile.create({ data: { trackTemplateId: trackId, title }, select: { id: true, title: true } });
+    try {
+      await this.storage.write(filePaths.trackFile(created.id), data);
+    } catch (error) {
+      await this.prisma.trackFile.delete({ where: { id: created.id } });
+      throw error;
+    }
+    await this.audit.record(admin, 'track.file_add', { type: 'track', id: trackId }, { fileId: created.id, title });
+    return trackFilesOut([created])[0];
+  }
+
+  async removeTrackFile(admin: StaffActor, trackId: string, fileId: string): Promise<void> {
+    const { count } = await this.prisma.trackFile.deleteMany({ where: { id: fileId, trackTemplateId: trackId } });
+    if (count !== 1) throw notFound();
+    await this.storage.remove(filePaths.trackFile(fileId));
+    await this.audit.record(admin, 'track.file_remove', { type: 'track', id: trackId }, { fileId });
+  }
+
+  /** Sets the day plans on the track begin, or clears it. Plans not yet worked on move with it. */
+  async setTrackPlanStart(admin: StaffActor, id: string, startsOn: string | null): Promise<{ moved: number; begun: number }> {
+    const track = await this.prisma.trackTemplate.findUnique({ where: { id }, select: { id: true } });
+    if (!track) throw notFound();
+    const result = await this.plans.setTrackStartDate(id, startsOn === null ? null : new Date(`${startsOn}T00:00:00Z`));
+    await this.audit.record(admin, 'track.plan_start', { type: 'track', id }, { startsOn, ...result });
+    return result;
   }
 
   // ---------- Gate rules ----------

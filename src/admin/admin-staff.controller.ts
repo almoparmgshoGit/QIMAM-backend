@@ -8,7 +8,14 @@ import {
   requestTransferSchema,
 } from '../supervisor/supervisor.schemas.js';
 import { AdminStaffService } from './admin-staff.service.js';
-import { type MoveTeacherDto, moveTeacherSchema, type UpdateAdminCircleDto, updateCircleSchema } from './admin.schemas.js';
+import {
+  type MoveTeacherDto,
+  moveTeacherSchema,
+  type SetPlanStartDto,
+  setPlanStartSchema,
+  type UpdateAdminCircleDto,
+  updateCircleSchema,
+} from './admin.schemas.js';
 
 @Dashboard()
 @Roles('ADMIN')
@@ -45,6 +52,16 @@ export class AdminStaffController {
     @Body({ schema: updateCircleSchema }) body: UpdateAdminCircleDto,
   ) {
     await this.staff.updateCircle(admin, id, body);
+  }
+
+  @Post('circles/:id/plan-start')
+  @HttpCode(200)
+  setCirclePlanStart(
+    @CurrentStaff() admin: StaffActor,
+    @Param('id', { schema: idSchema }) id: string,
+    @Body({ schema: setPlanStartSchema }) body: SetPlanStartDto,
+  ) {
+    return this.staff.setCirclePlanStart(admin, id, body.startsOn);
   }
 
   @Delete('circles/:id')

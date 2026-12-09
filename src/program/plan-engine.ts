@@ -458,7 +458,7 @@ export interface WirdStepDef {
  * How a track's students recite to the teacher: in an online voice session, by a recording sent from the app,
  * or not at all. NONE leaves the session step out of the wird, so the rest of the steps carry on without it.
  */
-export type RecitationMode = 'LIVE' | 'RECORDING' | 'NONE';
+export type RecitationMode = 'LIVE' | 'RECORDING' | 'BOTH' | 'NONE';
 
 export interface WirdConfig {
   steps: WirdStepDef[];
@@ -542,7 +542,7 @@ export type SessionEvent = { kind: 'ENDED' } | { kind: 'EVALUATED'; mastered: bo
 /**
  * Whether something the teacher did finishes a session step that asks for `completion`, on a track that recites
  * by `mode`. A recording has no session to attend, so on a recording track only its evaluation counts, and
- * ATTENDED is read as EVALUATED.
+ * ATTENDED is read as EVALUATED. With BOTH, a session or a recording finishes it, as on a live track.
  */
 export function sessionEventFinishes(completion: SessionCompletion, event: SessionEvent, mode: RecitationMode = 'LIVE'): boolean {
   if (mode === 'NONE') return false;

@@ -35,7 +35,7 @@ import { scopeLabel } from '../program/scope.js';
 import { PlanService } from '../program/plan.service.js';
 import { landingImageId, SettingsService } from '../program/settings.service.js';
 import { LANDING_IMAGE_TYPES, landingImageUrl } from '../program/landing-image.js';
-import { trackPlanUrl } from '../program/track-plan-file.js';
+import { TRACK_FILES_SELECT, trackFilesOut, trackPlanUrl } from '../program/track-plan-file.js';
 import { weekPlanUrl, weekStartOf } from '../program/week-plan-image.js';
 import { filePaths, StorageService } from '../storage/storage.service.js';
 
@@ -46,6 +46,13 @@ const SESSION_SUBTITLES = {
   ATTENDED: 'تُحتسب بانتهاء الجلسة الصوتية مع المعلمة',
   EVALUATED: 'تُحتسب حين تقيّم المعلمة تسميعك',
   MASTERED: 'تُحتسب حين تعتمد المعلمة إتقان النصاب',
+} as const;
+
+/** On a track that recites both ways: in the session, or by a recording when she missed it. */
+const BOTH_SUBTITLES = {
+  ATTENDED: 'في الجلسة الصوتية مع المعلمة، أو سجّلي تسميعك وأرسليه إن فاتتك',
+  EVALUATED: 'تُحتسب حين تقيّم المعلمة تسميعك في الجلسة أو تسجيلك',
+  MASTERED: 'تُحتسب حين تعتمد المعلمة إتقانك في الجلسة أو في تسجيلك',
 } as const;
 
 /** The same on a track that recites by recording, which has no session to attend. */
@@ -94,6 +101,14 @@ export class StudentViewService {
     const data = track?.planFileAt ? await this.storage.read(filePaths.trackPlan(trackId)) : null;
     if (!track || !data) throw new ApiError(404, 'not_found');
     return { name: track.name, data };
+  }
+
+  /** One of a track's other PDFs, with its title for the file's name. */
+  async trackFile(fileId: string): Promise<{ name: string; data: Buffer }> {
+    const file = await this.prisma.trackFile.findUnique({ where: { id: fileId }, select: { title: true } });
+    const data = file ? await this.storage.read(filePaths.trackFile(fileId)) : null;
+    if (!file || !data) throw new ApiError(404, 'not_found');
+    return { name: file.title, data };
   }
 
   async dashboard(studentId: string) {
@@ -189,7 +204,7 @@ export class StudentViewService {
       where: { studentId },
       include: {
         template: {
-          select: { id: true, planFileAt: true, name: true, dailyUnit: true, dailyAyahs: true, dailySessions: true, wirdDays: true, consolidationDays: true, consolidationEnd: true, wirdSteps: true, recitationMode: true, repeatTarget: true, reviewTarget: true, listenTarget: true, encouragements: true },
+          select: { id: true, planFileAt: true, files: TRACK_FILES_SELECT, name: true, dailyUnit: true, dailyAyahs: true, dailySessions: true, wirdDays: true, consolidationDays: true, consolidationEnd: true, wirdSteps: true, recitationMode: true, repeatTarget: true, reviewTarget: true, listenTarget: true, encouragements: true },
         },
         logs: { orderBy: { doneOn: 'desc' }, take: 800, select: { doneOn: true, unitIndex: true } },
       },
@@ -228,6 +243,11 @@ export class StudentViewService {
       : null;
     const counts = wirdCountsOf(progressRow);
     const config = wirdConfigOf(plan.template, await studentCircleHasRecitation(this.prisma, studentId));
+    // Men have no online recitation, so on a track that recites both ways they send recordings.
+    if (config.recitationMode === 'BOTH') {
+      const student = await this.prisma.user.findUnique({ where: { id: studentId }, select: { section: true } });
+      if (student?.section === 'MEN') config.recitationMode = 'RECORDING';
+    }
     // The review step can go over several portions before today's, as the track sets.
     const reviewStep = config.steps.find(({ kind }) => kind === 'REVIEW');
     const reviewed = reviewRange(units, shownIndex, stepOptions(reviewStep).portions);
@@ -235,7 +255,7 @@ export class StudentViewService {
     const sessionStep = config.steps.find(({ kind }) => kind === 'SESSION');
     // The voice session she can join for the session step: one for her alone, running now or coming up today.
     const liveSession =
-      sessionStep && config.recitationMode === 'LIVE' && next && doneToday === null
+      sessionStep && (config.recitationMode === 'LIVE' || config.recitationMode === 'BOTH') && next && doneToday === null
         ? await this.prisma.liveSession.findFirst({
             where: {
               studentId,
@@ -253,7 +273,8 @@ export class StudentViewService {
       if (step.kind === 'REVIEW') return timesLabel(config.reviewTarget);
       if (step.kind === 'LISTEN') return config.listenTarget > 1 ? timesLabel(config.listenTarget) : '';
       if (step.kind === 'SESSION') {
-        return (config.recitationMode === 'RECORDING' ? RECORDING_SUBTITLES : SESSION_SUBTITLES)[stepOptions(step).completion];
+        const subtitles = config.recitationMode === 'RECORDING' ? RECORDING_SUBTITLES : config.recitationMode === 'BOTH' ? BOTH_SUBTITLES : SESSION_SUBTITLES;
+        return subtitles[stepOptions(step).completion];
       }
       return step.kind === 'REPEAT' ? timesLabel(config.repeatTarget) : '';
     };
@@ -271,6 +292,8 @@ export class StudentViewService {
       startsOn: notStarted ? iso(plan.startOn) : null,
       /** Her track's plan as a PDF. Null while the administration hasn't uploaded one. */
       planFileUrl: trackPlanUrl(plan.template),
+      /** Her track's other PDFs, such as a tafsir file, each with its title. */
+      planFiles: trackFilesOut(plan.template.files),
       rule: `${dailyUnitLabel(rules.dailyUnit, rules.dailyAyahs)} · ${formatDays(rules.wirdDays)}`,
       status: summary.status,
       progress: summary.progress,
@@ -328,7 +351,7 @@ export class StudentViewService {
       }),
       /**
        * How the track's students recite to the teacher: LIVE in a voice session, RECORDING by a recording sent
-       * from the app, NONE not at all (the wird then has no session step).
+       * from the app, BOTH either way, NONE not at all (the wird then has no session step).
        */
       recitationMode: config.recitationMode,
       /** The voice session for the session step, when the teacher has set one up. Only on a LIVE track. */
@@ -812,12 +835,15 @@ export class StudentViewService {
         recitationMode: true,
         id: true,
         planFileAt: true,
+        files: TRACK_FILES_SELECT,
         // A closed track still shows, marked closed, with its waitlist.
         enrollmentOpen: true,
       },
     });
-    return tracks.map(({ memorizationOrder, juzFrom, juzTo, selectedSurahs, startSurah, recitationMode, id, planFileAt, ...track }) => ({
+    return tracks.map(({ memorizationOrder, juzFrom, juzTo, selectedSurahs, startSurah, recitationMode, id, planFileAt, files, ...track }) => ({
       ...track,
+      /** The track's other PDFs, such as a tafsir file, each with its title. */
+      files: trackFilesOut(files),
       /** The track's plan as a PDF, for anyone choosing a track. Null while the administration hasn't uploaded one. */
       planFileUrl: trackPlanUrl({ id, planFileAt }),
       /** Online recitation with a teacher, which only the women's section has. */

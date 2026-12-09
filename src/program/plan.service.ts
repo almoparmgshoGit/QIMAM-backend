@@ -86,6 +86,26 @@ interface GateContext {
 /** The later of two days. A null second day leaves the first. */
 const laterOf = (day: Date, other: Date | null): Date => (other && other > day ? other : day);
 
+/** The dates that can set when a student's plan begins, read together. */
+const START_DATES = {
+  planStartsOn: true,
+  trackTemplate: { select: { planStartsOn: true } },
+  memberships: { where: { leftAt: null }, select: { circle: { select: { planStartsOn: true } } }, take: 1 },
+} satisfies Prisma.UserSelect;
+
+type StartDates = {
+  planStartsOn: Date | null;
+  trackTemplate: { planStartsOn: Date | null } | null;
+  memberships: { circle: { planStartsOn: Date | null } }[];
+};
+
+/** The circle's date, else the track's: what a student without a date of her own follows. */
+const groupStartOf = (student: StartDates): Date | null =>
+  student.memberships[0]?.circle.planStartsOn ?? student.trackTemplate?.planStartsOn ?? null;
+
+/** The day set for the plan to begin: the student's own date, else her circle's, else her track's. */
+const startDateOf = (student: StartDates): Date | null => student.planStartsOn ?? groupStartOf(student);
+
 @Injectable()
 export class PlanService {
   private readonly unitCache = new Map<string, PlanUnit[]>();
@@ -106,9 +126,16 @@ export class PlanService {
         admissionStatus: true,
         trackStart: true,
         planStartsOn: true,
-        trackTemplate: { select: { id: true, kind: true, surahOrder: true, juzFrom: true, juzTo: true, durationMonths: true } },
+        trackTemplate: { select: { id: true, kind: true, surahOrder: true, juzFrom: true, juzTo: true, durationMonths: true, planStartsOn: true } },
+        memberships: START_DATES.memberships,
+        plan: { select: { id: true } },
       },
     });
+    // A plan she has already follows the day set for her circle, which may have just changed.
+    if (student?.plan) {
+      await this.followStartDate([studentId]);
+      return;
+    }
     const template = student?.trackTemplate;
     // A review track runs a plan as memorization does. A correction track has none.
     if (student?.admissionStatus !== 'ACCEPTED' || !template || template.kind === 'CORRECTION') return;
@@ -120,7 +147,7 @@ export class PlanService {
     const from = startSurah === null ? 0 : Math.max(order.indexOf(startSurah), 0);
     const surahOrder = [...order.slice(from), ...order.slice(0, from)];
 
-    const startOn = laterOf(riyadhDate(), student.planStartsOn);
+    const startOn = laterOf(riyadhDate(), startDateOf(student));
     await this.prisma.studentPlan.createMany({
       data: [
         {
@@ -137,12 +164,15 @@ export class PlanService {
   }
 
   /**
-   * Sets the day the student's plan begins, or clears it with null to begin today. A plan she has already worked on
-   * keeps its start, so the date can't undo her progress. Without a plan yet, the date waits for the plan to start.
+   * Sets the day the student's plan begins, or clears it with null to follow her circle's or track's date, or to begin
+   * today without one. A plan she has already worked on keeps its start, so the date can't undo her progress. Without
+   * a plan yet, the date waits for the plan to start.
    */
   async setStartDate(studentId: string, startsOn: Date | null): Promise<{ startOn: Date | null }> {
     const today = riyadhDate();
     if (startsOn && startsOn < today) throw new ApiError(422, 'start_date_past');
+    const dates = await this.prisma.user.findUnique({ where: { id: studentId }, select: START_DATES });
+    const target = startsOn ?? (dates ? groupStartOf(dates) : null);
     const plan = await this.prisma.studentPlan.findUnique({
       where: { studentId },
       select: { id: true, completedUnits: true, template: { select: { kind: true, durationMonths: true } }, _count: { select: { logs: true, progress: true } } },
@@ -152,7 +182,7 @@ export class PlanService {
     if (plan && (plan._count.logs > 0 || plan._count.progress > 0)) {
       throw new ApiError(409, 'plan_started');
     }
-    const startOn = laterOf(today, startsOn);
+    const startOn = laterOf(today, target);
     await this.prisma.$transaction(async (tx) => {
       await tx.user.update({ where: { id: studentId }, data: { planStartsOn: startsOn } });
       if (plan) {
@@ -163,6 +193,71 @@ export class PlanService {
       }
     });
     return { startOn: plan ? startOn : null };
+  }
+
+  /**
+   * Moves each plan not yet worked on to the day now set for it, after its track's or circle's date changed or the
+   * student joined another circle. A plan already worked on keeps its start, and so does one that began on its own
+   * day with no date set now: a student who hasn't done her wird stays as late as she is. Returns how many moved and
+   * how many were left because they had begun.
+   */
+  async followStartDate(studentIds: string[]): Promise<{ moved: number; begun: number }> {
+    if (studentIds.length === 0) return { moved: 0, begun: 0 };
+    const today = riyadhDate();
+    const students = await this.prisma.user.findMany({
+      where: { id: { in: studentIds } },
+      select: {
+        ...START_DATES,
+        plan: {
+          select: {
+            id: true,
+            startOn: true,
+            completedUnits: true,
+            template: { select: { kind: true, durationMonths: true } },
+            _count: { select: { logs: true, progress: true } },
+          },
+        },
+      },
+    });
+    let moved = 0;
+    let begun = 0;
+    for (const student of students) {
+      const plan = student.plan;
+      if (!plan) continue;
+      const startOn = laterOf(today, startDateOf(student));
+      if (startOn.getTime() === plan.startOn.getTime()) continue;
+      // Nothing waits any more, and the plan has already begun on its own day.
+      if (startOn.getTime() === today.getTime() && plan.startOn <= today) continue;
+      if (plan._count.logs > 0 || plan._count.progress > 0) {
+        begun += 1;
+        continue;
+      }
+      const { count } = await this.prisma.studentPlan.updateMany({
+        where: { id: plan.id, completedUnits: plan.completedUnits },
+        data: { startOn, reviewEndsOn: plan.template.kind === 'REVIEW' ? reviewEndsOnFor(startOn, plan.template.durationMonths) : null },
+      });
+      moved += count;
+    }
+    return { moved, begun };
+  }
+
+  /**
+   * Sets the day plans on a track begin, or clears it. Students with a date of their own or in a circle with one keep
+   * theirs. Plans not yet worked on move to the new day.
+   */
+  async setTrackStartDate(trackId: string, startsOn: Date | null): Promise<{ moved: number; begun: number }> {
+    if (startsOn && startsOn < riyadhDate()) throw new ApiError(422, 'start_date_past');
+    await this.prisma.trackTemplate.update({ where: { id: trackId }, data: { planStartsOn: startsOn } });
+    const students = await this.prisma.user.findMany({ where: { role: 'STUDENT', trackTemplateId: trackId, plan: { isNot: null } }, select: { id: true } });
+    return this.followStartDate(students.map(({ id }) => id));
+  }
+
+  /** Sets the day plans in a circle begin, or clears it to follow the track. Students with a date of their own keep it. */
+  async setCircleStartDate(circleId: string, startsOn: Date | null): Promise<{ moved: number; begun: number }> {
+    if (startsOn && startsOn < riyadhDate()) throw new ApiError(422, 'start_date_past');
+    await this.prisma.circle.update({ where: { id: circleId }, data: { planStartsOn: startsOn } });
+    const members = await this.prisma.circleMembership.findMany({ where: { circleId, leftAt: null }, select: { studentId: true } });
+    return this.followStartDate(members.map(({ studentId }) => studentId));
   }
 
   /**
@@ -685,9 +780,9 @@ export class PlanService {
   ): Promise<void> {
     // Gates of the surahs still to memorize go, and so does any gate still waiting before them.
     const ahead = [...new Set(units.slice(index).map((unit) => unit.surah))];
-    const student = await this.prisma.user.findUnique({ where: { id: plan.studentId }, select: { planStartsOn: true } });
+    const student = await this.prisma.user.findUnique({ where: { id: plan.studentId }, select: START_DATES });
     // A plan set to begin later still begins then. Otherwise the clock starts on `from`, today unless told otherwise.
-    const startOn = laterOf(from, student?.planStartsOn ?? null);
+    const startOn = laterOf(from, student ? startDateOf(student) : null);
     await this.prisma.$transaction(async (tx) => {
       const moved = await tx.studentPlan.updateMany({
         where: { ...where, id: plan.id, completedUnits: plan.completedUnits },

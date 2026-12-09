@@ -51,10 +51,13 @@ import {
   type TadabburDto,
   updateTrackSchema,
   type UpdateTrackDto,
+  type TrackFileDto,
+  trackFileSchema,
   uploadTranslationSchema,
   type UploadTranslationDto,
 } from './admin-curriculum.schemas.js';
 import { AdminCurriculumService } from './admin-curriculum.service.js';
+import { type SetPlanStartDto, setPlanStartSchema } from './admin.schemas.js';
 
 // Files are read in memory and checked completely before anything is saved. They are never written to disk.
 const MB = 1024 * 1024;
@@ -127,6 +130,40 @@ export class AdminCurriculumController {
   @UseInterceptors(trackPlanUpload)
   setTrackPlanFile(@CurrentStaff() staff: StaffActor, @Param('id', { schema: idSchema }) id: string, @UploadedFile() file: UploadedDoc) {
     return this.admin.setTrackPlanFile(staff, id, file);
+  }
+
+  @Post('tracks/:id/files')
+  @Permissions('tracks.manage')
+  @UseInterceptors(trackPlanUpload)
+  addTrackFile(
+    @CurrentStaff() staff: StaffActor,
+    @Param('id', { schema: idSchema }) id: string,
+    @Body({ schema: trackFileSchema }) body: TrackFileDto,
+    @UploadedFile() file: UploadedDoc,
+  ) {
+    return this.admin.addTrackFile(staff, id, body.title, file);
+  }
+
+  @Delete('tracks/:id/files/:fileId')
+  @Permissions('tracks.manage')
+  @HttpCode(204)
+  async removeTrackFile(
+    @CurrentStaff() staff: StaffActor,
+    @Param('id', { schema: idSchema }) id: string,
+    @Param('fileId', { schema: idSchema }) fileId: string,
+  ) {
+    await this.admin.removeTrackFile(staff, id, fileId);
+  }
+
+  @Post('tracks/:id/plan-start')
+  @Permissions('tracks.manage')
+  @HttpCode(200)
+  setTrackPlanStart(
+    @CurrentStaff() staff: StaffActor,
+    @Param('id', { schema: idSchema }) id: string,
+    @Body({ schema: setPlanStartSchema }) body: SetPlanStartDto,
+  ) {
+    return this.admin.setTrackPlanStart(staff, id, body.startsOn);
   }
 
   @Delete('tracks/:id/plan-file')

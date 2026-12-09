@@ -206,6 +206,9 @@ enum RecitationMode {
   LIVE
   /// By a recording sent from the app, which the teacher evaluates.
   RECORDING
+  /// Either way: voice sessions, and a recording for a student who missed hers. Men, who have no online
+  /// recitation, send recordings only.
+  BOTH
   /// Not at all: the session step is left out of the wird.
   NONE
 }
@@ -627,6 +630,8 @@ model Circle {
   hasRecitation     Boolean   @default(true) @map("has_recitation")
   /// The circle's own consolidation days after each surah, in place of its track's. Null follows the track; 0 has none.
   consolidationDays Int?      @map("consolidation_days") @db.SmallInt
+  /// The day its students' plans begin, in place of its track's. A student's own date comes before it. Null follows the track.
+  planStartsOn      DateTime? @map("plan_starts_on") @db.Date
   /// RESTRICT: a teacher's circles must be reassigned before the account can be deleted.
   teacherId         String?   @map("teacher_id") @db.VarChar(32)
   archivedAt        DateTime? @map("archived_at") @db.Timestamptz
@@ -1083,6 +1088,9 @@ model TrackTemplate {
   /// Null only for a track written before lengths were counted, until it is edited.
   durationMonths    Int?              @map("duration_months") @db.SmallInt
   active            Boolean           @default(true)
+  /// The day plans on this track begin, such as the start of a term. A circle's date or a student's own comes before
+  /// it. Null begins each plan on acceptance.
+  planStartsOn      DateTime?         @map("plan_starts_on") @db.Date
   /// Where the administrator placed this track by dragging. Every list of tracks follows it. Null sorts last, oldest first.
   position          Int?
   gateMode          GateMode          @default(ACTIVE) @map("gate_mode")
@@ -1158,8 +1166,23 @@ model TrackTemplate {
   reviewNextTrack TrackTemplate?        @relation("ReviewNextTrack", fields: [reviewNextTrackId], references: [id], onDelete: SetNull)
   reviewFrom      TrackTemplate[]       @relation("ReviewNextTrack")
   waitlist        TrackWaitlistEntry[]
+  files           TrackFile[]
 
   @@map("track_templates")
+}
+
+/// A PDF beside the track's plan, such as a tafsir file or a stabilization plan, with the title it shows under.
+/// Shown where the plan is: to anyone choosing the track and to its students. The file is in the uploads folder.
+model TrackFile {
+  id              String   @id @default(nanoid(32)) @db.VarChar(32)
+  trackTemplateId String   @map("track_template_id") @db.VarChar(32)
+  title           String   @db.VarChar(80)
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  trackTemplate TrackTemplate @relation(fields: [trackTemplateId], references: [id], onDelete: Cascade)
+
+  @@index([trackTemplateId])
+  @@map("track_files")
 }
 
 /// A student waiting for a closed track to open. She is told when it opens, and the entry goes.

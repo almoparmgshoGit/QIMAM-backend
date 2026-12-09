@@ -375,13 +375,16 @@ export class AdminService {
         capacity: true,
         hasRecitation: true,
         consolidationDays: true,
+        planStartsOn: true,
         teacher: { select: { id: true, fullName: true, supervisor: { select: { id: true, fullName: true } } } },
         trackTemplate: { select: { id: true, name: true } },
         _count: { select: { memberships: { where: { leftAt: null } } } },
       },
     });
-    return circles.map(({ _count, teacher, trackTemplate, ...circle }) => ({
+    return circles.map(({ _count, teacher, trackTemplate, planStartsOn, ...circle }) => ({
       ...circle,
+      /** The day its students' plans begin, as YYYY-MM-DD. Null follows the track. */
+      planStartsOn: planStartsOn?.toISOString().slice(0, 10) ?? null,
       teacher: teacher && { id: teacher.id, name: teacher.fullName },
       supervisor: teacher?.supervisor ? { id: teacher.supervisor.id, name: teacher.supervisor.fullName } : null,
       track: trackTemplate,

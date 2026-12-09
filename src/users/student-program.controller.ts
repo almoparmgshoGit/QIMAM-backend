@@ -396,6 +396,16 @@ export class AppConfigController {
     return new StreamableFile(data, { type: 'application/pdf', length: data.length, disposition: `inline; filename*=UTF-8''${encodeURIComponent(`${name}.pdf`)}` });
   }
 
+  /** One of a track's other PDFs, such as a tafsir file. Public as the plan is; a new upload has a new address. */
+  @Public()
+  @Get('track-files/:id')
+  async trackFile(@Param('id', { schema: idSchema }) id: string, @Res({ passthrough: true }) response: Response) {
+    const { name, data } = await this.view.trackFile(id);
+    response.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    response.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    return new StreamableFile(data, { type: 'application/pdf', length: data.length, disposition: `inline; filename*=UTF-8''${encodeURIComponent(`${name}.pdf`)}` });
+  }
+
   /**
    * A teacher's picture of her circle's week plan. Public by its id, which no one can guess, so the app's image
    * view can load it without the account's token. A replaced picture has a new id, so it caches for good.

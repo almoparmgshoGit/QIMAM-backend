@@ -9,6 +9,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { assertStudentFitsCircle, assertTrackFitsCircle } from '../supervisor/circle-track.js';
 import type { RequestTransferDto } from '../supervisor/supervisor.schemas.js';
 import { NotificationsService } from '../program/notifications.service.js';
+import { PlanService } from '../program/plan.service.js';
 import { SupervisorService } from '../supervisor/supervisor.service.js';
 import type { UpdateAdminCircleDto } from './admin.schemas.js';
 import { AdminService, STAFF_SELECT, toStaff } from './admin.service.js';
@@ -47,6 +48,7 @@ export class AdminStaffService {
     private readonly accounts: AdminService,
     private readonly supervisors: SupervisorService,
     private readonly notifications: NotificationsService,
+    private readonly plans: PlanService,
   ) {}
 
   async supervisorDetail(supervisorId: string) {
@@ -138,6 +140,14 @@ export class AdminStaffService {
 
     await this.prisma.user.update({ where: { id: teacherId }, data: { supervisorId } });
     await this.audit.record(admin, 'teacher.assign_supervisor', { type: 'user', id: teacherId }, { supervisorId });
+  }
+
+  /** Sets the day plans in the circle begin, or clears it to follow the track. Plans not yet worked on move with it. */
+  async setCirclePlanStart(admin: StaffActor, circleId: string, startsOn: string | null): Promise<{ moved: number; begun: number }> {
+    await this.activeCircle(circleId);
+    const result = await this.plans.setCircleStartDate(circleId, startsOn === null ? null : new Date(`${startsOn}T00:00:00Z`));
+    await this.audit.record(admin, 'circle.plan_start', { type: 'circle', id: circleId }, { startsOn, ...result });
+    return result;
   }
 
   async updateCircle(admin: StaffActor, circleId: string, dto: UpdateAdminCircleDto): Promise<void> {
