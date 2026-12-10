@@ -6,7 +6,7 @@ import { findSurah } from '../common/surahs.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { NotificationsService } from '../program/notifications.service.js';
 import { PlanService } from '../program/plan.service.js';
-import { SettingsService } from '../program/settings.service.js';
+import { registrationStopped, SettingsService } from '../program/settings.service.js';
 import { ismaStateOf } from '../teacher/isma.service.js';
 import { isSupportKey, supportTicketOf } from '../common/support-keys.js';
 
@@ -407,6 +407,7 @@ export class StudentProgramService {
       this.settings.get('enrollment'),
       this.settings.get('appUpdates'),
     ]);
+    const [registration, admission] = await Promise.all([this.settings.get('registration'), this.settings.get('admission')]);
     const { google, apple } = signIn;
     return {
       languages: { ar: true, en: features.englishEnabled },
@@ -429,6 +430,8 @@ export class StudentProgramService {
       contact,
       /** Closed, a new sign-up goes on the waitlist: the sign-up screen says so before she starts. */
       enrollment,
+      /** Stopped, no new account can be made, so the apps show the administration's word in place of the sign-up form. */
+      registration: { open: !registrationStopped(registration, admission), message: registration.message },
       /** Over-the-air updates and the oldest store build still allowed, as the administration set them. */
       appUpdates,
     };

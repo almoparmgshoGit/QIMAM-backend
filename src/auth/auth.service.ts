@@ -5,7 +5,7 @@ import { Prisma } from '../generated/prisma/client.js';
 import type { AccountStatus, ConsentType, NotificationType, Role } from '../generated/prisma/enums.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { PlanService } from '../program/plan.service.js';
-import { SettingsService } from '../program/settings.service.js';
+import { SettingsService, registrationStopped } from '../program/settings.service.js';
 import { toSection, toStabilizationStart, toTrackId } from '../users/profile.mapper.js';
 import { AppleIdentity } from './apple-identity.js';
 import type {
@@ -64,6 +64,8 @@ export class AuthService {
     let user = await this.prisma.user.findUnique({ where: { phone }, select: { id: true, role: true, status: true } });
 
     // The code proves the number is theirs. An existing account signs in, and registration data never overwrites it.
+    // While sign-up is stopped a number with no account goes no further, whichever screen it came from.
+    if (!user) await this.assertRegistrationOpen();
     if (!user && registration) user = await this.createStudent({ phone }, registration);
     if (!user) return { registrationToken: await this.tokens.issueRegistrationToken(phone) };
 
@@ -118,6 +120,7 @@ export class AuthService {
       select: { ...SIGN_IN_SELECT, appleRefreshToken: true },
     });
     if (!user) {
+      await this.assertRegistrationOpen();
       return {
         needsRegistration: true,
         profile: { name, email: identity.email, picture: identity.picture },
@@ -156,7 +159,20 @@ export class AuthService {
     return pair;
   }
 
+  /**
+   * Refuses a new account while the administration has stopped sign-up and the admission test is required. The code
+   * is one every copy of the app already words («this account is unavailable, contact the administration»), so the
+   * builds in students' hands say something sensible; `reason` lets newer ones say exactly why.
+   */
+  private async assertRegistrationOpen(): Promise<void> {
+    const [registration, admission] = await Promise.all([this.settings.get('registration'), this.settings.get('admission')]);
+    if (registrationStopped(registration, admission)) {
+      throw new ApiError(403, 'account_unavailable', { reason: 'registration_closed' });
+    }
+  }
+
   private async createStudent(identity: Identity, registration: RegistrationDto) {
+    await this.assertRegistrationOpen();
     const select = SIGN_IN_SELECT;
     const who =
       'phone' in identity

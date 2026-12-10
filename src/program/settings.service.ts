@@ -53,6 +53,21 @@ export const enrollmentSettingsSchema = z.strictObject({
   message: z.string().trim().max(300).nullable(),
 });
 
+/**
+ * Whether new accounts may be made at all. Stopped, sign-up (by number, Google or Apple) is refused, but only while
+ * the admission test is required: with no test, sign-up stays open and the account starts as accepted. Existing
+ * accounts sign in as always.
+ */
+export const registrationSettingsSchema = z.strictObject({
+  open: z.boolean(),
+  /** Shown where sign-up would be while it is stopped. Null shows the standard wording. */
+  message: z.string().trim().max(300).nullable(),
+});
+
+/** Whether sign-up is refused now: stopped by the administration while the admission test is required. */
+export const registrationStopped = (registration: { open: boolean }, admission: { required: boolean }): boolean =>
+  !registration.open && admission.required;
+
 const appVersion = z.string().trim().regex(/^\d{1,3}(\.\d{1,3}){0,2}$/, 'not a version such as 1.2.0');
 const storeUrl = z.url({ protocol: /^https$/ }).max(300).nullable();
 
@@ -233,6 +248,7 @@ const SCHEMAS = {
   pledges: pledgeSettingsSchema,
   admission: admissionSettingsSchema,
   enrollment: enrollmentSettingsSchema,
+  registration: registrationSettingsSchema,
   appUpdates: appUpdatesSettingsSchema,
   stageExam: stageExamSettingsSchema,
   signIn: signInSettingsSchema,
@@ -251,6 +267,7 @@ const DEFAULTS: { [K in SettingKey]: SettingValue<K> } = {
   permissions: { openRecord: true, editTemplates: true },
   admission: { required: true, scheduling: 'SUPERVISOR' },
   enrollment: { open: true, message: null },
+  registration: { open: true, message: null },
   appUpdates: {
     ota: { enabled: true, apply: 'PROMPT' },
     minVersion: null,

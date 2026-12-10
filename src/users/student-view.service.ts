@@ -33,7 +33,7 @@ import {
 } from '../program/plan-engine.js';
 import { scopeLabel } from '../program/scope.js';
 import { PlanService } from '../program/plan.service.js';
-import { landingImageId, SettingsService } from '../program/settings.service.js';
+import { landingImageId, registrationStopped, SettingsService } from '../program/settings.service.js';
 import { LANDING_IMAGE_TYPES, landingImageUrl } from '../program/landing-image.js';
 import { TRACK_FILES_SELECT, trackFilesOut, trackPlanUrl } from '../program/track-plan-file.js';
 import { weekPlanUrl, weekStartOf } from '../program/week-plan-image.js';
@@ -136,6 +136,7 @@ export class StudentViewService {
       this.settings.get('enrollment'),
       this.publicTracks(),
     ]);
+    const [registration, admission] = await Promise.all([this.settings.get('registration'), this.settings.get('admission')]);
     return {
       hero: { title: page.hero.title, subtitle: page.hero.subtitle, imageUrl: landingImageUrl(page.hero.imageId) },
       buttons: page.buttons,
@@ -156,6 +157,8 @@ export class StudentViewService {
       },
       /** Closed for everyone: the apps still show the page, and sign-up puts her on the waitlist. */
       enrollment: { open: enrollment.open, message: enrollment.message },
+      /** Stopped: no new account at all, so the page offers sign-in only. */
+      registration: { open: !registrationStopped(registration, admission), message: registration.message },
     };
   }
 

@@ -103,6 +103,55 @@ describe('auth', () => {
     });
   });
 
+  describe('stopped sign-up', () => {
+    const setting = (key: string, value: object) =>
+      t.prisma.appSetting.upsert({ where: { key }, create: { key, value }, update: { value } });
+    const stop = async (testRequired: boolean) => {
+      await setting('registration', { open: false, message: 'التسجيل متوقف' });
+      await setting('admission', { required: testRequired, scheduling: 'SUPERVISOR' });
+    };
+    afterEach(async () => {
+      await t.prisma.appSetting.deleteMany({ where: { key: { in: ['registration', 'admission'] } } });
+    });
+
+    it('refuses a new number with a code every app words, and tells newer apps why', async () => {
+      await stop(true);
+      const phone = newPhone();
+      await requestOtp(phone, 'register').expect(202);
+      const { body } = await t
+        .http()
+        .post('/v1/auth/otp/verify')
+        .send({ phone, code: t.codeFor(phone), registration: REGISTRATION })
+        .expect(403);
+      expect(body).toMatchObject({ code: 'account_unavailable', reason: 'registration_closed' });
+      expect(await t.prisma.user.count({ where: { phone } })).toBe(0);
+
+      // Through the sign-in screen, no registration token either.
+      await passCooldown(t, phone);
+      await requestOtp(phone).expect(202);
+      await verify(phone, t.codeFor(phone)).expect(403);
+
+      const { body: config } = await t.http().get('/v1/app-config').expect(200);
+      expect(config).toMatchObject({ registration: { open: false, message: 'التسجيل متوقف' } });
+    });
+
+    it('still signs existing students in', async () => {
+      const { phone } = await register(t);
+      await stop(true);
+      await passCooldown(t, phone);
+      await requestOtp(phone).expect(202);
+      const { body } = await verify(phone, t.codeFor(phone)).expect(200);
+      expect(body).toHaveProperty('accessToken');
+    });
+
+    it('lets sign-up through, accepted, when no admission test is required', async () => {
+      await stop(false);
+      const { phone } = await register(t);
+      const user = await t.prisma.user.findUnique({ where: { phone }, select: { admissionStatus: true } });
+      expect(user?.admissionStatus).toBe('ACCEPTED');
+    });
+  });
+
   describe('verifying first, then completing registration', () => {
     const complete = (body: object) => t.http().post('/v1/auth/register').send(body);
 

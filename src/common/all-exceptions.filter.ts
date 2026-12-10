@@ -29,8 +29,10 @@ export class AllExceptionsFilter implements ExceptionFilter {
     if (exception instanceof HttpException) {
       const detail = exception.getResponse();
       if (typeof detail === 'object') {
-        const { code, message, retryAfterSeconds } = detail as Record<string, unknown>;
+        const { code, reason, message, retryAfterSeconds } = detail as Record<string, unknown>;
         if (typeof code === 'string') body.code = code;
+        // A finer code beside one older clients already know, for the newer ones to word exactly.
+        if (typeof reason === 'string') body.reason = reason;
         if (typeof retryAfterSeconds === 'number') body.retryAfterSeconds = retryAfterSeconds;
         // Validation messages name the fields that failed, which is what the client needs.
         if (status === 400 && Array.isArray(message)) body.errors = message;

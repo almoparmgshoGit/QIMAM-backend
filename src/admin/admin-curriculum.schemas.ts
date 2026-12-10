@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { idSchema, pageFields, textField } from '../common/staff-api.js';
-import { admissionSettingsSchema, appUpdatesSettingsSchema, enrollmentSettingsSchema, landingSettingsSchema, contactSettingsSchema, supportGroupsSettingsSchema, featureSettingsSchema, gateSettingsSchema, permissionSettingsSchema, signInSettingsSchema, stageExamSettingsSchema } from '../program/settings.service.js';
+import { admissionSettingsSchema, appUpdatesSettingsSchema, enrollmentSettingsSchema, registrationSettingsSchema, landingSettingsSchema, contactSettingsSchema, supportGroupsSettingsSchema, featureSettingsSchema, gateSettingsSchema, permissionSettingsSchema, signInSettingsSchema, stageExamSettingsSchema } from '../program/settings.service.js';
 
 const weekDays = z.array(z.number().int().min(0).max(6)).min(1).max(7).refine((days) => new Set(days).size === days.length, 'days must not repeat');
 
@@ -230,7 +230,7 @@ export type UpdateTrackDto = z.infer<typeof updateTrackSchema>;
 export const gateModeSchema = z.strictObject({ mode: z.enum(['ACTIVE', 'RELAXED', 'TEACHER', 'PAUSED']) });
 export const stageExamModeSchema = z.strictObject({ mode: z.enum(['OFF', 'REQUIRED', 'BLOCKING']) });
 
-export { admissionSettingsSchema, appUpdatesSettingsSchema, enrollmentSettingsSchema, landingSettingsSchema, contactSettingsSchema, supportGroupsSettingsSchema, featureSettingsSchema, gateSettingsSchema, permissionSettingsSchema, stageExamSettingsSchema };
+export { admissionSettingsSchema, appUpdatesSettingsSchema, enrollmentSettingsSchema, registrationSettingsSchema, landingSettingsSchema, contactSettingsSchema, supportGroupsSettingsSchema, featureSettingsSchema, gateSettingsSchema, permissionSettingsSchema, stageExamSettingsSchema };
 
 export const createExceptionSchema = z.strictObject({
   studentId: idSchema,

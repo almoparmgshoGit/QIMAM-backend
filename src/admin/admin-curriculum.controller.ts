@@ -26,6 +26,7 @@ import {
   appUpdatesSettingsSchema,
   landingSettingsSchema,
   enrollmentSettingsSchema,
+  registrationSettingsSchema,
   contactSettingsSchema,
   supportGroupsSettingsSchema,
   featureSettingsSchema,
@@ -320,6 +321,14 @@ export class AdminCurriculumController {
   @HttpCode(200)
   saveEnrollment(@CurrentStaff() staff: StaffActor, @Body({ schema: enrollmentSettingsSchema }) body: z.infer<typeof enrollmentSettingsSchema>) {
     return this.admin.saveEnrollment(staff, body);
+  }
+
+  /** Stops or resumes sign-up. Stopped, no new account is made while the admission test is required. */
+  @Put('settings/registration')
+  @Permissions('settings.manage')
+  @HttpCode(204)
+  async saveRegistration(@CurrentStaff() staff: StaffActor, @Body({ schema: registrationSettingsSchema }) body: z.infer<typeof registrationSettingsSchema>) {
+    await this.admin.saveSetting(staff, 'registration', body);
   }
 
   @Put('settings/stage-exam')
