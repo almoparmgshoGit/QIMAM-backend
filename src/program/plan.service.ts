@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import type { StaffActor } from '../auth/staff.decorators.js';
 import { ApiError } from '../common/api-error.js';
-import { studentCircleHasRecitation } from '../common/circle-recitation.js';
+import { studentCircleRecitation } from '../common/circle-recitation.js';
 import { circleConsolidationDays, consolidationDaysFor, consolidationHoldFor } from './consolidation.js';
 import { riyadhDate } from '../common/staff-api.js';
 import { findSurah } from '../common/surahs.js';
@@ -429,7 +429,7 @@ export class PlanService {
       select: { id: true, status: true, completedUnits: true, startOn: true, template: { select: { wirdSteps: true, recitationMode: true, repeatTarget: true, reviewTarget: true, listenTarget: true } } },
     });
     if (!plan || plan.status !== 'ACTIVE' || plan.startOn > riyadhDate()) return;
-    const config = wirdConfigOf(plan.template, await studentCircleHasRecitation(this.prisma, studentId));
+    const config = wirdConfigOf(plan.template, await studentCircleRecitation(this.prisma, studentId));
     const step = config.steps.find(({ kind }) => kind === 'SESSION');
     if (!step || !sessionEventFinishes(stepOptions(step).completion, event, config.recitationMode)) return;
     if ((await this.ownWirdToday(plan.id)) !== null) return;
@@ -476,7 +476,7 @@ export class PlanService {
         select: { doneSteps: true, repeatCount: true, reviewCount: true, listenCount: true, doneSessions: true },
       });
       const counts = wirdCountsOf(progress);
-      if (firstOpenStep(counts, wirdConfigOf(plan.template, await studentCircleHasRecitation(this.prisma, studentId)), index > 0)) throw new ApiError(409, 'wird_steps_incomplete');
+      if (firstOpenStep(counts, wirdConfigOf(plan.template, await studentCircleRecitation(this.prisma, studentId)), index > 0)) throw new ApiError(409, 'wird_steps_incomplete');
       // A day split into sessions is done once every session is.
       const sessions = sessionsOf(unit, plan.template.dailySessions);
       if (sessions.some(({ number }) => !progress?.doneSessions.includes(number))) throw new ApiError(409, 'wird_sessions_incomplete');

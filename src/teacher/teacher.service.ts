@@ -1,11 +1,14 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, type OnModuleInit } from '@nestjs/common';
 import type { StaffActor } from '../auth/staff.decorators.js';
 import { ApiError } from '../common/api-error.js';
+import { attendanceWindow } from '../common/attendance-window.js';
+import { CIRCLE_LIVE_SELECT, circleTakesLiveRecitation, studentRecitation, studentTakesLiveRecitation } from '../common/circle-recitation.js';
 import { ATTENDANCE_DAY, attendanceRate, isUniqueViolation, pageArgs, riyadhDate, riyadhDayStart } from '../common/staff-api.js';
 import { findSurah, SURAHS } from '../common/surahs.js';
 import type { AttendanceStatus } from '../generated/prisma/enums.js';
 import { AuditService } from '../prisma/audit.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { effectiveRecitationMode } from '../program/plan-engine.js';
 import { PlanService, type PlanSummary } from '../program/plan.service.js';
 import { NotificationsService } from '../program/notifications.service.js';
 import { SettingsService } from '../program/settings.service.js';
@@ -41,8 +44,15 @@ type TeacherRef = Pick<StaffActor, 'id'>;
 // is transferred away, the old teacher loses access. A record outside them answers as if it didn't exist.
 const notFound = () => new ApiError(404, 'not_found');
 
+/**
+ * The title of a day's attendance the program recorded itself, when the student came into a session's room. Its
+ * creation time is when she came in. A teacher's later mark changes the attendance and keeps the title, so the
+ * sheet still says when she came in.
+ */
+const ENTERED_ROOM_TITLE = 'حضور بدخول الحلقة';
+
 @Injectable()
-export class TeacherService {
+export class TeacherService implements OnModuleInit {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
@@ -53,6 +63,14 @@ export class TeacherService {
     private readonly circleVoice: CircleVoiceService,
     private readonly isma: IsmaService,
   ) {}
+
+  onModuleInit(): void {
+    const entered = (sessionId: string, studentId: string) => {
+      void this.enteredRoom(sessionId, studentId).catch(() => undefined);
+    };
+    this.voice.onStudentJoined(entered);
+    this.circleVoice.onStudentJoined(entered);
+  }
 
   surahs() {
     return SURAHS;
@@ -118,7 +136,7 @@ export class TeacherService {
       circle: { teacherId: teacher.id, archivedAt: null },
       ...(query.search ? { student: { fullName: { contains: query.search, mode: 'insensitive' as const } } } : {}),
     };
-    const [total, members] = await Promise.all([
+    const [total, members, { blockRecordingCircles }] = await Promise.all([
       this.prisma.circleMembership.count({ where }),
       this.prisma.circleMembership.findMany({
         where,
@@ -126,9 +144,11 @@ export class TeacherService {
         orderBy: { joinedAt: 'asc' },
         select: {
           circleId: true,
-          student: { select: { id: true, fullName: true, trackTemplate: { select: { name: true } } } },
+          circle: { select: CIRCLE_LIVE_SELECT },
+          student: { select: { id: true, fullName: true, section: true, trackTemplate: { select: { name: true, recitationMode: true } } } },
         },
       }),
+      this.settings.get('liveSessions'),
     ]);
 
     const ids = members.map(({ student }) => student.id);
@@ -145,11 +165,13 @@ export class TeacherService {
 
     return {
       total,
-      items: members.map(({ student, circleId }) => ({
+      items: members.map(({ student, circleId, circle }) => ({
         id: student.id,
         name: student.fullName,
         track: student.trackTemplate?.name ?? null,
         circleId,
+        /** Whether she can be given a voice session for her recitation, as createSession allows it. */
+        liveRecitation: studentTakesLiveRecitation(student.section, student.trackTemplate?.recitationMode, circle, blockRecordingCircles),
         lastActivityAt: lastActivity.get(student.id) ?? null,
         attendanceRate: attendanceRate(countsFor(attendance, student.id)),
         ...planFields(summaries.get(student.id), repeatedlyAbsent.has(student.id)),
@@ -217,7 +239,7 @@ export class TeacherService {
 
   async createRecitation(teacher: StaffActor, { studentId, ...fields }: CreateRecitationDto) {
     const { circleId } = await this.memberOrThrow(teacher.id, studentId);
-    return toEvaluation(await this.saveEvaluation(teacher, studentId, circleId, fields));
+    return toEvaluation(await this.saveEvaluation(teacher, studentId, circleId, fields, { day: await this.attendanceDayAt(new Date()) }));
   }
 
   /** Corrects a recitation this teacher saved, for a student still in her circle. */
@@ -277,16 +299,24 @@ export class TeacherService {
     return row;
   }
 
-  /** Attendance with nothing recited. It counts towards attendance, and is not a recitation. Saving again corrects the day's record. */
+  /**
+   * Attendance with nothing recited. It counts towards attendance, and is not a recitation. Saving again corrects the day's record.
+   * Only while the administration's attendance window is open, when it set one.
+   */
   async recordAttendance(teacher: StaffActor, { studentId, attendance }: AttendanceDto) {
+    const day = await this.openAttendanceDay();
     const { circleId } = await this.memberOrThrow(teacher.id, studentId);
-    const row = await this.attendanceUpsert(teacher.id, studentId, circleId, attendance);
+    const row = await this.attendanceUpsert(teacher.id, studentId, circleId, attendance, day);
     await this.audit.record(teacher, 'attendance.record', { type: 'student', id: studentId }, { attendance });
     await this.notifications.checkAbsence(studentId);
     return toEvaluation(row);
   }
 
-  /** Today's sheet for each of the teacher's circles, with what is already marked. */
+  /**
+   * The day's sheet for each of the teacher's circles, with what is already marked, and when each student the program
+   * marked present came into a session's room. The day is the open attendance window's, and the window says whether
+   * the sheet can be saved now.
+   */
   async attendanceSheet(teacher: TeacherRef) {
     const circles = await this.circles(teacher.id);
     const members = await this.prisma.circleMembership.findMany({
@@ -294,26 +324,39 @@ export class TeacherService {
       orderBy: [{ position: { sort: 'asc', nulls: 'last' } }, { joinedAt: 'asc' }],
       select: { circleId: true, student: { select: { id: true, fullName: true } } },
     });
-    const date = riyadhDate();
+    const window = attendanceWindow(await this.settings.get('attendance'));
+    const date = window.day;
     const marked = await this.prisma.evaluation.findMany({
       where: { studentId: { in: members.map(({ student }) => student.id) }, attendanceOn: date },
-      select: { studentId: true, attendance: true },
+      select: { studentId: true, attendance: true, title: true, createdAt: true },
     });
-    const attendanceOf = new Map(marked.map((row) => [row.studentId, row.attendance]));
+    const markOf = new Map(marked.map((row) => [row.studentId, row]));
     return {
       date,
-      circles: circles.map(({ id, name }) => ({
+      window: { enabled: window.enabled, open: window.open, opensAt: window.opensAt, closesAt: window.closesAt },
+      circles: circles.map(({ id, name, liveRecitation }) => ({
         id,
         name,
+        /** Whether isma can be scheduled for it. */
+        liveRecitation,
         students: members
           .filter(({ circleId }) => circleId === id)
-          .map(({ student }) => ({ id: student.id, name: student.fullName, attendance: attendanceOf.get(student.id) ?? null })),
+          .map(({ student }) => {
+            const mark = markOf.get(student.id);
+            return {
+              id: student.id,
+              name: student.fullName,
+              attendance: mark?.attendance ?? null,
+              enteredAt: mark?.title === ENTERED_ROOM_TITLE ? mark.createdAt : null,
+            };
+          }),
       })),
     };
   }
 
-  /** All or nothing, so a teacher never has to work out which part of a sheet was saved. */
+  /** All or nothing, so a teacher never has to work out which part of a sheet was saved. Only while the attendance window is open. */
   async saveAttendanceSheet(teacher: StaffActor, { entries }: AttendanceSheetDto): Promise<void> {
+    const day = await this.openAttendanceDay();
     const members = await this.prisma.circleMembership.findMany({
       where: {
         studentId: { in: entries.map(({ studentId }) => studentId) },
@@ -326,7 +369,7 @@ export class TeacherService {
     if (entries.some(({ studentId }) => !circleOf.has(studentId))) throw notFound();
 
     await this.prisma.$transaction(
-      entries.map(({ studentId, attendance }) => this.attendanceUpsert(teacher.id, studentId, circleOf.get(studentId)!, attendance)),
+      entries.map(({ studentId, attendance }) => this.attendanceUpsert(teacher.id, studentId, circleOf.get(studentId)!, attendance, day)),
     );
     await Promise.all(
       entries.map(({ studentId, attendance }) =>
@@ -463,24 +506,19 @@ export class TeacherService {
     const scheduledAt = new Date(dto.scheduledAt);
     if (scheduledAt.getTime() < Date.now() - SCHEDULE_GRACE_MS) throw new ApiError(400, 'scheduled_in_past');
 
+    const { blockRecordingCircles } = await this.settings.get('liveSessions');
     const circleId = dto.studentId
       ? (await this.memberOrThrow(teacher.id, dto.studentId)).circleId
-      : await this.resolveCircle(teacher.id, dto.circleId);
-    // A circle without isma takes no recitation sessions, for one student or the whole circle.
-    if (dto.kind === 'RECITATION' || dto.kind === 'ISMA') {
-      const circle = await this.prisma.circle.findUnique({ where: { id: circleId }, select: { hasRecitation: true } });
-      if (circle && !circle.hasRecitation) throw new ApiError(409, 'circle_has_no_recitation');
-    }
-    // A student recites in a voice session only on a track that recites online.
+      : await this.resolveCircle(teacher.id, dto.circleId, blockRecordingCircles);
+    // A circle without isma, or reciting by recording, takes no recitation sessions, for one student or the whole circle.
+    if (dto.kind === 'RECITATION' || dto.kind === 'ISMA') await this.assertCircleTakesLiveRecitation(circleId, blockRecordingCircles);
+    // A student recites in a voice session only where she recites online: her circle's own mode, or else her track's.
     if (dto.kind === 'RECITATION' && dto.studentId) {
-      const student = await this.prisma.user.findUnique({
-        where: { id: dto.studentId },
-        select: { section: true, trackTemplate: { select: { recitationMode: true } } },
-      });
-      const mode = student?.trackTemplate?.recitationMode ?? 'LIVE';
+      const { section, trackMode, circle } = await studentRecitation(this.prisma, dto.studentId);
+      const mode = effectiveRecitationMode(trackMode, circle);
       if (mode !== 'LIVE' && mode !== 'BOTH') throw new ApiError(409, 'track_has_no_live_recitation');
       // Online recitation is for the women's section only.
-      if (student?.section === 'MEN') throw new ApiError(409, 'live_recitation_women_only');
+      if (section === 'MEN') throw new ApiError(409, 'live_recitation_women_only');
     }
 
     const session = await this.prisma.liveSession.create({
@@ -499,6 +537,12 @@ export class TeacherService {
   }
 
   async startSession(teacher: StaffActor, id: string) {
+    // A circle set to recordings only, or without isma, after the session was scheduled can't start it either.
+    const scheduled = await this.prisma.liveSession.findFirst({ where: { id, teacherId: teacher.id }, select: { kind: true, circleId: true } });
+    if (scheduled?.circleId && (scheduled.kind === 'RECITATION' || scheduled.kind === 'ISMA')) {
+      const { blockRecordingCircles } = await this.settings.get('liveSessions');
+      await this.assertCircleTakesLiveRecitation(scheduled.circleId, blockRecordingCircles);
+    }
     await this.moveSession(teacher, id, 'SCHEDULED', { status: 'IN_PROGRESS', startedAt: new Date() });
     const session = await this.prisma.liveSession.findUniqueOrThrow({
       where: { id },
@@ -522,11 +566,10 @@ export class TeacherService {
     if (ended.kind === 'RECITATION' && ended.studentId) await this.plans.markSessionStep(ended.studentId, { kind: 'ENDED' });
     if (ended.kind === 'ISMA' && ended.circleId) {
       const { unmarkedPresent, recited } = await this.isma.close(id);
-      const day = riyadhDate(ended.startedAt ?? new Date());
-      // Whoever came in and was never marked, was there.
-      for (const studentId of unmarkedPresent) {
-        await this.markAttendance(teacher, studentId, ended.circleId, 'PRESENT', day);
-      }
+      const day = await this.attendanceDayAt(ended.startedAt ?? new Date());
+      // Whoever came in and was never marked, was there. Coming in has mostly recorded it already, and a mark the
+      // teacher made on the sheet meanwhile stays.
+      await this.presentUnlessMarked(teacher.id, unmarkedPresent.map((studentId) => ({ studentId, circleId: ended.circleId! })), day, 'حضور');
       await this.prisma.ismaTurn.updateMany({ where: { sessionId: id, studentId: { in: unmarkedPresent } }, data: { attendance: 'PRESENT' } });
       for (const studentId of recited) await this.plans.markSessionStep(studentId, { kind: 'ENDED' });
     }
@@ -549,7 +592,7 @@ export class TeacherService {
       // The attendance belongs to the day the session took place, even when it is evaluated later.
       const evaluation = await this.saveEvaluation(teacher, session.studentId, circleId, dto, {
         liveSessionId: session.id,
-        day: riyadhDate(session.startedAt ?? session.scheduledAt),
+        day: await this.attendanceDayAt(session.startedAt ?? session.scheduledAt),
       });
       await this.prisma.liveSession.update({ where: { id: session.id }, data: { attendance: dto.attendance } });
       return toEvaluation(evaluation);
@@ -719,16 +762,87 @@ export class TeacherService {
     });
   }
 
-  private circles(teacherId: string) {
-    return this.prisma.circle.findMany({
-      where: { teacherId, archivedAt: null },
-      select: { id: true, name: true, capacity: true, hasRecitation: true },
-      orderBy: { createdAt: 'asc' },
-    });
+  /** The day attendance taken at a moment belongs to: the attendance window's, so a window past midnight keeps its day. */
+  async attendanceDayAt(at: Date): Promise<Date> {
+    return attendanceWindow(await this.settings.get('attendance'), at).day;
   }
 
-  private async resolveCircle(teacherId: string, circleId?: string): Promise<string> {
-    const circles = await this.circles(teacherId);
+  /** The day a teacher's own marks go to now. Outside the administration's attendance window they are refused. */
+  private async openAttendanceDay(): Promise<Date> {
+    const window = attendanceWindow(await this.settings.get('attendance'));
+    if (!window.open) throw new ApiError(409, 'attendance_closed', { opensAt: window.opensAt });
+    return window.day;
+  }
+
+  /**
+   * Present for whoever has no attendance for the day yet. Whatever is already there, the teacher's or a recitation's,
+   * stays as it is. The program records this itself, so the attendance window doesn't hold it.
+   */
+  private async presentUnlessMarked(teacherId: string, students: { studentId: string; circleId: string }[], attendanceOn: Date, title: string) {
+    if (students.length === 0) return;
+    const { count } = await this.prisma.evaluation.createMany({
+      data: students.map(({ studentId, circleId }) => ({ studentId, teacherId, circleId, title, attendance: 'PRESENT' as const, attendanceOn })),
+      skipDuplicates: true,
+    });
+    if (count > 0) await Promise.all(students.map(({ studentId }) => this.notifications.checkAbsence(studentId)));
+  }
+
+  /**
+   * A student came into a live session's room: an isma of any kind, a correction session, or her own recitation
+   * session. She is present for the session's day, unless the day already has her attendance.
+   */
+  private async enteredRoom(sessionId: string, studentId: string): Promise<void> {
+    // The admission test's and stage exams' rooms are named apart from sessions, and record no attendance.
+    if (sessionId.includes(':')) return;
+    const session = await this.prisma.liveSession.findUnique({
+      where: { id: sessionId },
+      select: { status: true, teacherId: true, circleId: true, startedAt: true },
+    });
+    if (!session || session.status !== 'IN_PROGRESS' || !session.teacherId) return;
+    // Her circle with this teacher: the session's own circle when it has one.
+    const membership = await this.prisma.circleMembership.findFirst({
+      where: {
+        studentId,
+        leftAt: null,
+        circle: { teacherId: session.teacherId, archivedAt: null },
+        ...(session.circleId ? { circleId: session.circleId } : {}),
+      },
+      select: { circleId: true },
+    });
+    if (!membership) return;
+    const day = await this.attendanceDayAt(session.startedAt ?? new Date());
+    await this.presentUnlessMarked(session.teacherId, [{ studentId, circleId: membership.circleId }], day, ENTERED_ROOM_TITLE);
+  }
+
+  /**
+   * With how the circle recites, its own mode or else its track's, and whether it takes voice sessions, so the
+   * dashboard offers only what the circle can hold.
+   */
+  private async circles(teacherId: string, blockRecordingCircles?: boolean) {
+    const [circles, block] = await Promise.all([
+      this.prisma.circle.findMany({
+        where: { teacherId, archivedAt: null },
+        select: { id: true, name: true, capacity: true, ...CIRCLE_LIVE_SELECT },
+        orderBy: { createdAt: 'asc' },
+      }),
+      blockRecordingCircles ?? this.settings.get('liveSessions').then((value) => value.blockRecordingCircles),
+    ]);
+    return circles.map(({ trackTemplate, teacher, recitationMode, ...circle }) => ({
+      ...circle,
+      recitationMode: effectiveRecitationMode(trackTemplate?.recitationMode, { hasRecitation: circle.hasRecitation, recitationMode }),
+      liveRecitation: circleTakesLiveRecitation({ hasRecitation: circle.hasRecitation, recitationMode, trackTemplate, teacher }, block),
+    }));
+  }
+
+  /** For a session that the circle can't hold: see circleTakesLiveRecitation. */
+  private async assertCircleTakesLiveRecitation(circleId: string, blockRecordingCircles: boolean): Promise<void> {
+    const circle = await this.prisma.circle.findUnique({ where: { id: circleId }, select: CIRCLE_LIVE_SELECT });
+    if (!circle || circleTakesLiveRecitation(circle, blockRecordingCircles)) return;
+    throw new ApiError(409, circle.hasRecitation ? 'circle_recordings_only' : 'circle_has_no_recitation');
+  }
+
+  private async resolveCircle(teacherId: string, circleId?: string, blockRecordingCircles?: boolean): Promise<string> {
+    const circles = await this.circles(teacherId, blockRecordingCircles);
     if (circleId) {
       if (!circles.some(({ id }) => id === circleId)) throw notFound();
       return circleId;

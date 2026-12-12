@@ -24,6 +24,8 @@ import {
   type CreateTrackDto,
   admissionSettingsSchema,
   appUpdatesSettingsSchema,
+  attendanceSettingsSchema,
+  liveSessionsSettingsSchema,
   landingSettingsSchema,
   enrollmentSettingsSchema,
   registrationSettingsSchema,
@@ -313,6 +315,22 @@ export class AdminCurriculumController {
   @HttpCode(204)
   async saveAppUpdates(@CurrentStaff() staff: StaffActor, @Body({ schema: appUpdatesSettingsSchema }) body: z.infer<typeof appUpdatesSettingsSchema>) {
     await this.admin.saveSetting(staff, 'appUpdates', body);
+  }
+
+  /** When teachers take the daily attendance: the time the sheet opens and how many hours it stays open. */
+  @Put('settings/attendance')
+  @Permissions('settings.manage')
+  @HttpCode(204)
+  async saveAttendance(@CurrentStaff() staff: StaffActor, @Body({ schema: attendanceSettingsSchema }) body: z.infer<typeof attendanceSettingsSchema>) {
+    await this.admin.saveSetting(staff, 'attendance', body);
+  }
+
+  /** Whether circles that recite by recording, by their track or their own mode, are closed to isma and voice sessions. */
+  @Put('settings/live-sessions')
+  @Permissions('settings.manage')
+  @HttpCode(204)
+  async saveLiveSessions(@CurrentStaff() staff: StaffActor, @Body({ schema: liveSessionsSettingsSchema }) body: z.infer<typeof liveSessionsSettingsSchema>) {
+    await this.admin.saveSetting(staff, 'liveSessions', body);
   }
 
   /** Opens or closes enrollment. Opening releases the waitlist and tells each waiting student; returns how many. */

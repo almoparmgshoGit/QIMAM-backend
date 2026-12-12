@@ -3,12 +3,14 @@ import { StaffAuthService } from '../auth/staff-auth.service.js';
 import { isAdministrationRole, type StaffActor } from '../auth/staff.decorators.js';
 import { TokensService } from '../auth/tokens.service.js';
 import { ApiError } from '../common/api-error.js';
+import { assertRecitationFitsCircle } from '../common/circle-recitation.js';
 import { assertStudentsOfSection, assertTrackFitsSection } from '../common/sections.js';
 import { isUniqueViolation, pageArgs } from '../common/staff-api.js';
 import type { StudentSection } from '../generated/prisma/enums.js';
 import { AuditService } from '../prisma/audit.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { NotificationsService } from '../program/notifications.service.js';
+import { effectiveRecitationMode } from '../program/plan-engine.js';
 import { PlanService } from '../program/plan.service.js';
 import { assertOpenTrack } from '../supervisor/circle-track.js';
 import type {
@@ -374,10 +376,11 @@ export class AdminService {
         name: true,
         capacity: true,
         hasRecitation: true,
+        recitationMode: true,
         consolidationDays: true,
         planStartsOn: true,
-        teacher: { select: { id: true, fullName: true, supervisor: { select: { id: true, fullName: true } } } },
-        trackTemplate: { select: { id: true, name: true } },
+        teacher: { select: { id: true, fullName: true, section: true, supervisor: { select: { id: true, fullName: true } } } },
+        trackTemplate: { select: { id: true, name: true, recitationMode: true } },
         _count: { select: { memberships: { where: { leftAt: null } } } },
       },
     });
@@ -385,7 +388,9 @@ export class AdminService {
       ...circle,
       /** The day its students' plans begin, as YYYY-MM-DD. Null follows the track. */
       planStartsOn: planStartsOn?.toISOString().slice(0, 10) ?? null,
-      teacher: teacher && { id: teacher.id, name: teacher.fullName },
+      /** How its students recite: its own mode, or else its track's, as its teacher's section allows. */
+      effectiveRecitationMode: effectiveRecitationMode(trackTemplate?.recitationMode, circle, teacher?.section),
+      teacher: teacher && { id: teacher.id, name: teacher.fullName, section: teacher.section },
       supervisor: teacher?.supervisor ? { id: teacher.supervisor.id, name: teacher.supervisor.fullName } : null,
       track: trackTemplate,
       students: _count.memberships,
@@ -402,8 +407,17 @@ export class AdminService {
       if (!teacher) throw notFound();
       if (teacher.taughtCircles.length > 0) throw new ApiError(409, 'teacher_busy');
     }
+    await assertRecitationFitsCircle(this.prisma, { teacherId: dto.teacherId, mode: dto.recitationMode ?? null });
     const circle = await this.prisma.circle.create({
-      data: { name: dto.name, teacherId: dto.teacherId, capacity: dto.capacity, trackTemplateId: dto.trackId, hasRecitation: dto.hasRecitation, consolidationDays: dto.consolidationDays },
+      data: {
+        name: dto.name,
+        teacherId: dto.teacherId,
+        capacity: dto.capacity,
+        trackTemplateId: dto.trackId,
+        hasRecitation: dto.hasRecitation,
+        recitationMode: dto.recitationMode,
+        consolidationDays: dto.consolidationDays,
+      },
       select: { id: true },
     });
     await this.audit.record(admin, 'circle.create', { type: 'circle', id: circle.id });

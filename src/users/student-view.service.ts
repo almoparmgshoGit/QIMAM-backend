@@ -2,7 +2,7 @@ import { TRACK_ORDER } from '../common/ordering.js';
 import { Injectable } from '@nestjs/common';
 import { BadgesService } from '../badges/badges.service.js';
 import { ApiError } from '../common/api-error.js';
-import { studentCircleHasRecitation } from '../common/circle-recitation.js';
+import { studentCircleRecitation } from '../common/circle-recitation.js';
 import { ATTENDANCE_DAY, riyadhDate } from '../common/staff-api.js';
 import { seventhLabel, seventhOf } from '../common/sevenths.js';
 import { findSurah } from '../common/surahs.js';
@@ -245,12 +245,13 @@ export class StudentViewService {
       ? await this.prisma.wirdProgress.findUnique({ where: { planId_unitIndex: { planId: plan.id, unitIndex: next.index } } })
       : null;
     const counts = wirdCountsOf(progressRow);
-    const config = wirdConfigOf(plan.template, await studentCircleHasRecitation(this.prisma, studentId));
-    // Men have no online recitation, so on a track that recites both ways they send recordings.
-    if (config.recitationMode === 'BOTH') {
-      const student = await this.prisma.user.findUnique({ where: { id: studentId }, select: { section: true } });
-      if (student?.section === 'MEN') config.recitationMode = 'RECORDING';
-    }
+    // Her circle's own recitation comes before her track's. Men have no online recitation, so where she would
+    // recite both ways, a man sends recordings.
+    const [circleRecitation, student] = await Promise.all([
+      studentCircleRecitation(this.prisma, studentId),
+      this.prisma.user.findUnique({ where: { id: studentId }, select: { section: true } }),
+    ]);
+    const config = wirdConfigOf(plan.template, circleRecitation, student?.section ?? null);
     // The review step can go over several portions before today's, as the track sets.
     const reviewStep = config.steps.find(({ kind }) => kind === 'REVIEW');
     const reviewed = reviewRange(units, shownIndex, stepOptions(reviewStep).portions);
@@ -534,7 +535,7 @@ export class StudentViewService {
     for (const week of weeks) if (week.from <= todayKey && todayKey <= week.to) week.current = true;
 
     const finish = finishOf(units, rules, plan.completedUnits, today, hold, plan.startOn);
-    const config = wirdConfigOf(plan.template, await studentCircleHasRecitation(this.prisma, studentId));
+    const config = wirdConfigOf(plan.template, await studentCircleRecitation(this.prisma, studentId));
     return {
       trackName: plan.template.name,
       rule: `${dailyUnitLabel(rules.dailyUnit, rules.dailyAyahs)} · ${formatDays(rules.wirdDays)}`,
@@ -1006,7 +1007,7 @@ export class StudentViewService {
     if (!plan) throw new ApiError(404, 'no_plan');
     if (plan.status === 'COMPLETED') throw new ApiError(409, 'plan_completed');
     await this.plans.assertWirdOpen(plan.id);
-    return { planId: plan.id, unitIndex: plan.completedUnits, config: wirdConfigOf(plan.template, await studentCircleHasRecitation(this.prisma, studentId)) };
+    return { planId: plan.id, unitIndex: plan.completedUnits, config: wirdConfigOf(plan.template, await studentCircleRecitation(this.prisma, studentId)) };
   }
 
   /** Marks one of today's sessions done or not. Sessions go in any order, as the student's day allows. */

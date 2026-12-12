@@ -25,6 +25,17 @@ const DECLARE_WINDOW_MS = 7 * 24 * 60 * MINUTE;
 const GUEST_EARLY_MS = 30 * MINUTE;
 /** The guest sheikh's identity in the room. There is one per lesson, and every lesson has its own room. */
 const GUEST_IDENTITY = 'guest-sheikh';
+/**
+ * What a guest's identity in the room starts with. The identity is set in the ticket and nobody in the room can
+ * change it, so this, not an attribute she could set on herself, is what marks a guest. The whole identity is 32
+ * characters of the ids' alphabet, so the routes that take a student's id take a guest's too.
+ */
+export const LESSON_GUEST_PREFIX = 'guest_';
+
+export const isLessonGuest = (identity: string) => identity.startsWith(LESSON_GUEST_PREFIX);
+
+/** A new guest's identity: every entry is its own, so two guests with one name are still two people. */
+const newGuestIdentity = () => LESSON_GUEST_PREFIX + randomBytes(20).toString('base64url').slice(0, 32 - LESSON_GUEST_PREFIX.length);
 
 const STAFF_ROLES = ['TEACHER', 'SUPERVISOR', 'ADMIN', 'EMPLOYEE'] as const;
 
@@ -86,6 +97,9 @@ const sheikhName = (lesson: { sheikh: { fullName: string } | null; guestSheikhNa
 /** The secret of a guest sheikh's invite link: 32 URL-safe characters. */
 const newInviteToken = () => randomBytes(24).toString('base64url');
 
+/** The secret of a lesson's guests' link: as long and random as the sheikh's. */
+const newGuestToken = newInviteToken;
+
 /** A guest sheikh only has a link to a lesson in the app's room: a link lesson has its own meeting link. */
 const takesInvite = (lesson: { mode: string; guestSheikhName: string | null }) => lesson.mode === 'LIVE' && lesson.guestSheikhName !== null;
 
@@ -113,10 +127,16 @@ export class TadabburLessonsService {
       select: {
         ...LESSON_SELECT,
         inviteToken: true,
+        guestToken: true,
         _count: { select: { attendance: { where: { OR: [{ joinedAt: { not: null } }, { confirmedAt: { not: null } }] } } } },
       },
     });
-    return lessons.map((lesson) => ({ ...describe(lesson), inviteToken: lesson.inviteToken, attended: lesson._count.attendance }));
+    return lessons.map((lesson) => ({
+      ...describe(lesson),
+      inviteToken: lesson.inviteToken,
+      guestToken: lesson.guestToken,
+      attended: lesson._count.attendance,
+    }));
   }
 
   /** Everyone who may give or run a lesson. */
@@ -157,6 +177,8 @@ export class TadabburLessonsService {
           ...this.fields(dto),
           // The guest keeps the link already sent; a lesson without a guest has none.
           inviteToken: takesInvite(dto) ? (current.inviteToken ?? newInviteToken()) : null,
+          // Guests only enter the app's room: a lesson moved to a meeting link takes their link away.
+          ...(dto.mode === 'LIVE' ? {} : { guestToken: null }),
           // A new time earns a new "starting soon".
           ...(new Date(dto.scheduledAt).getTime() !== current.scheduledAt.getTime() ? { remindedAt: null } : {}),
           hosts: { create: this.hostIds(dto).map((userId) => ({ userId })) },
@@ -182,9 +204,34 @@ export class TadabburLessonsService {
     return { inviteToken };
   }
 
+  /**
+   * The guests' link: made the first time it is asked for, and made anew on request. A new one ends the old link,
+   * and every guest in the room leaves with it: a link that reached the wrong people stops letting them listen.
+   */
+  async renewGuestLink(admin: StaffActor, id: string): Promise<{ guestToken: string }> {
+    const lesson = await this.prisma.tadabburLesson.findUnique({ where: { id }, select: { mode: true, status: true, guestToken: true } });
+    if (!lesson) throw notFound();
+    if (lesson.mode !== 'LIVE') throw new ApiError(409, 'not_a_live_lesson');
+    if (lesson.status === 'ENDED' || lesson.status === 'CANCELLED') throw new ApiError(409, 'lesson_over');
+    const guestToken = newGuestToken();
+    await this.prisma.tadabburLesson.update({ where: { id }, data: { guestToken } });
+    if (lesson.guestToken && lesson.status === 'LIVE') await this.removeGuests(id);
+    await this.audit.record(admin, 'tadabbur.lesson_guest_link', { type: 'tadabbur_lesson', id }, { renewed: lesson.guestToken !== null });
+    return { guestToken };
+  }
+
+  private async removeGuests(id: string): Promise<void> {
+    const room = LiveKitService.roomName(id);
+    const guests = (await this.livekit.studentsInRoom(room)).filter(isLessonGuest);
+    await Promise.all(guests.map((identity) => this.livekit.remove(room, identity).catch(() => undefined)));
+  }
+
   private async withInvite(lesson: LessonRow) {
-    const { inviteToken } = await this.prisma.tadabburLesson.findUniqueOrThrow({ where: { id: lesson.id }, select: { inviteToken: true } });
-    return { ...describe(lesson), inviteToken };
+    const { inviteToken, guestToken } = await this.prisma.tadabburLesson.findUniqueOrThrow({
+      where: { id: lesson.id },
+      select: { inviteToken: true, guestToken: true },
+    });
+    return { ...describe(lesson), inviteToken, guestToken };
   }
 
   async cancel(admin: StaffActor, id: string): Promise<void> {
@@ -353,7 +400,8 @@ export class TadabburLessonsService {
   async removeFromRoom(staff: StaffActor, id: string, studentId: string): Promise<void> {
     await this.liveRoom(staff, id);
     await this.livekit.remove(LiveKitService.roomName(id), studentId);
-    await this.audit.record(staff, 'tadabbur.lesson_remove', { type: 'student', id: studentId }, { lessonId: id });
+    // A guest has no account: the audit keeps her identity in the room, which names no one.
+    await this.audit.record(staff, 'tadabbur.lesson_remove', { type: isLessonGuest(studentId) ? 'lesson_guest' : 'student', id: studentId }, { lessonId: id });
   }
 
   /** To one student, or to every student of the lesson not in the room (or not yet marked) now. */
@@ -500,6 +548,48 @@ export class TadabburLessonsService {
   private async invited(token: string): Promise<LessonRow> {
     const lesson = await this.prisma.tadabburLesson.findUnique({ where: { inviteToken: token }, select: LESSON_SELECT });
     if (!lesson || !takesInvite(lesson)) throw new ApiError(404, 'invite_not_found');
+    if (lesson.status === 'CANCELLED') throw new ApiError(409, 'lesson_over');
+    return lesson;
+  }
+
+  // ---------- Guests, by the guests' link ----------
+  // Anyone holding the link enters the room by a name she gives, as a student does: listening, with a hand to
+  // raise, given the word or taken out by whoever runs the room. She never opens the room, and the link reaches
+  // nothing else: no student list, no notifications, no attendance.
+  //
+  // The lesson's section is not checked against a guest, who has no account to check it on. Who receives the link
+  // is the administration's choice, and the page shows the guest whose section's lesson it is.
+
+  /** What the guests' page shows before entering. */
+  async guestLink(token: string) {
+    const lesson = await this.forGuests(token);
+    return {
+      title: lesson.title,
+      surah: lesson.surah,
+      surahName: findSurah(lesson.surah)?.name ?? null,
+      trackName: lesson.track.name,
+      section: lesson.section,
+      scheduledAt: lesson.scheduledAt,
+      durationMinutes: lesson.durationMinutes,
+      status: lesson.status,
+      sheikhName: sheikhName(lesson),
+      /** A guest enters only a room its sheikh or the staff opened. */
+      canEnter: lesson.status === 'LIVE',
+    };
+  }
+
+  /** Into the open room as a listener, by her name. Each entry is a new person in the room. */
+  async guestJoin(token: string, name: string) {
+    const lesson = await this.forGuests(token);
+    if (lesson.status !== 'LIVE') throw new ApiError(409, lesson.status === 'SCHEDULED' ? 'lesson_not_started' : 'lesson_over');
+    const ticket = await this.livekit.ticket(LiveKitService.roomName(lesson.id), { id: newGuestIdentity(), name, role: 'STUDENT' });
+    return { ...ticket, title: lesson.title };
+  }
+
+  /** A renewed link, or a lesson moved to a meeting link, finds nothing. */
+  private async forGuests(token: string): Promise<LessonRow> {
+    const lesson = await this.prisma.tadabburLesson.findUnique({ where: { guestToken: token }, select: LESSON_SELECT });
+    if (!lesson || lesson.mode !== 'LIVE') throw new ApiError(404, 'guest_link_not_found');
     if (lesson.status === 'CANCELLED') throw new ApiError(409, 'lesson_over');
     return lesson;
   }

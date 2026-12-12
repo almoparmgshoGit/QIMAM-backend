@@ -111,6 +111,9 @@ export const createStudentSchema = z.strictObject({
 });
 export type CreateStudentDto = z.infer<typeof createStudentSchema>;
 
+/** A circle's own recitation. Never NONE: a circle without isma has hasRecitation false. */
+export const circleRecitationMode = z.enum(['LIVE', 'RECORDING', 'BOTH']);
+
 export const createCircleSchema = z.strictObject({
   name: textField(80),
   teacherId: idSchema.optional(),
@@ -120,6 +123,8 @@ export const createCircleSchema = z.strictObject({
   hasRecitation: z.boolean().optional(),
   /** The circle's own consolidation days after each surah, in place of its track's. Null follows the track. */
   consolidationDays: z.number().int().min(0).max(7).nullable().optional(),
+  /** How its students recite, in place of their track's. Null follows the track. */
+  recitationMode: circleRecitationMode.nullable().optional(),
 });
 export type CreateAdminCircleDto = z.infer<typeof createCircleSchema>;
 
@@ -132,6 +137,7 @@ export const updateCircleSchema = z
     trackId: idSchema.optional(),
     hasRecitation: z.boolean().optional(),
     consolidationDays: z.number().int().min(0).max(7).nullable().optional(),
+    recitationMode: circleRecitationMode.nullable().optional(),
   })
   .refine((value) => Object.keys(value).length > 0, 'nothing to update');
 export type UpdateAdminCircleDto = z.infer<typeof updateCircleSchema>;
@@ -183,3 +189,10 @@ export const setPlanStartSchema = z.strictObject({
   startsOn: z.iso.date().nullable(),
 });
 export type SetPlanStartDto = z.infer<typeof setPlanStartSchema>;
+
+/** A day's attendance as the administration corrects it, YYYY-MM-DD in Riyadh's calendar. A null attendance clears the day. */
+export const setAttendanceSchema = z.strictObject({
+  date: z.iso.date(),
+  attendance: z.enum(['PRESENT', 'LATE', 'ABSENT', 'EXCUSED']).nullable(),
+});
+export type SetAttendanceDto = z.infer<typeof setAttendanceSchema>;

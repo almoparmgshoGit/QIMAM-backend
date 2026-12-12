@@ -191,10 +191,11 @@
 
 | المسار | الوظيفة |
 |---|---|
-| `GET /admin/tadabbur-lessons?surah=` | دروس السورة، ولكل درس `attended`، و`guestSheikh` و`inviteToken` لدرس شيخه ضيف |
+| `GET /admin/tadabbur-lessons?surah=` | دروس السورة، ولكل درس `attended`، و`guestSheikh` و`inviteToken` لدرس شيخه ضيف، و`guestToken` لرابط الضيوف إن أُنشئ |
 | `GET /admin/tadabbur-lessons/staff` | من يصلح شيخًا أو مشرفًا على الجلسة: المعلمات والمشرفات والإدارة |
 | `POST /admin/tadabbur-lessons` و`PUT /:id` | `{ surah, trackTemplateId, section, title, mode, link, sheikhId, guestSheikhName, hostIds, scheduledAt, durationMinutes }`. واحد فقط من `sheikhId` (من الفريق) و`guestSheikhName` (ضيف بالاسم). التعديل للمجدول فقط: `409 lesson_not_editable`. `400 unknown_track` و`unknown_staff`. يرجع الدرس مع `inviteToken` |
 | `POST /admin/tadabbur-lessons/:id/invite` | رابط جديد للشيخ الضيف `{ inviteToken }`، والقديم يتوقف ويخرج صاحبه من الجلسة. `409 no_guest_sheikh` |
+| `POST /admin/tadabbur-lessons/:id/guest-link` | رابط الضيوف `{ guestToken }` لدرس `LIVE`: يُنشأ أول مرة، ثم يُجدَّد فيتوقف القديم ويخرج من دخل به من الجلسة. `409 not_a_live_lesson` و`lesson_over` |
 | `DELETE /admin/tadabbur-lessons/:id` | إلغاء، مع إشعار |
 
 ### الشيخ والمشرفون على الجلسة: `/staff/tadabbur-lessons` (كل أدوار اللوحة؛ الخدمة تتحقق أنه الشيخ أو مشرف عليه أو له `content.manage`)
@@ -223,6 +224,15 @@
 | `POST /:token/end` و`/mute-all` | إنهاء الجلسة، وكتم الجميع |
 | `POST /:token/students/:studentId/speak` | `{ speaking }` |
 | `POST /:token/students/:studentId/lower-hand` و`/remove` | إنزال اليد، والإخراج من الجلسة |
+
+### ضيوف الدرس: `/lesson-guests/:token` (عام، بلا جلسة، 60 طلبًا في الدقيقة لكل IP، والدخول 10)
+
+رابط واحد لكل درس `LIVE` يدخل به أي عدد من الضيوف (عالم زائر، ولي أمر، مراقب) بالاسم فقط، دون حساب. رابطه في اللوحة `/lesson-guest#<token>`، والتوكن بعد `#`. الضيف مستمع كالطالبة: يرفع يده، ويُسمح له بالكلام أو يُخرج بمسارات الطالبة نفسها (`/students/:id/...`) بمعرّفه في الغرفة الذي يبدأ بـ`guest_`. لا يفتح الجلسة، ولا يصل لقائمة الطالبات ولا الإشعارات ولا الحضور. القسم لا يُتحقق منه، فمن يصله الرابط تختاره الإدارة. `404 guest_link_not_found` لرابط جُدّد أو درس صار برابط خارجي.
+
+| الطريقة والمسار | ملاحظات |
+|---|---|
+| `GET /lesson-guests/:token` | `{ title, surah, surahName, trackName, section, scheduledAt, durationMinutes, status, sheikhName, canEnter }`، و`canEnter` حين تكون الجلسة قائمة |
+| `POST /:token/enter` | `{ name }` من 2 إلى 60 حرفًا بعد التنظيف. تذكرة الغرفة `{ url, token, title }` بدور `STUDENT`. `409 lesson_not_started` قبل بدء الجلسة و`lesson_over` بعدها |
 
 ### الطالبة: `/me/tadabbur-lessons`
 
@@ -294,7 +304,7 @@
 | `GET /supervisor/home` | `stats` و`circles`: حلقات المعلمات المسندات إليها |
 | `GET /supervisor/circles` | لكل حلقة: `teacher` و`students` و`capacity` و`attendance` و`commitment` و`weeklyRecitations` |
 | `POST /supervisor/circles` | `{ name, teacherId, trackId, capacity?, hasRecitation? }`. لكل حلقة مسار واحد، وللمسار عدة حلقات حسب عدد الطالبات. الكودان: `teacher_busy` و`unknown_track` |
-| `PATCH /supervisor/circles/:id` | `{ name?, teacherId?, capacity?, hasRecitation? }`، و`null` في المعلمة يزيلها. `hasRecitation: false` (ليست حلقة إسماع) يُخفي مرحلة التسميع من ورد طالباتها ويمنع جلسات التسميع والإسماع والتسجيلات فيها (`circle_has_no_recitation`). عند تغيير المعلمة تُلغى جلسات السابقة القادمة. الأكواد: `teacher_busy` و`capacity_below_students` |
+| `PATCH /supervisor/circles/:id` | `{ name?, teacherId?, capacity?, hasRecitation? }`، و`null` في المعلمة يزيلها. طريقة تسميع الحلقة (`recitationMode`) تضبطها الإدارة وحدها (`PATCH /admin/circles/:id`)، فإرسالها هنا يُرفض؛ وتغيير المعلمة إلى معلم من قسم الرجال يُرفض إن كانت الحلقة مضبوطة على `LIVE` (`recitation_mode_not_for_section`). `hasRecitation: false` (ليست حلقة إسماع) يُخفي مرحلة التسميع من ورد طالباتها ويمنع جلسات التسميع والإسماع والتسجيلات فيها (`circle_has_no_recitation`). عند تغيير المعلمة تُلغى جلسات السابقة القادمة. الأكواد: `teacher_busy` و`capacity_below_students` |
 | `DELETE /supervisor/circles/:id` | أرشفة، والحلقة يجب أن تكون فارغة (`circle_not_empty`) |
 | `POST /supervisor/circles/:id/students` | `{ studentId }`، وتكون الطالبة على مسار الحلقة ولا أثر لعمرها. الأكواد: `circle_full` و`already_assigned` و`track_mismatch` و`circle_has_no_track` |
 | `DELETE /supervisor/circles/:id/students/:studentId` | تعود الطالبة إلى غير المسندات، وتبقى خطتها وسجلها، ويُلغى طلب نقلها المفتوح وجلساتها المجدولة في الحلقة |
@@ -354,7 +364,7 @@
 | `GET /admin/teachers/:id` | `account` و`supervisors` و`stats` و`nextSession` و`circles` و`students` و`transfers` المفتوحة |
 | `PATCH /admin/staff/:id` | يقبل أيضًا `email` و`phone`. الكود: `identity_taken` |
 | `POST /admin/teachers/:id/move` | `{ supervisorId }` يسند المعلمة إلى مشرفة أخرى مع حلقتها وطالباتها، و`null` يتركها بلا مشرفة |
-| `PATCH /admin/circles/:id` | `{ name?, capacity?, teacherId?, trackId?, hasRecitation?, consolidationDays? }`، و`consolidationDays` (0–7) أيام التثبيت بعد كل سورة لهذه الحلقة بدل أيام مسارها، و`null` تُعيدها لما يحدده المسار. و`null` في المعلمة يزيلها، أما المسار فيُستبدل ولا يُزال. عند تغيير المعلمة تُلغى جلسات السابقة القادمة. الأكواد: `teacher_busy` و`capacity_below_students` و`unknown_track` و`circle_has_other_track` |
+| `PATCH /admin/circles/:id` | `{ name?, capacity?, teacherId?, trackId?, hasRecitation?, recitationMode?, consolidationDays? }`، و`recitationMode` (`LIVE` أو `RECORDING` أو `BOTH`) طريقة تسميع الحلقة بدل طريقة مسارها، و`null` تتبع المسار؛ وبـ`RECORDING` لا تُجدول للحلقة جلسات تسميع ولا إسماع ولا تبدأ (`circle_recordings_only`)، وكذلك كل حلقة تسمّع بالتسجيل بمسارها إن فعّلت الإدارة `PUT /admin/settings/live-sessions`، و`LIVE` يُرفض لحلقة من قسم الرجال (`recitation_mode_not_for_section`)، و`consolidationDays` (0–7) أيام التثبيت بعد كل سورة لهذه الحلقة بدل أيام مسارها، و`null` تُعيدها لما يحدده المسار. و`null` في المعلمة يزيلها، أما المسار فيُستبدل ولا يُزال. عند تغيير المعلمة تُلغى جلسات السابقة القادمة. الأكواد: `teacher_busy` و`capacity_below_students` و`unknown_track` و`circle_has_other_track` |
 | `DELETE /admin/circles/:id` | أرشفة حلقة فارغة، وتُلغى جلساتها القادمة وطلبات النقل إليها. الكود: `circle_not_empty` |
 | `POST /admin/circles/:id/students` | `{ studentId }`. الأكواد: `circle_full` و`already_assigned` |
 | `DELETE /admin/circles/:id/students/:studentId` | تعود الطالبة إلى انتظار الإسناد وتبقى خطتها، وتُلغى جلساتها القادمة وطلب نقلها المفتوح |
@@ -393,6 +403,7 @@
 | `GET /admin/settings` | `features` و`permissions` و`pledges` و`pages` و`languagePacks` |
 | `PUT /admin/settings/features` | `{ englishEnabled, smartRecitation, offlineRecitation, encouragementEnabled }` |
 | `PUT /admin/settings/permissions` | `{ openRecord, editTemplates }` |
+| `PUT /admin/settings/live-sessions` | `{ blockRecordingCircles }` (افتراضيًا `false`). مع `true` تُمنع جلسات التسميع والإسماع عن كل حلقة تسمّع بالتسجيل، بمسارها أو بطريقتها الخاصة، وحلقات الرجال التي تسمّع بالطريقتين معها (`circle_recordings_only`). ومع `false` تُمنع فقط الحلقة المضبوطة هي نفسها على `RECORDING`. ويظهر في `GET /admin/settings` باسم `liveSessions` |
 | `PUT /admin/settings/pledges` | `{ items }` ثلاثة بنود، ويرفع رقم الإصدار |
 | `PATCH /admin/settings/pages/:slug` | `{ title, body }` |
 | `POST /admin/settings/languages/:code` | `multipart/form-data`: `file` JSON حتى 2MB، و`code`: `ar` أو `en` |

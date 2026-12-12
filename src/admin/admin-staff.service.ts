@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import type { StaffActor } from '../auth/staff.decorators.js';
 import { ApiError } from '../common/api-error.js';
+import { assertRecitationFitsCircle } from '../common/circle-recitation.js';
 import { assertTeacherFitsCircle } from '../common/sections.js';
 import { isUniqueViolation } from '../common/staff-api.js';
 import { supervisedCircle, supervisedTeacher } from '../common/supervision.js';
@@ -174,11 +175,20 @@ export class AdminStaffService {
       if (!track) throw new ApiError(400, 'unknown_track');
       await assertTrackFitsCircle(this.prisma, circleId, dto.trackId);
     }
+    if (dto.recitationMode !== undefined || teacherChanged) await assertRecitationFitsCircle(this.prisma, { circleId, teacherId, mode: dto.recitationMode });
 
     await this.prisma.$transaction([
       this.prisma.circle.update({
         where: { id: circleId },
-        data: { name: dto.name, capacity: dto.capacity, teacherId, trackTemplateId: dto.trackId, hasRecitation: dto.hasRecitation, consolidationDays: dto.consolidationDays },
+        data: {
+          name: dto.name,
+          capacity: dto.capacity,
+          teacherId,
+          trackTemplateId: dto.trackId,
+          hasRecitation: dto.hasRecitation,
+          recitationMode: dto.recitationMode,
+          consolidationDays: dto.consolidationDays,
+        },
       }),
       // The previous teacher can no longer reach these students, so her upcoming sessions can't take place.
       ...(teacherChanged && circle.teacherId

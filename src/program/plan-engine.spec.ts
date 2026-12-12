@@ -17,6 +17,7 @@ import {
   DEFAULT_WIRD_STEPS,
   delayLabel,
   dueUnitsToday,
+  effectiveRecitationMode,
   type PlanRules,
   projectFinish,
   resumeIndexAfter,
@@ -413,10 +414,36 @@ describe('the wird steps', () => {
   it('leaves the session step out for a circle without isma, whatever the track', () => {
     const template = { wirdSteps: null, repeatTarget: 3, reviewTarget: 2, listenTarget: 2 };
     for (const recitationMode of ['LIVE', 'RECORDING'] as const) {
-      const config = wirdConfigOf({ ...template, recitationMode }, false);
+      // Its own mode doesn't bring the step back.
+      const config = wirdConfigOf({ ...template, recitationMode }, { hasRecitation: false, recitationMode: 'LIVE' });
       expect(config.recitationMode).toBe('NONE');
       expect(config.steps.some(({ kind }) => kind === 'SESSION')).toBe(false);
     }
+  });
+
+  it("takes a circle's own recitation in place of its track's", () => {
+    const template = { wirdSteps: null, recitationMode: 'LIVE' as const, repeatTarget: 3, reviewTarget: 2, listenTarget: 2 };
+    const recordingsOnly = wirdConfigOf(template, { hasRecitation: true, recitationMode: 'RECORDING' });
+    expect(recordingsOnly.recitationMode).toBe('RECORDING');
+    expect(recordingsOnly.steps.some(({ kind }) => kind === 'SESSION')).toBe(true);
+    // Null follows the track, as does a student in no circle.
+    expect(wirdConfigOf(template, { hasRecitation: true, recitationMode: null }).recitationMode).toBe('LIVE');
+    expect(wirdConfigOf(template, null).recitationMode).toBe('LIVE');
+  });
+
+  it('resolves a recitation mode: circle without isma, then the circle, then the track, then LIVE', () => {
+    const own = (recitationMode: 'LIVE' | 'RECORDING' | 'BOTH' | null) => ({ hasRecitation: true, recitationMode });
+    expect(effectiveRecitationMode('LIVE', { hasRecitation: false, recitationMode: 'BOTH' })).toBe('NONE');
+    expect(effectiveRecitationMode('LIVE', own('RECORDING'))).toBe('RECORDING');
+    expect(effectiveRecitationMode('RECORDING', own('BOTH'))).toBe('BOTH');
+    expect(effectiveRecitationMode('BOTH', own(null))).toBe('BOTH');
+    expect(effectiveRecitationMode(null, own(null))).toBe('LIVE');
+    expect(effectiveRecitationMode(undefined, null)).toBe('LIVE');
+    expect(effectiveRecitationMode('NONE', null)).toBe('NONE');
+    // Men, with no online recitation, send recordings where they would recite both ways.
+    expect(effectiveRecitationMode('BOTH', own(null), 'MEN')).toBe('RECORDING');
+    expect(effectiveRecitationMode('RECORDING', own('BOTH'), 'MEN')).toBe('RECORDING');
+    expect(effectiveRecitationMode('BOTH', own(null), 'WOMEN')).toBe('BOTH');
   });
 
   it('lets a student mark only the steps her track allows', () => {

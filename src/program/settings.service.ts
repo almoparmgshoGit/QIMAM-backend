@@ -68,6 +68,26 @@ export const registrationSettingsSchema = z.strictObject({
 export const registrationStopped = (registration: { open: boolean }, admission: { required: boolean }): boolean =>
   !registration.open && admission.required;
 
+/**
+ * When teachers take the daily attendance. On, the sheet opens each day at `opensAt` (Riyadh time) and stays open
+ * for `hours`, so a window may run past midnight: it records the day it opened on. Off, the sheet is open all day,
+ * for the Riyadh calendar day. Attendance the program records itself, as on entering a session's room, is never held to it.
+ */
+export const attendanceSettingsSchema = z.strictObject({
+  enabled: z.boolean(),
+  opensAt: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'not a time such as 06:00'),
+  hours: z.number().int().min(1).max(24),
+});
+
+/**
+ * Which circles may hold voice sessions, isma or one student's recitation. `blockRecordingCircles` on closes every
+ * circle that recites by recording, by its track or its own mode, men's circles included. Off, only a circle set to
+ * recordings itself is closed, and those of a recorded track keep their isma. See circleTakesLiveRecitation.
+ */
+export const liveSessionsSettingsSchema = z.strictObject({
+  blockRecordingCircles: z.boolean(),
+});
+
 const appVersion = z.string().trim().regex(/^\d{1,3}(\.\d{1,3}){0,2}$/, 'not a version such as 1.2.0');
 const storeUrl = z.url({ protocol: /^https$/ }).max(300).nullable();
 
@@ -250,6 +270,8 @@ const SCHEMAS = {
   enrollment: enrollmentSettingsSchema,
   registration: registrationSettingsSchema,
   appUpdates: appUpdatesSettingsSchema,
+  attendance: attendanceSettingsSchema,
+  liveSessions: liveSessionsSettingsSchema,
   stageExam: stageExamSettingsSchema,
   signIn: signInSettingsSchema,
   landing: landingSettingsSchema,
@@ -274,6 +296,8 @@ const DEFAULTS: { [K in SettingKey]: SettingValue<K> } = {
     message: null,
     storeUrls: { android: 'https://play.google.com/store/apps/details?id=com.qimam.quran', ios: null },
   },
+  attendance: { enabled: false, opensAt: '06:00', hours: 20 },
+  liveSessions: { blockRecordingCircles: false },
   stageExam: {
     division: 'SURAHS',
     scheduling: 'TEACHER',

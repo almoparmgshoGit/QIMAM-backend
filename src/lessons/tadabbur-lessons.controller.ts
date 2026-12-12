@@ -6,7 +6,16 @@ import { ANY_EMPLOYEE } from '../auth/permissions.js';
 import { Public } from '../auth/public.decorator.js';
 import { CurrentStaff, Dashboard, Permissions, Roles, type StaffActor } from '../auth/staff.decorators.js';
 import { idSchema } from '../common/staff-api.js';
-import { inviteTokenSchema, type LessonDto, lessonSchema, lessonsQuery, remindSchema, speakSchema } from './tadabbur-lessons.schemas.js';
+import {
+  guestJoinSchema,
+  guestTokenSchema,
+  inviteTokenSchema,
+  type LessonDto,
+  lessonSchema,
+  lessonsQuery,
+  remindSchema,
+  speakSchema,
+} from './tadabbur-lessons.schemas.js';
 import { TadabburLessonsService } from './tadabbur-lessons.service.js';
 
 /** Setting lessons up belongs with the rest of the tadabbur content. */
@@ -41,6 +50,12 @@ export class AdminTadabburLessonsController {
   @Post(':id/invite')
   renewInvite(@CurrentStaff() staff: StaffActor, @Param('id', { schema: idSchema }) id: string) {
     return this.lessons.renewInvite(staff, id);
+  }
+
+  /** The guests' link: made the first time, then made anew, ending the old one. */
+  @Post(':id/guest-link')
+  renewGuestLink(@CurrentStaff() staff: StaffActor, @Param('id', { schema: idSchema }) id: string) {
+    return this.lessons.renewGuestLink(staff, id);
   }
 
   @Delete(':id')
@@ -224,5 +239,29 @@ export class LessonInvitesController {
   @HttpCode(204)
   async remove(@Param('token', { schema: inviteTokenSchema }) token: string, @Param('studentId', { schema: idSchema }) studentId: string): Promise<void> {
     await this.lessons.guestRemove(token, studentId);
+  }
+}
+
+/**
+ * A lesson's guests, by the one link the administration shares with them: no account, only a name. As with the
+ * sheikh's link the secret is the only credential, so guessing is slowed per IP, and entering more so: every entry
+ * is a new person in the room.
+ */
+@Public()
+@Throttle({ default: { limit: 60, ttl: 60_000 } })
+@Controller('lesson-guests/:token')
+export class LessonGuestsController {
+  constructor(private readonly lessons: TadabburLessonsService) {}
+
+  @Get()
+  link(@Param('token', { schema: guestTokenSchema }) token: string) {
+    return this.lessons.guestLink(token);
+  }
+
+  /** A ticket to listen, while the room is open. */
+  @Post('enter')
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  enter(@Param('token', { schema: guestTokenSchema }) token: string, @Body({ schema: guestJoinSchema }) body: z.infer<typeof guestJoinSchema>) {
+    return this.lessons.guestJoin(token, body.name);
   }
 }

@@ -2,6 +2,7 @@ import { placeChanges } from '../common/ordering.js';
 import { Injectable } from '@nestjs/common';
 import type { StaffActor } from '../auth/staff.decorators.js';
 import { ApiError } from '../common/api-error.js';
+import { assertRecitationFitsCircle } from '../common/circle-recitation.js';
 import { ATTENDANCE_DAY, attendanceRate, isUniqueViolation } from '../common/staff-api.js';
 import { assertTeacherFitsCircle } from '../common/sections.js';
 import { supervisedCircle, supervisedTeacher } from '../common/supervision.js';
@@ -9,6 +10,7 @@ import { findSurah } from '../common/surahs.js';
 import type { AttendanceStatus } from '../generated/prisma/enums.js';
 import { AuditService } from '../prisma/audit.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { effectiveRecitationMode } from '../program/plan-engine.js';
 import { PlanService } from '../program/plan.service.js';
 import { SettingsService } from '../program/settings.service.js';
 import { StudentIntakeService } from '../students/student-intake.service.js';
@@ -92,8 +94,15 @@ export class SupervisorService {
   async createCircle(staff: StaffActor, dto: CreateCircleDto) {
     await this.assertAvailableTeacher(staff.id, dto.teacherId);
     await assertOpenTrack(this.prisma, dto.trackId);
+    // The circle's own recitation mode is the administration's to set: a supervisor's circle follows its track.
     const circle = await this.prisma.circle.create({
-      data: { name: dto.name, teacherId: dto.teacherId, capacity: dto.capacity, trackTemplateId: dto.trackId, hasRecitation: dto.hasRecitation },
+      data: {
+        name: dto.name,
+        teacherId: dto.teacherId,
+        capacity: dto.capacity,
+        trackTemplateId: dto.trackId,
+        hasRecitation: dto.hasRecitation,
+      },
       select: { id: true },
     });
     await this.audit.record(staff, 'circle.create', { type: 'circle', id: circle.id }, { teacherId: dto.teacherId, trackId: dto.trackId });
@@ -112,6 +121,8 @@ export class SupervisorService {
       const size = await this.prisma.circleMembership.count({ where: { circleId, leftAt: null } });
       if (dto.capacity < size) throw new ApiError(409, 'capacity_below_students');
     }
+    // The mode the administration set must still suit the circle's new teacher.
+    if (teacherChanged) await assertRecitationFitsCircle(this.prisma, { circleId, teacherId: dto.teacherId });
     await this.prisma.$transaction([
       this.prisma.circle.update({ where: { id: circleId }, data: dto }),
       // The previous teacher can no longer reach these students, so her upcoming sessions can't take place.
@@ -185,7 +196,8 @@ export class SupervisorService {
           name: true,
           capacity: true,
           hasRecitation: true,
-          trackTemplate: { select: { id: true, name: true } },
+          recitationMode: true,
+          trackTemplate: { select: { id: true, name: true, recitationMode: true } },
           _count: { select: { memberships: { where: { leftAt: null } } } },
         },
       }),
@@ -487,8 +499,9 @@ export class SupervisorService {
         name: true,
         capacity: true,
         hasRecitation: true,
-        teacher: { select: { id: true, fullName: true } },
-        trackTemplate: { select: { id: true, name: true } },
+        recitationMode: true,
+        teacher: { select: { id: true, fullName: true, section: true } },
+        trackTemplate: { select: { id: true, name: true, recitationMode: true } },
       },
     });
     const ids = circles.map(({ id }) => id);
@@ -521,6 +534,10 @@ export class SupervisorService {
         teacher: circle.teacher && { id: circle.teacher.id, name: circle.teacher.fullName },
         capacity: circle.capacity,
         hasRecitation: circle.hasRecitation,
+        /** Its own mode, null following the track. */
+        recitationMode: circle.recitationMode,
+        /** How its students recite: its own mode, or else its track's, as its teacher's section allows. */
+        effectiveRecitationMode: effectiveRecitationMode(circle.trackTemplate?.recitationMode, circle, circle.teacher?.section),
         track: circle.trackTemplate,
         students: members.length,
         weeklyRecitations: recitations.find((row) => row.circleId === circle.id)?._count ?? 0,

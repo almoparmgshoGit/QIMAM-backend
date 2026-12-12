@@ -5,6 +5,8 @@ import { AdminStudentsService } from './admin-students.service.js';
 import {
   type MoveStudentDto,
   moveStudentSchema,
+  type SetAttendanceDto,
+  setAttendanceSchema,
   type SetPlanPositionDto,
   type SetPlanStartDto,
   setPlanPositionSchema,
@@ -77,6 +79,17 @@ export class AdminStudentsController {
     @Body({ schema: setPlanStartSchema }) body: SetPlanStartDto,
   ) {
     return this.students.setPlanStart(admin, id, body);
+  }
+
+  /** Corrects or clears the student's attendance on a day. The administration is not held to the attendance window. */
+  @Post(':id/attendance')
+  @HttpCode(204)
+  async setAttendance(
+    @CurrentStaff() admin: StaffActor,
+    @Param('id', { schema: idSchema }) id: string,
+    @Body({ schema: setAttendanceSchema }) body: SetAttendanceDto,
+  ) {
+    await this.students.setAttendance(admin, id, body);
   }
 
   @Post(':id/sign-out')

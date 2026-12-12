@@ -494,9 +494,31 @@ export const DEFAULT_WIRD_STEPS: WirdStepDef[] = [
   { id: 5, kind: 'TASK', title: 'سرد وربط السورتين السابقتين', subtitle: 'مع النصاب الجديد' },
 ];
 
+/** What a circle says of its students' recitation: whether it has isma, and its own mode in place of the track's. */
+export interface CircleRecitation {
+  hasRecitation: boolean;
+  /** Null follows the track. */
+  recitationMode: RecitationMode | null;
+}
+
 /**
- * The wird a track gives. `circleHasRecitation` false, for a student whose circle has no isma, takes the track as
- * one without recitation, whatever its own mode.
+ * How a student, or a circle's students, recite: a circle without isma not at all, otherwise the circle's own mode,
+ * then the track's, then LIVE for a track not yet set. With a section, a man reciting both ways sends recordings,
+ * since men have no online recitation. A student in no circle has a null circle and keeps her track's mode.
+ */
+export function effectiveRecitationMode(
+  trackMode: RecitationMode | null | undefined,
+  circle: CircleRecitation | null | undefined,
+  section?: 'MEN' | 'WOMEN' | null,
+): RecitationMode {
+  if (circle && !circle.hasRecitation) return 'NONE';
+  const mode = circle?.recitationMode ?? trackMode ?? 'LIVE';
+  return section === 'MEN' && mode === 'BOTH' ? 'RECORDING' : mode;
+}
+
+/**
+ * The wird a track gives a student of `circle`, which may set its own recitation: see effectiveRecitationMode.
+ * A circle without isma takes the track as one without recitation, whatever its own mode.
  */
 export function wirdConfigOf(
   template: {
@@ -506,9 +528,10 @@ export function wirdConfigOf(
     reviewTarget: number;
     listenTarget: number;
   },
-  circleHasRecitation = true,
+  circle: CircleRecitation | null = null,
+  section: 'MEN' | 'WOMEN' | null = null,
 ): WirdConfig {
-  const recitationMode = circleHasRecitation ? (template.recitationMode ?? 'LIVE') : 'NONE';
+  const recitationMode = effectiveRecitationMode(template.recitationMode, circle, section);
   const steps = (template.wirdSteps as WirdStepDef[] | null) ?? DEFAULT_WIRD_STEPS;
   return {
     // The step stays in the track, so switching back to a mode with recitation brings it back as it was.

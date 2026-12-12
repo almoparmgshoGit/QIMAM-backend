@@ -185,6 +185,66 @@ describe('sessions, attendance, certificates', () => {
         .send({ entries: [{ studentId: mine.student.id, attendance: 'PRESENT' }, { studentId: mine.student.id, attendance: 'ABSENT' }] })
         .expect(400);
     });
+
+    it('takes the teacher\'s marks only while the administration\'s window is open', async () => {
+      const room = await classroom();
+      // HH:MM in Riyadh (UTC+3), some hours from now.
+      const riyadhTime = (hoursFromNow: number) => new Date(Date.now() + (3 + hoursFromNow) * 3_600_000).toISOString().slice(11, 16);
+      const window = async () =>
+        ((await room.teacher.client.get('/v1/teacher/attendance').expect(200)).body as { window: { enabled: boolean; open: boolean; opensAt: string | null } }).window;
+      const entries = [{ studentId: room.student.id, attendance: 'PRESENT' }];
+      try {
+        await admin.put('/v1/admin/settings/attendance').send({ enabled: true, opensAt: riyadhTime(2), hours: 1 }).expect(204);
+        expect(await window()).toMatchObject({ enabled: true, open: false });
+        const closed = await room.teacher.client.post('/v1/teacher/attendance/sheet').send({ entries }).expect(409);
+        expect((closed.body as { code: string }).code).toBe('attendance_closed');
+        await room.teacher.client.post('/v1/teacher/attendance').send(entries[0]).expect(409);
+        expect(await t.prisma.evaluation.count({ where: { studentId: room.student.id } })).toBe(0);
+
+        await admin.put('/v1/admin/settings/attendance').send({ enabled: true, opensAt: riyadhTime(-1), hours: 3 }).expect(204);
+        expect(await window()).toMatchObject({ enabled: true, open: true });
+        await room.teacher.client.post('/v1/teacher/attendance/sheet').send({ entries }).expect(204);
+        await admin.put('/v1/admin/settings/attendance').send({ enabled: true, opensAt: '6:00', hours: 20 }).expect(400);
+      } finally {
+        await admin.put('/v1/admin/settings/attendance').send({ enabled: false, opensAt: '06:00', hours: 20 }).expect(204);
+      }
+      expect(await window()).toEqual({ enabled: false, open: true, opensAt: null, closesAt: null });
+    });
+
+    it('marks a student present as she comes into a session\'s room, keeping what the teacher marked', async () => {
+      type Sheet = { circles: { students: { id: string; attendance: string | null; enteredAt: string | null }[] }[] };
+      const own = async (teacher: Agent, studentId: string) =>
+        ((await teacher.get('/v1/teacher/attendance').expect(200)).body as Sheet).circles.flatMap(({ students }) => students).find(({ id }) => id === studentId)!;
+      // Coming in is recorded beside the call, so it may land a moment later.
+      const settled = async (teacher: Agent, studentId: string) => {
+        for (let tries = 0; tries < 30; tries++) {
+          const row = await own(teacher, studentId);
+          if (row.attendance) return row;
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        return own(teacher, studentId);
+      };
+
+      const { room, teacher, student } = await liveCall();
+      const entered = await settled(room.teacher.client, room.student.id);
+      expect(entered).toMatchObject({ attendance: 'PRESENT', enteredAt: expect.any(String) });
+
+      // A mark she made before the student came in stays.
+      const marked = await classroom();
+      await marked.teacher.client.post('/v1/teacher/attendance').send({ studentId: marked.student.id, attendance: 'LATE' }).expect(201);
+      const id = await newSession(marked);
+      await marked.teacher.client.post(`/v1/teacher/sessions/${id}/start`).expect(200);
+      const ticket = (await studentTicket(marked.student.accessToken, id).expect(200)).body as { ticket: string };
+      const socket = await connect();
+      socket.send({ type: 'join', ticket: ticket.ticket });
+      expect(await socket.next()).toMatchObject({ type: 'joined' });
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(await own(marked.teacher.client, marked.student.id)).toMatchObject({ attendance: 'LATE', enteredAt: null });
+
+      teacher.socket.close();
+      student.socket.close();
+      socket.socket.close();
+    });
   });
 
   describe('حلقة الإسماع', () => {

@@ -3,6 +3,7 @@ import { idSchema, phoneField, textField } from '../common/staff-api.js';
 
 const capacity = z.number().int().min(1).max(200);
 
+// A circle's own recitation mode is the administration's alone: these schemas, being strict, refuse it.
 export const createCircleSchema = z.strictObject({
   name: textField(80),
   teacherId: idSchema,
@@ -15,7 +16,12 @@ export type CreateCircleDto = z.infer<typeof createCircleSchema>;
 
 export const updateCircleSchema = z
   // A supervisor's circle always has a teacher: without one it would leave her oversight.
-  .strictObject({ name: textField(80).optional(), teacherId: idSchema.optional(), capacity: capacity.optional(), hasRecitation: z.boolean().optional() })
+  .strictObject({
+    name: textField(80).optional(),
+    teacherId: idSchema.optional(),
+    capacity: capacity.optional(),
+    hasRecitation: z.boolean().optional(),
+  })
   .refine((value) => Object.keys(value).length > 0, 'nothing to update');
 export type UpdateCircleDto = z.infer<typeof updateCircleSchema>;
 

@@ -628,6 +628,9 @@ model Circle {
   /// حلقة إسماع: false leaves the session step out of its students' wird, as a track without recitation does,
   /// and the circle then takes no isma sessions, voice sessions or recordings.
   hasRecitation     Boolean   @default(true) @map("has_recitation")
+  /// How its students recite, in place of their track's: LIVE, RECORDING or BOTH, never NONE, which hasRecitation
+  /// false gives. Null follows the track. Only a circle with isma reads it.
+  recitationMode    RecitationMode? @map("recitation_mode")
   /// The circle's own consolidation days after each surah, in place of its track's. Null follows the track; 0 has none.
   consolidationDays Int?      @map("consolidation_days") @db.SmallInt
   /// The day its students' plans begin, in place of its track's. A student's own date comes before it. Null follows the track.
@@ -1552,6 +1555,9 @@ model TadabburLesson {
   guestSheikhName String?              @map("guest_sheikh_name") @db.VarChar(120)
   /// The secret in the guest sheikh's invite link. Making a new one ends the old link.
   inviteToken     String?              @unique @map("invite_token") @db.VarChar(64)
+  /// The secret in the guests' link: anyone holding it enters the room by name, to listen and raise a hand.
+  /// Made on demand for a LIVE lesson; making a new one ends the old link.
+  guestToken      String?              @unique @map("guest_token") @db.VarChar(64)
   scheduledAt     DateTime             @map("scheduled_at") @db.Timestamptz
   durationMinutes Int                  @default(60) @map("duration_minutes") @db.SmallInt
   status          TadabburLessonStatus @default(SCHEDULED)

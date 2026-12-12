@@ -1,7 +1,7 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Put } from '@nestjs/common';
 import { CurrentStaff, Dashboard, Roles, type StaffActor } from '../auth/staff.decorators.js';
 import { ApiError } from '../common/api-error.js';
-import { idSchema, isUniqueViolation, riyadhDate } from '../common/staff-api.js';
+import { idSchema, isUniqueViolation } from '../common/staff-api.js';
 import { IsmaService } from './isma.service.js';
 import {
   type EvaluateSessionDto,
@@ -104,7 +104,7 @@ export class IsmaController {
     @Body({ schema: ismaAttendanceSchema }) body: IsmaAttendanceDto,
   ) {
     const { studentId, circleId, day } = await this.isma.setAttendance(staff, id, turnId, body.attendance);
-    await this.teacher.markAttendance(staff, studentId, circleId, body.attendance, riyadhDate(day));
+    await this.teacher.markAttendance(staff, studentId, circleId, body.attendance, await this.teacher.attendanceDayAt(day));
   }
 
   /** One evaluation per student per session, saved while the session is still running. */
@@ -117,7 +117,7 @@ export class IsmaController {
   ) {
     const { studentId, circleId, day } = await this.isma.turnForEvaluation(staff, id, turnId);
     try {
-      const evaluation = await this.teacher.saveEvaluation(staff, studentId, circleId, body, { liveSessionId: id, day: riyadhDate(day) });
+      const evaluation = await this.teacher.saveEvaluation(staff, studentId, circleId, body, { liveSessionId: id, day: await this.teacher.attendanceDayAt(day) });
       await this.isma.recordEvaluatedAttendance(turnId, body.attendance);
       return { id: evaluation.id };
     } catch (error) {

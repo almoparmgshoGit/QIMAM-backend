@@ -301,7 +301,7 @@ export class TeacherProgramService {
         where: { studentId, ...ATTENDANCE_DAY, ...circleLimit },
         orderBy: { attendanceOn: 'desc' },
         take: 60,
-        select: { id: true, attendance: true, title: true, createdAt: true },
+        select: { id: true, attendance: true, attendanceOn: true, title: true, createdAt: true },
       }),
       this.prisma.task.findMany({
         where: circleId ? { circleId, archivedAt: null, OR: [{ studentId: null }, { studentId }] } : { studentId, archivedAt: null },

@@ -3,16 +3,18 @@ import type { StaffActor } from '../auth/staff.decorators.js';
 import { TokensService } from '../auth/tokens.service.js';
 import { AppleIdentity } from '../auth/apple-identity.js';
 import { ApiError } from '../common/api-error.js';
+import { clearingAction, correctionDay } from '../common/attendance-correction.js';
 import { assertTrackFitsSection } from '../common/sections.js';
 import { isUniqueViolation } from '../common/staff-api.js';
 import { AuditService } from '../prisma/audit.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { NotificationsService } from '../program/notifications.service.js';
 import { PlanService } from '../program/plan.service.js';
 import { assertStudentFitsCircle } from '../supervisor/circle-track.js';
 import { SupervisorService } from '../supervisor/supervisor.service.js';
 import { TeacherProgramService } from '../teacher/teacher-program.service.js';
 import { TeacherService } from '../teacher/teacher.service.js';
-import type { SetPlanPositionDto, SetPlanStartDto, UpdateStudentDto } from './admin.schemas.js';
+import type { SetAttendanceDto, SetPlanPositionDto, SetPlanStartDto, UpdateStudentDto } from './admin.schemas.js';
 
 const notFound = () => new ApiError(404, 'not_found');
 const OPEN_TRANSFER = ['PENDING_ADMIN', 'PENDING_TEACHER'] as const;
@@ -31,6 +33,7 @@ export class AdminStudentsService {
     private readonly teachers: TeacherService,
     private readonly teacherProgram: TeacherProgramService,
     private readonly apple: AppleIdentity,
+    private readonly notifications: NotificationsService,
   ) {}
 
   async detail(studentId: string) {
@@ -272,6 +275,57 @@ export class AdminStudentsService {
     const { startOn } = await this.plans.setStartDate(studentId, startsOn);
     await this.audit.record(admin, 'student.plan_start', { type: 'student', id: studentId }, { startsOn: dto.startsOn });
     return { startOn: startOn?.toISOString().slice(0, 10) ?? null };
+  }
+
+  /**
+   * Corrects the student's attendance on a day, past or today, outside any attendance window. A new record goes to
+   * the circle the student was in that day, or else their circle now, and its teacher. One the day already has keeps
+   * its circle and teacher. A null attendance clears the day.
+   */
+  async setAttendance(admin: StaffActor, studentId: string, dto: SetAttendanceDto): Promise<void> {
+    await this.studentOrThrow(studentId);
+    const checked = correctionDay(dto.date);
+    if ('error' in checked) throw new ApiError(400, checked.error === 'future' ? 'attendance_day_future' : 'attendance_day_too_old');
+    const { day } = checked;
+
+    if (dto.attendance === null) {
+      const row = await this.prisma.evaluation.findUnique({
+        where: { studentId_attendanceOn: { studentId, attendanceOn: day } },
+        select: { id: true, surah: true, score: true, comment: true, segmentStatus: true, liveSessionId: true },
+      });
+      if (!row) return;
+      if (clearingAction(row) === 'delete') await this.prisma.evaluation.delete({ where: { id: row.id } });
+      // The recitation stays, as one recited that day, and no longer counts as the day's attendance.
+      else await this.prisma.evaluation.update({ where: { id: row.id }, data: { attendanceOn: null } });
+    } else {
+      const dayStart = new Date(`${dto.date}T00:00:00+03:00`);
+      const dayEnd = new Date(dayStart.getTime() + 24 * 60 * 60 * 1000);
+      const membership =
+        (await this.prisma.circleMembership.findFirst({
+          where: { studentId, joinedAt: { lt: dayEnd }, OR: [{ leftAt: null }, { leftAt: { gte: dayStart } }] },
+          orderBy: { joinedAt: 'desc' },
+          select: { circleId: true, circle: { select: { teacherId: true } } },
+        })) ??
+        (await this.prisma.circleMembership.findFirst({
+          where: { studentId, leftAt: null },
+          select: { circleId: true, circle: { select: { teacherId: true } } },
+        }));
+      await this.prisma.evaluation.upsert({
+        where: { studentId_attendanceOn: { studentId, attendanceOn: day } },
+        create: {
+          studentId,
+          teacherId: membership?.circle.teacherId ?? null,
+          circleId: membership?.circleId ?? null,
+          title: 'حضور',
+          attendance: dto.attendance,
+          attendanceOn: day,
+        },
+        update: { attendance: dto.attendance },
+      });
+    }
+    await this.audit.record(admin, 'attendance.record', { type: 'student', id: studentId }, { by: 'admin', date: dto.date, attendance: dto.attendance });
+    // The warnings follow the latest days, so a correction can close them, or open one when the latest days are absences.
+    await this.notifications.checkAbsence(studentId);
   }
 
   private async restartPlan(studentId: string): Promise<void> {

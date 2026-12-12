@@ -1,12 +1,14 @@
 import { Injectable } from '@nestjs/common';
 import type { StaffActor } from '../auth/staff.decorators.js';
 import { ApiError } from '../common/api-error.js';
+import { CIRCLE_RECITATION_SELECT } from '../common/circle-recitation.js';
 import { pageArgs } from '../common/staff-api.js';
 import { findSurah } from '../common/surahs.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import { AuditService } from '../prisma/audit.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { NotificationsService } from '../program/notifications.service.js';
+import { effectiveRecitationMode } from '../program/plan-engine.js';
 import { filePaths, StorageService } from '../storage/storage.service.js';
 import { TeacherService } from '../teacher/teacher.service.js';
 import {
@@ -94,16 +96,17 @@ export class RecordingsService {
 
     const membership = await this.prisma.circleMembership.findFirst({
       where: { studentId, leftAt: null, circle: { archivedAt: null } },
-      select: { circleId: true, circle: { select: { hasRecitation: true } } },
+      select: { circleId: true, circle: { select: CIRCLE_RECITATION_SELECT } },
     });
     if (!membership) throw new ApiError(409, 'no_circle');
     if (!membership.circle.hasRecitation) throw new ApiError(409, 'circle_has_no_recitation');
-    // Only a track that recites by recording, alone or beside voice sessions, takes them. Students with no track yet keep the default, online.
+    // Only a circle that recites by recording, alone or beside voice sessions, takes them: its own mode, or else its
+    // track's. Students with no track yet keep the default, online.
     const student = await this.prisma.user.findUnique({
       where: { id: studentId },
-      select: { trackTemplate: { select: { recitationMode: true } } },
+      select: { section: true, trackTemplate: { select: { recitationMode: true } } },
     });
-    const mode = student?.trackTemplate?.recitationMode;
+    const mode = effectiveRecitationMode(student?.trackTemplate?.recitationMode, membership.circle, student?.section);
     if (mode !== 'RECORDING' && mode !== 'BOTH') throw new ApiError(409, 'track_has_no_recordings');
     const pending = await this.prisma.recitationRecording.count({ where: { studentId, reviewedAt: null } });
     if (pending >= MAX_PENDING_RECORDINGS) throw new ApiError(409, 'too_many_pending_recordings');

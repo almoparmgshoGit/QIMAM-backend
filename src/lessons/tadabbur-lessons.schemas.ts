@@ -39,3 +39,18 @@ export const remindSchema = z.strictObject({ studentId: idSchema.optional() });
 
 /** The secret of a guest sheikh's invite link. */
 export const inviteTokenSchema = z.string().regex(/^[A-Za-z0-9_-]{32,64}$/);
+
+/** The secret of a lesson's guests' link: the same shape as the sheikh's. */
+export const guestTokenSchema = inviteTokenSchema;
+
+/**
+ * A guest's name, as the room shows it to everyone in it. Control characters and direction marks are taken out
+ * first, so a name can't turn the text around it.
+ */
+export const guestJoinSchema = z.strictObject({
+  name: z
+    .string()
+    .max(200)
+    .transform((value) => value.replace(/[\p{Cc}‎‏‪-‮⁦-⁩]/gu, ' ').replace(/\s+/g, ' ').trim())
+    .pipe(z.string().min(2).max(60)),
+});

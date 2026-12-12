@@ -1,0 +1,52 @@
+import { riyadhDate } from './staff-api.js';
+
+const MINUTE_MS = 60 * 1000;
+const HOUR_MS = 60 * MINUTE_MS;
+const DAY_MS = 24 * HOUR_MS;
+// Riyadh keeps UTC+3 all year.
+const RIYADH_OFFSET_MS = 3 * HOUR_MS;
+
+export interface AttendanceWindowSetting {
+  enabled: boolean;
+  /** HH:MM, Riyadh time. */
+  opensAt: string;
+  hours: number;
+}
+
+export interface AttendanceWindow {
+  enabled: boolean;
+  /** Always true when the administration set no window. */
+  open: boolean;
+  /** The day attendance taken now is for: the day the open window opened on, otherwise today in Riyadh. */
+  day: Date;
+  /** The open window's times, or the next one's while closed. Null with no window. */
+  opensAt: Date | null;
+  closesAt: Date | null;
+}
+
+/** When the window opens on a day, a date-only value. */
+function openingOn(day: Date, opensAt: string): Date {
+  const [hours, minutes] = opensAt.split(':').map(Number);
+  return new Date(day.getTime() + (hours * 60 + minutes) * MINUTE_MS - RIYADH_OFFSET_MS);
+}
+
+/**
+ * Where the daily attendance window stands at a moment. A window that opened on day D records D, even once it has
+ * run past midnight, so a day's sheet is the same sheet from its opening to its closing.
+ */
+export function attendanceWindow(setting: AttendanceWindowSetting, now = new Date()): AttendanceWindow {
+  const today = riyadhDate(now);
+  if (!setting.enabled) return { enabled: false, open: true, day: today, opensAt: null, closesAt: null };
+
+  const length = setting.hours * HOUR_MS;
+  // Today's window, then yesterday's in case it is still running. At most 24 hours long, the two never overlap.
+  for (const day of [today, new Date(today.getTime() - DAY_MS)]) {
+    const opens = openingOn(day, setting.opensAt);
+    if (now >= opens && now.getTime() < opens.getTime() + length) {
+      return { enabled: true, open: true, day, opensAt: opens, closesAt: new Date(opens.getTime() + length) };
+    }
+  }
+  const todays = openingOn(today, setting.opensAt);
+  const next = todays > now ? todays : openingOn(new Date(today.getTime() + DAY_MS), setting.opensAt);
+  return { enabled: true, open: false, day: today, opensAt: next, closesAt: new Date(next.getTime() + length) };
+}

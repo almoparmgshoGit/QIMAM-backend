@@ -19,14 +19,21 @@ const GROUP_SESSION = {
  * A teacher's correction session for her whole circle, as one group voice room on LiveKit: everyone hears everyone,
  * with microphones open as in a call. The teacher runs it and may turn a student's microphone off or send her out.
  * The direct call in `VoiceService` carries two people only, which is why this room is on the media server.
- * No audio is recorded. A correction session records no attendance; an isma session keeps its own (IsmaService).
+ * No audio is recorded. Coming in records the day's attendance (TeacherService); an isma session also keeps its own (IsmaService).
  */
 @Injectable()
 export class CircleVoiceService {
+  private readonly joinListeners: ((sessionId: string, studentId: string) => void)[] = [];
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly livekit: LiveKitService,
   ) {}
+
+  /** Told each time a student is let into a live room, as the day's attendance is, to record her present. */
+  onStudentJoined(listener: (sessionId: string, studentId: string) => void): void {
+    this.joinListeners.push(listener);
+  }
 
   async ticketForTeacher(teacherId: string, sessionId: string) {
     const session = await this.prisma.liveSession.findFirst({
@@ -54,6 +61,7 @@ export class CircleVoiceService {
     if (session.kind === 'ISMA') {
       await this.prisma.ismaTurn.updateMany({ where: { sessionId, studentId, joinedAt: null }, data: { joinedAt: new Date() } });
     }
+    for (const listener of this.joinListeners) listener(sessionId, studentId);
     const student = await this.prisma.user.findUniqueOrThrow({ where: { id: studentId }, select: { fullName: true } });
     return this.livekit.ticket(
       LiveKitService.circleRoomName(sessionId),
