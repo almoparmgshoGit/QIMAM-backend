@@ -60,6 +60,14 @@ export class CircleVoiceService {
     // In an isma, coming in is what marks her present when the session ends, if the teacher marks nothing.
     if (session.kind === 'ISMA') {
       await this.prisma.ismaTurn.updateMany({ where: { sessionId, studentId, joinedAt: null }, data: { joinedAt: new Date() } });
+      // One who joined the circle after the session began has no turn yet: she gets one at the end, already in.
+      if ((await this.prisma.ismaTurn.count({ where: { sessionId, studentId } })) === 0) {
+        const last = await this.prisma.ismaTurn.aggregate({ where: { sessionId }, _max: { position: true } });
+        await this.prisma.ismaTurn.createMany({
+          data: [{ sessionId, studentId, position: (last._max.position ?? 0) + 1, joinedAt: new Date() }],
+          skipDuplicates: true,
+        });
+      }
     }
     for (const listener of this.joinListeners) listener(sessionId, studentId);
     const student = await this.prisma.user.findUniqueOrThrow({ where: { id: studentId }, select: { fullName: true } });
