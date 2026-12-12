@@ -38,7 +38,11 @@ const stepParam = z.coerce.number().int().min(0).max(2_147_483_647);
 const stepSchema = z.strictObject({ done: z.boolean() });
 const sessionParam = z.coerce.number().int().min(1).max(4);
 const dayKindParam = z.enum(['REVIEW', 'WRAP', 'CONSOLIDATION']);
-const dayDetailSchema = z.strictObject({ detail: z.string().trim().max(300).optional() });
+const dayDetailSchema = z.strictObject({
+  detail: z.string().trim().max(300).optional(),
+  /** The rest-day tasks she ticked with a weekly review. */
+  taskIds: z.array(z.number().int().min(1).max(2_147_483_647)).max(20).optional(),
+});
 const reflectionSchema = z.strictObject({ body: textField(4000) });
 const achievementsQuery = z.strictObject({ period: z.enum(['week', 'month']).default('week') });
 const logQuery = z.strictObject({ period: z.enum(['week', 'month', 'all']).default('week') });
@@ -103,9 +107,9 @@ export class StudentProgramController {
   async completeDay(
     @CurrentUserId() id: string,
     @Param('kind', { schema: dayKindParam }) kind: 'REVIEW' | 'WRAP' | 'CONSOLIDATION',
-    @Body({ schema: dayDetailSchema }) body: { detail?: string },
+    @Body({ schema: dayDetailSchema }) body: { detail?: string; taskIds?: number[] },
   ) {
-    await this.view.completeDay(id, kind, body.detail);
+    await this.view.completeDay(id, kind, body.detail, body.taskIds);
   }
 
   @Get('reflections/:surah')

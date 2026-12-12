@@ -9,3 +9,9 @@ export const isSupportKey = (key: string | null | undefined): key is string => B
 
 /** The conversation a support notification is about, or null for any other notification. */
 export const supportTicketOf = (key: string | null | undefined): string | null => (isSupportKey(key) ? (key.split(':')[1] ?? null) : null);
+
+/** The dedupe key of a message between a student and her circle's teacher. A tap on it opens the conversation. */
+export const teacherChatKey = (chatId: string, messageId: string) => `teacher-chat:${chatId}:${messageId}`;
+
+/** The conversation a teacher-chat notification is about, or null for any other notification. */
+export const teacherChatOf = (key: string | null | undefined): string | null => (key?.startsWith('teacher-chat:') ? (key.split(':')[1] ?? null) : null);

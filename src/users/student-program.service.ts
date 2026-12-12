@@ -8,7 +8,7 @@ import { NotificationsService } from '../program/notifications.service.js';
 import { PlanService } from '../program/plan.service.js';
 import { registrationStopped, SettingsService } from '../program/settings.service.js';
 import { ismaStateOf } from '../teacher/isma.service.js';
-import { isSupportKey, supportTicketOf } from '../common/support-keys.js';
+import { isSupportKey, supportTicketOf, teacherChatOf } from '../common/support-keys.js';
 
 const MAX_WRAP_COUNT = 100;
 
@@ -283,7 +283,9 @@ export class StudentProgramService {
           ? ('stage-exam' as const)
           : isSupportKey(dedupeKey)
             ? ('support' as const)
-            : null,
+            : teacherChatOf(dedupeKey)
+              ? ('teacher-chat' as const)
+              : null,
       /** The support conversation it opens, when it is about one. */
       ticketId: supportTicketOf(dedupeKey),
     }));
@@ -416,6 +418,8 @@ export class StudentProgramService {
       /** The approved verse translations the app can read. */
       translations,
       smartRecitation: { enabled: features.smartRecitation, offline: features.smartRecitation && features.offlineRecitation },
+      /** Whether the student may write to her circle's teacher in the app. */
+      teacherChat: features.teacherChat !== false,
       pledges,
       pages,
       /**

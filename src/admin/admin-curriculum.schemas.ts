@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { restDayTasksSchema } from '../program/rest-tasks.js';
 import { idSchema, pageFields, textField } from '../common/staff-api.js';
 import { admissionSettingsSchema, appUpdatesSettingsSchema, attendanceSettingsSchema, liveSessionsSettingsSchema, enrollmentSettingsSchema, registrationSettingsSchema, landingSettingsSchema, contactSettingsSchema, supportGroupsSettingsSchema, featureSettingsSchema, gateSettingsSchema, permissionSettingsSchema, signInSettingsSchema, stageExamSettingsSchema } from '../program/settings.service.js';
 
@@ -137,6 +138,8 @@ export const createTrackSchema = z.discriminatedUnion('kind', [
     reviewTarget: reviewTarget.optional(),
     listenTarget: listenTarget.optional(),
     encouragements: encouragements.optional(),
+    /** The tasks of the days off the wird, such as Friday and Saturday. */
+    restDayTasks: restDayTasksSchema.optional(),
   })
     .refine(scopeIsValid, SCOPE_ERROR)
     .refine(dailyAmountIsValid, DAILY_AMOUNT_ERROR),
@@ -161,6 +164,8 @@ export const createTrackSchema = z.discriminatedUnion('kind', [
     reviewTarget: reviewTarget.optional(),
     listenTarget: listenTarget.optional(),
     encouragements: encouragements.optional(),
+    /** The tasks of the days off the wird, such as Friday and Saturday. */
+    restDayTasks: restDayTasksSchema.optional(),
     ...reviewFields,
   })
     .refine(scopeIsValid, SCOPE_ERROR)
@@ -203,6 +208,8 @@ export const updateTrackSchema = z
     reviewTarget: reviewTarget.optional(),
     listenTarget: listenTarget.optional(),
     encouragements: encouragements.optional(),
+    /** The tasks of the days off the wird, such as Friday and Saturday. */
+    restDayTasks: restDayTasksSchema.optional(),
     focus: textField(120).optional(),
     sessionsPerWeek: z.number().int().min(1).max(7).optional(),
     application: textField(120).optional(),
@@ -232,13 +239,18 @@ export const stageExamModeSchema = z.strictObject({ mode: z.enum(['OFF', 'REQUIR
 
 export { admissionSettingsSchema, appUpdatesSettingsSchema, attendanceSettingsSchema, liveSessionsSettingsSchema, enrollmentSettingsSchema, registrationSettingsSchema, landingSettingsSchema, contactSettingsSchema, supportGroupsSettingsSchema, featureSettingsSchema, gateSettingsSchema, permissionSettingsSchema, stageExamSettingsSchema };
 
+/** An exception covers one student, or every student currently in one circle: exactly one of the two ids. */
 export const createExceptionSchema = z.strictObject({
-  studentId: idSchema,
-  type: z.enum(['SKIP_WRAP', 'SKIP_TAFSIR', 'RELAXED_GATE', 'POSTPONE_EXAM']),
+  studentId: idSchema.optional(),
+  circleId: idSchema.optional(),
+  type: z.enum(['SKIP_WRAP', 'SKIP_TAFSIR', 'SKIP_EXAM', 'RELAXED_GATE', 'POSTPONE_EXAM']),
   reason: textField(300),
   /** Omit for a permanent exception. */
   expiresAt: z.iso.datetime({ offset: true }).optional(),
 }).superRefine((value, ctx) => {
+  if (Boolean(value.studentId) === Boolean(value.circleId)) {
+    ctx.addIssue({ code: 'custom', path: ['circleId'], message: 'give either a student or a circle' });
+  }
   if (value.type === 'POSTPONE_EXAM' && !value.expiresAt) {
     ctx.addIssue({ code: 'custom', path: ['expiresAt'], message: 'a postponed exam needs a date' });
   }

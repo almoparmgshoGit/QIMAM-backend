@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { restDayTasksOf } from '../program/rest-tasks.js';
 import type { StaffActor } from '../auth/staff.decorators.js';
 import { ApiError } from '../common/api-error.js';
 import { ATTENDANCE_DAY, riyadhDate } from '../common/staff-api.js';
@@ -18,6 +19,8 @@ const WEEKS_IN_CHART = 4;
 const notFound = () => new ApiError(404, 'not_found');
 
 /** A teacher's decisions on gates, skip requests and stage exams, always through their current circles. */
+const taskTitles = (value: unknown) => new Map(restDayTasksOf(value).map(({ id, title }) => [id, title]));
+
 @Injectable()
 export class TeacherProgramService {
   constructor(
@@ -281,11 +284,11 @@ export class TeacherProgramService {
         select: {
           surahOrder: true,
           pageRange: true,
-          template: { select: { dailyUnit: true, dailyAyahs: true } },
+          template: { select: { dailyUnit: true, dailyAyahs: true, restDayTasks: true } },
           logs: { orderBy: { doneOn: 'desc' }, take: 100, select: { unitIndex: true, source: true, doneOn: true } },
         },
       }),
-      this.prisma.dayCompletion.findMany({ where: { studentId }, orderBy: { doneOn: 'desc' }, take: 60, select: { doneOn: true, kind: true, detail: true } }),
+      this.prisma.dayCompletion.findMany({ where: { studentId }, orderBy: { doneOn: 'desc' }, take: 60, select: { doneOn: true, kind: true, detail: true, taskIds: true } }),
       this.prisma.evaluation.findMany({
         where: { studentId, surah: { not: null }, ...circleLimit },
         orderBy: { createdAt: 'desc' },
@@ -325,7 +328,11 @@ export class TeacherProgramService {
         const unit = units[unitIndex];
         return unit && dailyUnit ? [{ id: String(unitIndex), label: unitLabel(unit, dailyUnit), source, doneOn }] : [];
       }),
-      days,
+      // Each weekly review with the rest-day tasks she ticked, by their titles.
+      days: days.map(({ taskIds, ...day }) => {
+        const titles = taskTitles(plan?.template.restDayTasks);
+        return { ...day, tasks: taskIds.flatMap((taskId) => titles.get(taskId) ?? []) };
+      }),
       recitations: recitations.map(({ score, maxScore, comment, ...row }) => ({
         ...row,
         score: score === null ? null : Number(score),

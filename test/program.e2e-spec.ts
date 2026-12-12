@@ -54,7 +54,7 @@ describe('program', () => {
     const { id: _id, code: _code, createdAt: _createdAt, updatedAt: _updatedAt, ...steady } = await t.prisma.trackTemplate.findUniqueOrThrow({ where: { code: 'steady' } });
     const code = `recorded-${randomId().slice(0, 8)}`;
     return t.prisma.trackTemplate.create({
-      data: { ...steady, code, name: `مسار ${code}`, recitationMode: 'RECORDING', wirdSteps: steady.wirdSteps ?? undefined, encouragements: steady.encouragements ?? undefined },
+      data: { ...steady, code, name: `مسار ${code}`, recitationMode: 'RECORDING', wirdSteps: steady.wirdSteps ?? undefined, encouragements: steady.encouragements ?? undefined, restDayTasks: steady.restDayTasks ?? undefined },
       select: { id: true, code: true },
     });
   }
@@ -883,6 +883,45 @@ describe('program', () => {
         await admin.post(`/v1/admissions/${student.id}/decision`).send({ accepted: false, score: 1, note: null }).expect(404);
         const teacher = await newStaff('TEACHER', supervisorAId);
         await teacher.client.get('/v1/admissions').expect(403);
+      } finally {
+        await setAdmission(false);
+      }
+    });
+
+    it('lets the administration reach the waitlist one by one: release, test, or accept straight away', async () => {
+      await setAdmission(true);
+      try {
+        const waitlisted = async () => {
+          const student = await newStudent();
+          await t.prisma.user.update({ where: { id: student.id }, data: { admissionStatus: 'WAITLISTED' } });
+          return student;
+        };
+        const status = async (id: string) => (await t.prisma.user.findUniqueOrThrow({ where: { id }, select: { admissionStatus: true } })).admissionStatus;
+        const [released, tested, passed] = [await waitlisted(), await waitlisted(), await waitlisted()];
+
+        // Supervisors don't see the waitlist, nor act on it.
+        const theirs = (await supervisorA.get('/v1/admissions').expect(200)).body as { applicants: { id: string }[] };
+        expect(theirs.applicants.some(({ id }) => id === passed.id)).toBe(false);
+        await supervisorA.post(`/v1/admissions/${passed.id}/decision`).send({ accepted: true, score: null, note: null }).expect(404);
+        await supervisorA.post(`/v1/admissions/${released.id}/release`).expect(403);
+        await supervisorA.post('/v1/admissions/notify').send({ title: 'تنبيه', body: 'نص', group: 'WAITLISTED' }).expect(403);
+
+        const ours = (await admin.get('/v1/admissions').expect(200)).body as { applicants: { id: string; status: string }[] };
+        expect(ours.applicants.find(({ id }) => id === passed.id)?.status).toBe('WAITLISTED');
+        const { body: notice } = await admin.post('/v1/admissions/notify').send({ title: 'تنبيه', body: 'نص', studentIds: [passed.id] }).expect(200);
+        expect(notice).toEqual({ recipients: 1 });
+
+        expect((await admin.post(`/v1/admissions/${released.id}/release`).expect(200)).body).toEqual({ status: 'PENDING' });
+        expect(await status(released.id)).toBe('PENDING');
+        await admin.post(`/v1/admissions/${released.id}/release`).expect(404);
+
+        const teacher = await newStaff('TEACHER', supervisorAId);
+        await admin.put(`/v1/admissions/${tested.id}/test`).send({ teacherId: teacher.id, scheduledAt: null }).expect(200);
+        expect(await status(tested.id)).toBe('PENDING');
+
+        await admin.post(`/v1/admissions/${passed.id}/decision`).send({ accepted: true, score: null, note: null }).expect(204);
+        expect(await status(passed.id)).toBe('ACCEPTED');
+        expect(await t.prisma.studentPlan.count({ where: { studentId: passed.id } })).toBe(1);
       } finally {
         await setAdmission(false);
       }

@@ -4,12 +4,13 @@ import { supervisedCircle } from '../common/supervision.js';
 import { forSection, hasAlternatives } from '../common/sections.js';
 import { examLabel } from './review-rules.js';
 import { ATTENDANCE_DAY } from '../common/staff-api.js';
-import { isSupportKey, supportTicketOf } from '../common/support-keys.js';
+import { isSupportKey, supportTicketOf, teacherChatOf } from '../common/support-keys.js';
 import type { NotificationType } from '../generated/prisma/enums.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { absenceLevel, DAY_MS } from './plan-engine.js';
+import { absenceLevel, DAY_MS, pauseOn } from './plan-engine.js';
 import { PushService } from './push.service.js';
 import { SettingsService } from './settings.service.js';
+import { pausesFor } from './plan-pause.js';
 
 export type Audience =
   | { type: 'ALL' }
@@ -141,7 +142,10 @@ export class NotificationsService {
     });
     const pushes = created.map(({ dedupeKey, ...row }) => {
       const ticketId = supportTicketOf(dedupeKey);
-      return { ...row, opens: ticketId ? { opens: 'support', ticketId } : null };
+      if (ticketId) return { ...row, opens: { opens: 'support', ticketId } };
+      // A message from the teacher opens the conversation with her. ticketId carries the conversation's id.
+      const chatId = teacherChatOf(dedupeKey);
+      return { ...row, opens: chatId ? { opens: 'teacher-chat', ticketId: chatId } : null };
     });
     // Not awaited: a slow push service must not hold up the request or the reminder job.
     void this.push.deliver(pushes).catch(() => undefined);
@@ -318,10 +322,13 @@ export class NotificationsService {
         logs: { where: { createdAt: { gte: new Date(now.getTime() - LOOK_BACK_MS) } }, select: { createdAt: true } },
       },
     });
+    // A paused plan has no wird to remind of.
+    const pauses = await pausesFor(this.prisma, plans.map(({ studentId }) => studentId));
     const due = new Map<string, string[]>();
     for (const plan of plans) {
       const clock = localClock(plan.student.timeZone, now);
       if (clock.minutes < plan.student.reminderMinutes || !plan.template.wirdDays.includes(clock.weekday)) continue;
+      if (pauseOn(pauses.get(plan.studentId), new Date(`${clock.date}T00:00:00Z`))) continue;
       if (plan.logs.some(({ createdAt }) => createdAt >= clock.dayStart)) continue;
       due.set(clock.date, [...(due.get(clock.date) ?? []), plan.studentId]);
     }

@@ -608,3 +608,38 @@ describe('consolidationHold', () => {
     expect(week[4]).toMatchObject({ kind: 'memorize', label: 'الفلق' });
   });
 });
+
+describe('plan pauses', () => {
+  const units = buildUnits('PAGE', ORDER);
+  const position = (completedUnits: number) => ({ startOn: SUNDAY, completedUnits, creditedDays: 0, gateOpenedOn: null });
+  // The second week, Sunday 15 to Saturday 21 November, is a stage exam week.
+  const examWeek = { startsOn: date('2026-11-15'), endsOn: date('2026-11-21') };
+  const paused: PlanRules = { ...page, pauses: [examWeek] };
+
+  it('leaves the wird days of a pause out of the count, even when pauses overlap', () => {
+    expect(countWirdDays(SUNDAY, date('2026-11-28'), WIRD)).toBe(15);
+    expect(countWirdDays(SUNDAY, date('2026-11-28'), WIRD, [examWeek])).toBe(10);
+    expect(countWirdDays(SUNDAY, date('2026-11-28'), WIRD, [examWeek, { startsOn: date('2026-11-17'), endsOn: date('2026-11-24') }])).toBe(7);
+  });
+
+  it('counts no delay for the days of a pause', () => {
+    // Five portions done in the first week, nothing in the paused one: still on track on the Sunday after.
+    expect(computeProgress(units, paused, position(5), date('2026-11-22'))).toMatchObject({ expectedUnits: 5, behindUnits: 0 });
+    expect(computeProgress(units, page, position(5), date('2026-11-22'))).toMatchObject({ expectedUnits: 10, behindUnits: 5 });
+    expect(dueUnitsToday(units, paused, position(5), date('2026-11-17'))).toBe(5);
+  });
+
+  it('shows the paused wird days and pushes the finish out by them', () => {
+    const week = buildWeek(units, paused, position(5), date('2026-11-17'), new Set());
+    expect(week.filter(({ weekday }) => WIRD.includes(weekday)).every(({ kind }) => kind === 'paused')).toBe(true);
+    const plain = projectFinish(units, page, 5, date('2026-11-15'))!;
+    const withPause = projectFinish(units, paused, 5, date('2026-11-15'))!;
+    expect(withPause.remainingDays - plain.remainingDays).toBe(7);
+  });
+
+  it('keeps the streak across a pause', () => {
+    const done = new Set(['2026-11-09', '2026-11-10', '2026-11-11', '2026-11-12', '2026-11-22']);
+    expect(computeStreak(done, WIRD, date('2026-11-23'), [examWeek])).toBe(5);
+    expect(computeStreak(done, WIRD, date('2026-11-23'))).toBe(1);
+  });
+});

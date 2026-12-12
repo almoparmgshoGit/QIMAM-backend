@@ -39,11 +39,16 @@ export interface AssignTest {
 export interface AdmissionNotice {
   title: string;
   body: string;
-  /** Left out, it goes to every student still waiting for the test. */
+  /** Left out, it goes to every student in `group`. */
   studentIds?: string[];
+  /** Without studentIds: those waiting for the test (the default), or the waitlist (the administration only). */
+  group?: 'PENDING' | 'WAITLISTED';
 }
 
 const OPEN = ['SCHEDULED', 'IN_PROGRESS'] as const;
+/** Students this page acts on: waiting for the test, or not accepted. The administration also reaches the waitlist. */
+const ACTIONABLE = ['PENDING', 'REJECTED'] as const;
+const actionable = (staff: StaffActor) => (isAdministration(staff) ? [...ACTIONABLE, 'WAITLISTED' as const] : [...ACTIONABLE]);
 const FALLBACK_TIME_ZONE = 'Asia/Riyadh';
 // Allows for a slow request when picking a time that starts now.
 const SCHEDULE_GRACE_MS = 5 * 60 * 1000;
@@ -103,13 +108,14 @@ export class AdmissionService {
   // ---------- Supervisor and administration ----------
 
   /** Waiting students first. The phone number is here because whoever runs the test must reach them. */
-  async list() {
+  async list(staff: StaffActor) {
     const [{ scheduling }, rows] = await Promise.all([
       this.settings.get('admission'),
       this.prisma.user.findMany({
-        where: { role: 'STUDENT', admissionStatus: { in: ['PENDING', 'REJECTED'] } },
+        // The waitlist shows to the administration only: it holds back students the program has no room for yet.
+        where: { role: 'STUDENT', status: 'ACTIVE', admissionStatus: { in: actionable(staff) } },
         orderBy: [{ admissionStatus: 'asc' }, { createdAt: 'asc' }],
-        take: 200,
+        take: 1000,
         select: {
           id: true,
           fullName: true,
@@ -151,12 +157,13 @@ export class AdmissionService {
    * A notice from the supervisor or the administration to students on this page: those chosen, who must still be
    * waiting or not accepted, or else every one still waiting. Returns how many it reached.
    */
-  async notify(staff: StaffActor, { title, body, studentIds }: AdmissionNotice) {
+  async notify(staff: StaffActor, { title, body, studentIds, group = 'PENDING' }: AdmissionNotice) {
+    if (group === 'WAITLISTED' && !isAdministration(staff)) throw new ApiError(403, 'forbidden');
     const rows = await this.prisma.user.findMany({
       where: {
         role: 'STUDENT',
         status: 'ACTIVE',
-        ...(studentIds ? { id: { in: studentIds }, admissionStatus: { in: ['PENDING', 'REJECTED'] } } : { admissionStatus: 'PENDING' }),
+        ...(studentIds ? { id: { in: studentIds }, admissionStatus: { in: actionable(staff) } } : { admissionStatus: group }),
       },
       select: { id: true },
     });
@@ -164,7 +171,7 @@ export class AdmissionService {
       rows.map(({ id }) => id),
       { type: 'GENERAL', title, body },
     );
-    const target = studentIds?.length === 1 ? { type: 'student', id: studentIds[0] } : { type: 'admissions', id: 'waiting' };
+    const target = studentIds?.length === 1 ? { type: 'student', id: studentIds[0] } : { type: 'admissions', id: group === 'WAITLISTED' ? 'waitlist' : 'waiting' };
     await this.audit.record(staff, 'admission.notify', target, { title, recipients });
     return { recipients };
   }
@@ -191,7 +198,7 @@ export class AdmissionService {
 
     const [student, teacher] = await Promise.all([
       this.prisma.user.findFirst({
-        where: { id: studentId, role: 'STUDENT', admissionStatus: { in: ['PENDING', 'REJECTED'] } },
+        where: { id: studentId, role: 'STUDENT', admissionStatus: { in: actionable(staff) } },
         select: { id: true, fullName: true, timeZone: true, section: true },
       }),
       this.prisma.user.findFirst({
@@ -206,6 +213,8 @@ export class AdmissionService {
     if (!(self && isAdministration(staff)) && student.section !== teacher.section) throw new ApiError(409, 'section_mismatch');
 
     const test = await this.prisma.$transaction(async (tx) => {
+      // A test given to a student on the waitlist takes her off it, to the test, alone.
+      await tx.user.updateMany({ where: { id: studentId, admissionStatus: 'WAITLISTED' }, data: { admissionStatus: 'PENDING' } });
       const open = await tx.admissionTest.findFirst({ where: { studentId, status: { in: [...OPEN] } }, select: { id: true, status: true } });
       if (open?.status === 'IN_PROGRESS') throw new ApiError(409, 'test_in_progress');
       if (open) {
@@ -257,8 +266,10 @@ export class AdmissionService {
 
   /** Records the result. The supervisor may, and so may the teacher who gave the test. */
   async decide(staff: StaffActor, studentId: string, { accepted, score, note, trackId, trackStart }: AdmissionDecision): Promise<void> {
+    // The administration may accept a student straight from the waitlist, with or without a test.
+    const from = actionable(staff);
     const student = await this.prisma.user.findFirst({
-      where: { id: studentId, role: 'STUDENT', admissionStatus: { in: ['PENDING', 'REJECTED'] } },
+      where: { id: studentId, role: 'STUDENT', admissionStatus: { in: from } },
       select: { section: true, trackStart: true, trackTemplateId: true },
     });
     if (!student) throw notFound();
@@ -282,7 +293,7 @@ export class AdmissionService {
     }
 
     const { count } = await this.prisma.user.updateMany({
-      where: { id: studentId, role: 'STUDENT', admissionStatus: { in: ['PENDING', 'REJECTED'] } },
+      where: { id: studentId, role: 'STUDENT', admissionStatus: { in: from } },
       data: {
         admissionStatus: accepted ? 'ACCEPTED' : 'REJECTED',
         admissionScore: score,
@@ -309,12 +320,38 @@ export class AdmissionService {
   }
 
   /**
+   * Takes one student off the waitlist, as opening enrollment does for all: to the test when one is required, where
+   * she books a time or waits for one, or straight into her plan when none is. The administration only.
+   */
+  async release(staff: StaffActor, studentId: string): Promise<{ status: 'PENDING' | 'ACCEPTED' }> {
+    if (!isAdministration(staff)) throw new ApiError(403, 'forbidden');
+    const { required } = await this.settings.get('admission');
+    const status = required ? 'PENDING' : 'ACCEPTED';
+    const { count } = await this.prisma.user.updateMany({
+      where: { id: studentId, role: 'STUDENT', admissionStatus: 'WAITLISTED' },
+      data: { admissionStatus: status, ...(required ? {} : { admissionDecidedAt: new Date() }) },
+    });
+    if (count !== 1) throw notFound();
+    if (!required) await this.plans.startPlan(studentId);
+    await this.notifications.send([studentId], {
+      type: 'GENERAL',
+      title: 'انتهت فترة الانتظار',
+      body: required
+        ? 'انتقل حسابك إلى اختبار القبول. {{افتح|افتحي}} التطبيق لمتابعة الخطوة التالية.'
+        : 'بدأت خطتك. {{افتح|افتحي}} التطبيق {{وابدأ|وابدئي}} وردك.',
+    });
+    await this.audit.record(staff, 'admission.release', { type: 'student', id: studentId }, { status });
+    return { status };
+  }
+
+  /**
    * Accepts a student whom staff put in a circle without the admission test. Her open tests are closed, as on a
    * decision. The caller starts her plan once she is in the circle. Does nothing for a student already accepted.
    */
   async admitWithoutTest(staff: StaffActor, studentId: string): Promise<void> {
+    // The administration putting a student from the waitlist in a circle lets her through as well.
     const { count } = await this.prisma.user.updateMany({
-      where: { id: studentId, role: 'STUDENT', admissionStatus: { in: ['PENDING', 'REJECTED'] } },
+      where: { id: studentId, role: 'STUDENT', admissionStatus: { in: actionable(staff) } },
       data: { admissionStatus: 'ACCEPTED', admissionScore: null, admissionNote: null, admissionDecidedAt: new Date() },
     });
     if (count !== 1) return;
@@ -355,7 +392,7 @@ export class AdmissionService {
   async host(staff: StaffActor, studentId: string) {
     const [student, host] = await Promise.all([
       this.prisma.user.findFirst({
-        where: { id: studentId, role: 'STUDENT', admissionStatus: { in: ['PENDING', 'REJECTED'] } },
+        where: { id: studentId, role: 'STUDENT', admissionStatus: { in: actionable(staff) } },
         select: { id: true, section: true },
       }),
       this.prisma.user.findUniqueOrThrow({ where: { id: staff.id }, select: { section: true, role: true } }),
@@ -364,6 +401,7 @@ export class AdmissionService {
     if (!isAdministration(staff) && host.section !== student.section) throw new ApiError(409, 'section_mismatch');
 
     const { test, previousTeacherId, resumed } = await this.prisma.$transaction(async (tx) => {
+      await tx.user.updateMany({ where: { id: studentId, admissionStatus: 'WAITLISTED' }, data: { admissionStatus: 'PENDING' } });
       const open = await tx.admissionTest.findFirst({
         where: { studentId, status: { in: [...OPEN] } },
         select: { id: true, status: true, teacherId: true, scheduledAt: true },

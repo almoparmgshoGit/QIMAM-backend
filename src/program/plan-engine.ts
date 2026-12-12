@@ -25,7 +25,25 @@ export interface PlanRules {
   dailyAyahs?: number | null;
   wirdDays: number[];
   consolidationDays: number;
+  /**
+   * Days the plan stops, such as a stage exam week: a wird day inside one is a day off, so nothing is due on it
+   * and it is neither missed nor late. Both days of each are included.
+   */
+  pauses?: PauseRange[];
 }
+
+export interface PauseRange {
+  startsOn: Date;
+  endsOn: Date;
+}
+
+/** The pause the day falls in, or undefined. */
+export const pauseOn = (pauses: PauseRange[] | undefined, date: Date): PauseRange | undefined =>
+  pauses?.find(({ startsOn, endsOn }) => date >= startsOn && date <= endsOn);
+
+/** Whether the day has new memorization: one of the track's wird days, outside every pause. */
+export const isWirdDate = (rules: Pick<PlanRules, 'wirdDays' | 'pauses'>, date: Date): boolean =>
+  rules.wirdDays.includes(date.getUTCDay()) && !pauseOn(rules.pauses, date);
 
 /** What a day's new memorization is: the unit, and its number of ayahs when it counts ayahs. */
 export type DailyAmount = Pick<PlanRules, 'dailyUnit' | 'dailyAyahs'>;
@@ -176,6 +194,7 @@ export function consolidationHold(
   today: Date,
   /** The days she marked a consolidation day done. */
   marked: Date[],
+  pauses: PauseRange[] = [],
 ): ConsolidationHold | null {
   const last = units[completedUnits - 1] as PlanUnit | undefined;
   if (!last?.lastOfSurah || completedUnits >= units.length || consolidationDays <= 0 || !finishedOn || wirdDays.length === 0) return null;
@@ -184,8 +203,8 @@ export function consolidationHold(
 
   const doneToday = marked.some((date) => date.getTime() === today.getTime());
   if (end === 'DAY') {
-    const remaining = consolidationDays - countWirdDays(addDays(finishedOn, 1), addDays(today, -1), wirdDays);
-    return remaining > 0 ? { surah, remaining, today: wirdDays.includes(today.getUTCDay()), doneToday } : null;
+    const remaining = consolidationDays - countWirdDays(addDays(finishedOn, 1), addDays(today, -1), wirdDays, pauses);
+    return remaining > 0 ? { surah, remaining, today: isWirdDate({ wirdDays, pauses }, today), doneToday } : null;
   }
   const before = new Set(marked.filter((date) => date > finishedOn && date < today).map((date) => date.getTime())).size;
   return before < consolidationDays ? { surah, remaining: consolidationDays - before, today: true, doneToday } : null;
@@ -202,8 +221,19 @@ function upcomingSteps(steps: PlanStep[], completedUnits: number, hold: Consolid
   return [...Array.from({ length: hold.remaining }, (): PlanStep => ({ type: 'consolidation', surah: hold.surah })), ...rest];
 }
 
-/** How many wird days fall from `from` to `to`, both included. */
-export function countWirdDays(from: Date, to: Date, wirdDays: number[]): number {
+/** How many wird days fall from `from` to `to`, both included, leaving out those inside a pause. */
+export function countWirdDays(from: Date, to: Date, wirdDays: number[], pauses: PauseRange[] = []): number {
+  let count = countWeekDays(from, to, wirdDays);
+  // Pauses may overlap, so each day is left out once: the pauses are merged first.
+  for (const pause of mergePauses(pauses)) {
+    const start = pause.startsOn > from ? pause.startsOn : from;
+    const end = pause.endsOn < to ? pause.endsOn : to;
+    if (start <= end) count -= countWeekDays(start, end, wirdDays);
+  }
+  return count;
+}
+
+function countWeekDays(from: Date, to: Date, wirdDays: number[]): number {
   const days = Math.floor((to.getTime() - from.getTime()) / DAY_MS) + 1;
   if (days <= 0) return 0;
   const startDay = from.getUTCDay();
@@ -212,6 +242,20 @@ export function countWirdDays(from: Date, to: Date, wirdDays: number[]): number 
     if (wirdDays.includes((startDay + offset) % 7)) count++;
   }
   return count;
+}
+
+function mergePauses(pauses: PauseRange[]): PauseRange[] {
+  const sorted = [...pauses].sort((a, b) => a.startsOn.getTime() - b.startsOn.getTime());
+  const merged: PauseRange[] = [];
+  for (const pause of sorted) {
+    const last = merged.at(-1);
+    if (last && pause.startsOn.getTime() <= last.endsOn.getTime() + DAY_MS) {
+      if (pause.endsOn > last.endsOn) last.endsOn = pause.endsOn;
+    } else {
+      merged.push({ startsOn: pause.startsOn, endsOn: pause.endsOn });
+    }
+  }
+  return merged;
 }
 
 const addDays = (date: Date, days: number) => new Date(date.getTime() + days * DAY_MS);
@@ -250,7 +294,7 @@ function dueStepsOf(steps: PlanStep[], rules: PlanRules, position: PlanPosition,
   // Steps before the set starting point were done before the clock began.
   const base = position.baseUnits ? steps.findIndex((step) => step.type === 'unit' && step.unitIndex === position.baseUnits) : 0;
   const done = base === -1 ? steps.length : base;
-  return Math.min(done + countWirdDays(position.startOn, effective, rules.wirdDays), steps.length);
+  return Math.min(done + countWirdDays(position.startOn, effective, rules.wirdDays, rules.pauses), steps.length);
 }
 
 /**
@@ -294,7 +338,8 @@ export function computeProgress(units: PlanUnit[], rules: PlanRules, position: P
   };
 }
 
-export type DayKind = 'memorize' | 'consolidation' | 'review' | 'gate' | 'finished' | 'before_start';
+/** `paused`: a wird day inside a pause, such as a stage exam week, with nothing due. */
+export type DayKind = 'memorize' | 'consolidation' | 'review' | 'gate' | 'finished' | 'before_start' | 'paused';
 export type DayState = 'done' | 'missed' | 'today' | 'upcoming';
 
 export interface PlanDay {
@@ -333,6 +378,9 @@ export function buildWeek(
 
     // A day before the student began isn't hers to have missed: her wird and its days start the day she was accepted.
     if (date < position.startOn) return { ...base, kind: 'before_start', label: null, state: 'upcoming' };
+    if (rules.wirdDays.includes(weekday) && pauseOn(rules.pauses, date)) {
+      return { ...base, kind: 'paused', label: null, state: isPast ? 'done' : state };
+    }
     if (!rules.wirdDays.includes(weekday)) {
       return { ...base, kind: 'review', label: null, state: isPast ? 'done' : state };
     }
@@ -380,7 +428,7 @@ export function projectFinish(
   // A surah finished today begins its consolidation tomorrow.
   let date = hold && !hold.today ? addDays(today, 1) : today;
   for (;;) {
-    if (rules.wirdDays.includes(date.getUTCDay())) remaining--;
+    if (isWirdDate(rules, date)) remaining--;
     if (remaining <= 0) break;
     date = addDays(date, 1);
   }
@@ -388,12 +436,12 @@ export function projectFinish(
 }
 
 /** How many wird days in a row were done, walking back from the last wird day before today. */
-export function computeStreak(doneDates: Set<string>, wirdDays: number[], today: Date): number {
+export function computeStreak(doneDates: Set<string>, wirdDays: number[], today: Date, pauses: PauseRange[] = []): number {
   if (wirdDays.length === 0) return 0;
   let streak = doneDates.has(isoDate(today)) ? 1 : 0;
   let date = addDays(today, -1);
   for (let day = 0; day < 800; day++, date = addDays(date, -1)) {
-    if (!wirdDays.includes(date.getUTCDay())) continue;
+    if (!isWirdDate({ wirdDays, pauses }, date)) continue;
     if (!doneDates.has(isoDate(date))) break;
     streak++;
   }
@@ -637,8 +685,8 @@ export interface JourneyDay {
   date: string;
   /** Sunday = 0. */
   weekday: number;
-  /** A wird day of new memorization, a consolidation day after a surah, or a day off the wird for review. */
-  kind: 'memorize' | 'consolidation' | 'review';
+  /** A wird day of new memorization, a consolidation day after a surah, a day off the wird for review, or a wird day inside a pause. */
+  kind: 'memorize' | 'consolidation' | 'review' | 'paused';
   /** The units the day memorizes: those she logged on a day already over, those laid out for it otherwise. */
   units: number[];
   /** The surah a consolidation day works on. */
@@ -675,14 +723,19 @@ export function buildJourney(
     const base = { date: key, weekday, surah: null };
     if (date < position.startOn) continue;
 
-    const isWird = rules.wirdDays.includes(weekday);
+    const paused = rules.wirdDays.includes(weekday) && Boolean(pauseOn(rules.pauses, date));
+    const isWird = isWirdDate(rules, date);
     if (date < today || (date.getTime() === today.getTime() && doneToday)) {
       const done = logged.get(key) ?? [];
       const state: DayState = done.length > 0 || !isWird ? 'done' : 'missed';
-      days.push({ ...base, kind: isWird || done.length > 0 ? 'memorize' : 'review', units: done, state });
+      days.push({ ...base, kind: isWird || done.length > 0 ? 'memorize' : paused ? 'paused' : 'review', units: done, state });
       continue;
     }
     const state: DayState = key === todayKey ? 'today' : 'upcoming';
+    if (paused) {
+      days.push({ ...base, kind: 'paused', units: [], state });
+      continue;
+    }
     if (!isWird || next >= steps.length) {
       days.push({ ...base, kind: 'review', units: [], state });
       continue;

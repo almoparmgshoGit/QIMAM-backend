@@ -18,6 +18,8 @@ export const featureSettingsSchema = z.strictObject({
   smartRecitation: z.boolean(),
   offlineRecitation: z.boolean(),
   encouragementEnabled: z.boolean(),
+  /** Whether students and their circle's teacher may write to each other in the app. Left out means on. */
+  teacherChat: z.boolean().optional(),
 });
 
 export const permissionSettingsSchema = z.strictObject({
@@ -285,7 +287,7 @@ const DEFAULTS: { [K in SettingKey]: SettingValue<K> } = {
   contact: { phone: null, whatsapp: null, email: null },
   supportGroups: { women: [], men: [] },
   gate: { tafsir: true, wrap: true, wrapCount: 5, exam: true, passScore: 7, examDelayDays: 14 },
-  features: { englishEnabled: true, smartRecitation: true, offlineRecitation: true, encouragementEnabled: true },
+  features: { englishEnabled: true, smartRecitation: true, offlineRecitation: true, encouragementEnabled: true, teacherChat: true },
   permissions: { openRecord: true, editTemplates: true },
   admission: { required: true, scheduling: 'SUPERVISOR' },
   enrollment: { open: true, message: null },

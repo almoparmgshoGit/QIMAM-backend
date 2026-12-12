@@ -20,6 +20,7 @@ import { StorageModule } from './storage/storage.module.js';
 import { SupervisorModule } from './supervisor/supervisor.module.js';
 import { SupportModule } from './support/support.module.js';
 import { TeacherModule } from './teacher/teacher.module.js';
+import { TeacherChatModule } from './chat/teacher-chat.module.js';
 import { UsersModule } from './users/users.module.js';
 
 @Module({
@@ -40,6 +41,7 @@ import { UsersModule } from './users/users.module.js';
     BadgesModule,
     CertificatesModule,
     SupportModule,
+    TeacherChatModule,
     LessonsModule,
   ],
   controllers: [AppController],

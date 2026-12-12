@@ -3,6 +3,7 @@ import type { StaffActor } from '../auth/staff.decorators.js';
 import { ApiError } from '../common/api-error.js';
 import { studentCircleRecitation } from '../common/circle-recitation.js';
 import { circleConsolidationDays, consolidationDaysFor, consolidationHoldFor } from './consolidation.js';
+import { pausesFor } from './plan-pause.js';
 import { riyadhDate } from '../common/staff-api.js';
 import { findSurah } from '../common/surahs.js';
 import type { Prisma } from '../generated/prisma/client.js';
@@ -26,6 +27,8 @@ import {
   sessionsOf,
   stepOptions,
   type PlanProgress,
+  type PauseRange,
+  pauseOn,
   type PlanRules,
   type PlanUnit,
   resumeIndexAfter,
@@ -278,7 +281,7 @@ export class PlanService {
     const result = new Map<string, PlanSummary>(studentIds.map((id) => [id, NO_PLAN]));
     if (studentIds.length === 0) return result;
 
-    const [plans, pending, passed, circleDays] = await Promise.all([
+    const [plans, pending, passed, circleDays, pauses] = await Promise.all([
       this.prisma.studentPlan.findMany({
         where: { studentId: { in: studentIds } },
         include: { template: { select: { dailyUnit: true, dailyAyahs: true, wirdDays: true, consolidationDays: true } } },
@@ -293,13 +296,14 @@ export class PlanService {
         _count: true,
       }),
       circleConsolidationDays(this.prisma, studentIds),
+      pausesFor(this.prisma, studentIds),
     ]);
     const pendingBy = new Map(pending.map((gate) => [gate.studentId, gate]));
     const passedBy = new Map(passed.map((row) => [row.studentId, row._count]));
     const today = riyadhDate();
 
     for (const plan of plans) {
-      const rules = this.rulesOf(plan.template, circleDays.get(plan.studentId));
+      const rules = this.rulesOf(plan.template, circleDays.get(plan.studentId), pauses.get(plan.studentId));
       if (!rules) continue;
       const units = this.unitsOf(rules, plan);
       const gate = pendingBy.get(plan.studentId);
@@ -378,6 +382,7 @@ export class PlanService {
     const plan = await this.prisma.studentPlan.findUnique({ where: { id: planId }, select: { startOn: true } });
     if (plan && plan.startOn > riyadhDate()) throw new ApiError(409, 'plan_not_started');
     const wird = await this.todayWird(planId);
+    if (wird.paused) throw new ApiError(409, 'plan_paused');
     if (wird.hold) throw new ApiError(409, 'consolidation_pending');
     if (wird.doneUnit !== null) throw new ApiError(409, 'wird_done_today');
   }
@@ -387,7 +392,7 @@ export class PlanService {
    * `hold` is the surah whose consolidation keeps the next one closed today: once she finishes a surah nothing new
    * opens, even with portions still owed, until its consolidation days are over.
    */
-  async todayWird(planId: string): Promise<{ doneUnit: number | null; total: number; done: number; hold: ConsolidationHold | null }> {
+  async todayWird(planId: string): Promise<{ doneUnit: number | null; total: number; done: number; hold: ConsolidationHold | null; paused?: boolean }> {
     const today = riyadhDate();
     const [plan, logs] = await Promise.all([
       this.prisma.studentPlan.findUnique({
@@ -400,6 +405,8 @@ export class PlanService {
     const own = logs.find(({ source }) => source === 'STUDENT');
     if (!plan || !resolved) return { doneUnit: own?.unitIndex ?? null, total: logs.length, done: logs.length, hold: null };
     const { rules, hold } = resolved;
+    // A paused day has no wird: nothing new opens, and nothing carried over is owed until the pause ends.
+    if (pauseOn(rules.pauses, today)) return { doneUnit: own?.unitIndex ?? null, total: logs.length, done: logs.length, hold: null, paused: true };
     if (hold) return { doneUnit: own?.unitIndex ?? null, total: logs.length, done: logs.length, hold };
 
     const gate = await this.prisma.surahGate.findFirst({ where: { studentId: plan.studentId, status: 'PENDING' }, select: { openedOn: true } });
@@ -554,14 +561,26 @@ export class PlanService {
     const settings = await this.settings.get('gate');
     const studentIds = [...new Set(gates.map((gate) => gate.studentId))];
     const surahs = [...new Set(gates.map((gate) => gate.surah))];
+    const memberships = await this.prisma.circleMembership.findMany({
+      where: { studentId: { in: studentIds }, leftAt: null },
+      select: { studentId: true, circleId: true },
+    });
+    const circleOf = new Map(memberships.map((item) => [item.studentId, item.circleId]));
+    const circleIds = [...new Set(memberships.map((item) => item.circleId))];
     const [plans, exceptions, tasks, completions, contents, reflections] = await Promise.all([
       this.prisma.studentPlan.findMany({
         where: { studentId: { in: studentIds } },
         select: { studentId: true, template: { select: { gateMode: true } } },
       }),
       this.prisma.gateException.findMany({
-        where: { studentId: { in: studentIds }, OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] },
-        select: { studentId: true, type: true, expiresAt: true },
+        // Her own exceptions, and those of the circle she is in now.
+        where: {
+          AND: [
+            { OR: [{ studentId: { in: studentIds } }, { circleId: { in: circleIds } }] },
+            { OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] },
+          ],
+        },
+        select: { studentId: true, circleId: true, type: true, expiresAt: true },
       }),
       this.prisma.tadabburTask.findMany({
         where: { surah: { in: surahs }, content: { published: true } },
@@ -585,7 +604,9 @@ export class PlanService {
       this.describeGate(gate, {
         settings,
         mode: plans.find((plan) => plan.studentId === gate.studentId)?.template.gateMode ?? 'ACTIVE',
-        exceptions: exceptions.filter((item) => item.studentId === gate.studentId),
+        exceptions: exceptions.filter(
+          (item) => item.studentId === gate.studentId || (item.circleId !== null && item.circleId === circleOf.get(gate.studentId)),
+        ),
         tasksTotal: tasks.filter((task) => task.surah === gate.surah).length,
         tasksDone: completions.filter((item) => item.studentId === gate.studentId && item.task.surah === gate.surah).length,
         content: contents.find((item) => item.surah === gate.surah) ?? null,
@@ -994,11 +1015,16 @@ export class PlanService {
     // Writing what they took from the surah is the heart of the gate, so it stands even before a lesson is published.
     const reflectionRequired = (full || relaxed) && (context.content?.journaling ?? true);
     const wrapRequired = full && context.settings.wrap && !active('SKIP_WRAP');
-    // A teacher-led gate is decided by the teacher's score, with no waiting period.
-    const examRequired = mode === 'TEACHER' || (full && context.settings.exam);
+    // A teacher-led gate is decided by the teacher's score, with no waiting period. SKIP_EXAM leaves only her approval.
+    const examRequired = (mode === 'TEACHER' || (full && context.settings.exam)) && !active('SKIP_EXAM');
 
     const today = riyadhDate();
-    const postponedTo = context.exceptions.find((item) => item.type === 'POSTPONE_EXAM')?.expiresAt ?? null;
+    // With both hers and her circle's, the later date holds.
+    const postponedTo =
+      context.exceptions
+        .filter((item) => item.type === 'POSTPONE_EXAM' && item.expiresAt)
+        .map((item) => item.expiresAt!)
+        .sort((a, b) => b.getTime() - a.getTime())[0] ?? null;
     const dueOn = mode === 'TEACHER' ? gate.openedOn : postponedTo && postponedTo > gate.testDueOn ? postponedTo : gate.testDueOn;
 
     const conditionsMet =
@@ -1034,19 +1060,24 @@ export class PlanService {
   private rulesOf(
     template: { dailyUnit: DailyUnit | null; dailyAyahs: number | null; wirdDays: number[]; consolidationDays: number },
     circleConsolidation?: number,
+    pauses: PauseRange[] = [],
   ): PlanRules | null {
     return template.dailyUnit
-      ? { dailyUnit: template.dailyUnit, dailyAyahs: template.dailyAyahs, wirdDays: template.wirdDays, consolidationDays: circleConsolidation ?? template.consolidationDays }
+      ? { dailyUnit: template.dailyUnit, dailyAyahs: template.dailyAyahs, wirdDays: template.wirdDays, consolidationDays: circleConsolidation ?? template.consolidationDays, pauses }
       : null;
   }
 
-  /** A student's rules, her circle's consolidation days included. */
+  /** A student's rules, her circle's consolidation days and the pauses on her plan included. */
   private async studentRulesOf(
     studentId: string,
     template: { dailyUnit: DailyUnit | null; dailyAyahs: number | null; wirdDays: number[]; consolidationDays: number },
   ): Promise<PlanRules | null> {
     if (!template.dailyUnit) return null;
-    return this.rulesOf(template, await consolidationDaysFor(this.prisma, studentId, template.consolidationDays));
+    const [days, pauses] = await Promise.all([
+      consolidationDaysFor(this.prisma, studentId, template.consolidationDays),
+      pausesFor(this.prisma, [studentId]),
+    ]);
+    return this.rulesOf(template, days, pauses.get(studentId));
   }
 
   /** Whether the surah she finished last still holds the next one back today, by her track's and circle's rules. */

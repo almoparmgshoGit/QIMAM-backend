@@ -1,5 +1,5 @@
 import type { PrismaService } from '../prisma/prisma.service.js';
-import { consolidationHold, type ConsolidationEnd, type ConsolidationHold, type PlanUnit } from './plan-engine.js';
+import { consolidationHold, type ConsolidationEnd, type ConsolidationHold, type PauseRange, type PlanUnit } from './plan-engine.js';
 
 // The consolidation and tafsir days after each surah. A track sets them, and a circle may set its own in their
 // place, so some circles of a track have them and others don't.
@@ -27,7 +27,7 @@ export async function consolidationHoldFor(
   prisma: PrismaService,
   plan: { id: string; studentId: string; completedUnits: number },
   units: PlanUnit[],
-  rules: { wirdDays: number[]; consolidationDays: number },
+  rules: { wirdDays: number[]; consolidationDays: number; pauses?: PauseRange[] },
   end: ConsolidationEnd,
   today: Date,
 ): Promise<ConsolidationHold | null> {
@@ -53,5 +53,6 @@ export async function consolidationHoldFor(
     finishedOn,
     today,
     marked.map(({ doneOn }) => doneOn),
+    rules.pauses,
   );
 }

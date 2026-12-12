@@ -23,6 +23,7 @@ import { assertPdf, MAX_TRACK_FILES, TRACK_FILES_SELECT, trackFilesOut, trackPla
 import { filePaths, StorageService } from '../storage/storage.service.js';
 import { landingImageUrl, MAX_LANDING_IMAGE_BYTES, newLandingImage } from '../program/landing-image.js';
 import { announcementStatus } from '../supervisor/supervisor-program.service.js';
+import { restDayTasksOf } from '../program/rest-tasks.js';
 import {
   dailyAmountIsValid,
   reviewRulesAreValid,
@@ -43,6 +44,10 @@ const notFound = () => new ApiError(404, 'not_found');
 /** A new step gets an id no earlier step used, so a student's finished steps never attach to it. */
 const withStepIds = (steps: NonNullable<UpdateTrackDto['wirdSteps']>) =>
   steps.map((step) => ({ ...step, id: step.id ?? randomInt(1_000, 2_000_000_000) }));
+
+/** A new rest-day task gets an id no earlier task used, so what students ticked never attaches to it. */
+const withTaskIds = (tasks: NonNullable<UpdateTrackDto['restDayTasks']>) =>
+  tasks.map((task) => ({ ...task, id: task.id ?? randomInt(1_000, 2_000_000_000) }));
 
 /** The months the report's growth chart shows, ending with the current one. */
 const GROWTH_MONTHS = 6;
@@ -91,6 +96,7 @@ export class AdminCurriculumService {
         /** The day plans on the track begin, as YYYY-MM-DD. Null begins each on acceptance. */
         planStartsOn: planStartsOn?.toISOString().slice(0, 10) ?? null,
         wirdSteps: track.wirdSteps ?? DEFAULT_WIRD_STEPS,
+        restDayTasks: restDayTasksOf(track.restDayTasks),
         reviewPassScore: reviewPassScore === null ? null : Number(reviewPassScore),
         scopeLabel: track.kind !== 'CORRECTION' ? scopeLabel(track.memorizationOrder, track.juzFrom, track.juzTo, track.selectedSurahs, track.startSurah) : null,
         reviewDays: [0, 1, 2, 3, 4, 5, 6].filter((day) => !track.wirdDays.includes(day)),
@@ -146,7 +152,7 @@ export class AdminCurriculumService {
     const track = await this.prisma.trackTemplate.create({
       data:
         dto.kind !== 'CORRECTION'
-          ? { ...dto, wirdSteps: dto.wirdSteps && withStepIds(dto.wirdSteps), code: randomId(), surahOrder: surahOrderFor(dto.memorizationOrder, dto.selectedSurahs, dto.startSurah), gateMode: 'ACTIVE' }
+          ? { ...dto, wirdSteps: dto.wirdSteps && withStepIds(dto.wirdSteps), restDayTasks: dto.restDayTasks && withTaskIds(dto.restDayTasks), code: randomId(), surahOrder: surahOrderFor(dto.memorizationOrder, dto.selectedSurahs, dto.startSurah), gateMode: 'ACTIVE' }
           : { ...dto, code: randomId(), surahOrder: [], wirdDays: [], gateMode: 'PAUSED' },
       select: { id: true },
     });
@@ -205,7 +211,7 @@ export class AdminCurriculumService {
       }
     }
 
-    const memorizationOnly = dto.dailyUnit ?? dto.dailyAyahs ?? dto.dailySessions ?? dto.wirdDays ?? dto.consolidationDays ?? dto.consolidationEnd ?? dto.wirdSteps ?? dto.recitationMode ?? dto.repeatTarget ?? dto.reviewTarget ?? dto.listenTarget ?? dto.encouragements ?? dto.memorizationOrder ?? dto.startSurah;
+    const memorizationOnly = dto.dailyUnit ?? dto.dailyAyahs ?? dto.dailySessions ?? dto.wirdDays ?? dto.consolidationDays ?? dto.consolidationEnd ?? dto.wirdSteps ?? dto.recitationMode ?? dto.repeatTarget ?? dto.reviewTarget ?? dto.listenTarget ?? dto.encouragements ?? dto.restDayTasks ?? dto.memorizationOrder ?? dto.startSurah;
     const correctionOnly = dto.focus ?? dto.sessionsPerWeek ?? dto.application;
     if (track.kind === 'CORRECTION' ? memorizationOnly !== undefined : correctionOnly !== undefined) {
       throw new ApiError(400, 'field_not_for_this_track');
@@ -243,6 +249,7 @@ export class AdminCurriculumService {
               ? {}
               : { startSurah: dto.startSurah ?? null, surahOrder: surahOrderFor(dto.memorizationOrder, dto.selectedSurahs, dto.startSurah ?? null) }),
             wirdSteps: dto.wirdSteps && withStepIds(dto.wirdSteps),
+            restDayTasks: dto.restDayTasks && withTaskIds(dto.restDayTasks),
           },
         });
         if (amountChanged) await this.plans.changeDailyUnit(id, from!, to!, tx);
@@ -334,19 +341,38 @@ export class AdminCurriculumService {
     const rows = await this.prisma.gateException.findMany({
       orderBy: { createdAt: 'desc' },
       take: 200,
-      select: { id: true, type: true, reason: true, expiresAt: true, student: { select: { id: true, fullName: true } } },
+      select: {
+        id: true,
+        type: true,
+        reason: true,
+        expiresAt: true,
+        student: { select: { id: true, fullName: true } },
+        circle: { select: { id: true, name: true } },
+      },
     });
-    return rows.map(({ student, ...row }) => ({ ...row, student: { id: student.id, name: student.fullName } }));
+    return rows.map(({ student, circle, ...row }) => ({
+      ...row,
+      student: student && { id: student.id, name: student.fullName },
+      circle,
+    }));
   }
 
+  /** For one student, or for every student currently in a circle, those who join later included. */
   async createException(admin: StaffActor, dto: CreateExceptionDto) {
-    const student = await this.prisma.user.findFirst({ where: { id: dto.studentId, role: 'STUDENT' }, select: { id: true } });
-    if (!student) throw notFound();
+    const found = dto.circleId
+      ? await this.prisma.circle.findFirst({ where: { id: dto.circleId, archivedAt: null }, select: { id: true } })
+      : await this.prisma.user.findFirst({ where: { id: dto.studentId, role: 'STUDENT' }, select: { id: true } });
+    if (!found) throw notFound();
     const row = await this.prisma.gateException.create({
       data: { ...dto, expiresAt: dto.expiresAt ? new Date(dto.expiresAt) : null, createdById: admin.id },
       select: { id: true },
     });
-    await this.audit.record(admin, 'gate.add_exception', { type: 'student', id: dto.studentId }, { type: dto.type });
+    await this.audit.record(
+      admin,
+      'gate.add_exception',
+      dto.circleId ? { type: 'circle', id: dto.circleId } : { type: 'student', id: dto.studentId! },
+      { type: dto.type },
+    );
     return row;
   }
 

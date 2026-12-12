@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module.js';
 import { SupervisorModule } from '../supervisor/supervisor.module.js';
 import { TeacherModule } from '../teacher/teacher.module.js';
+import { AdminPausesController, AdminPausesService } from './admin-pauses.js';
 import { AdminCurriculumController } from './admin-curriculum.controller.js';
 import { AdminCurriculumService } from './admin-curriculum.service.js';
 import { AdminRanksController } from './admin-ranks.controller.js';
@@ -15,7 +16,7 @@ import { AdminService } from './admin.service.js';
 
 @Module({
   imports: [AuthModule, SupervisorModule, TeacherModule],
-  controllers: [AdminCurriculumController, AdminController, AdminStaffController, AdminStudentsController, AdminRanksController],
-  providers: [AdminService, AdminCurriculumService, AdminStaffService, AdminStudentsService, AdminRanksService],
+  controllers: [AdminCurriculumController, AdminController, AdminStaffController, AdminStudentsController, AdminRanksController, AdminPausesController],
+  providers: [AdminService, AdminCurriculumService, AdminStaffService, AdminStudentsService, AdminRanksService, AdminPausesService],
 })
 export class AdminModule {}

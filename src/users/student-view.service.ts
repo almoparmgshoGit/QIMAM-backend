@@ -13,6 +13,7 @@ import {
   buildUnits,
   buildWeek,
   computeStreak,
+  isWirdDate,
   dailyUnitLabel,
   DAY_MS,
   firstOpenStep,
@@ -32,6 +33,8 @@ import {
   type PlanUnit,
 } from '../program/plan-engine.js';
 import { scopeLabel } from '../program/scope.js';
+import { currentPause } from '../program/plan-pause.js';
+import { restTasksOn } from '../program/rest-tasks.js';
 import { PlanService } from '../program/plan.service.js';
 import { landingImageId, registrationStopped, SettingsService } from '../program/settings.service.js';
 import { LANDING_IMAGE_TYPES, landingImageUrl } from '../program/landing-image.js';
@@ -207,7 +210,7 @@ export class StudentViewService {
       where: { studentId },
       include: {
         template: {
-          select: { id: true, planFileAt: true, files: TRACK_FILES_SELECT, name: true, dailyUnit: true, dailyAyahs: true, dailySessions: true, wirdDays: true, consolidationDays: true, consolidationEnd: true, wirdSteps: true, recitationMode: true, repeatTarget: true, reviewTarget: true, listenTarget: true, encouragements: true },
+          select: { id: true, planFileAt: true, files: TRACK_FILES_SELECT, name: true, restDayTasks: true, dailyUnit: true, dailyAyahs: true, dailySessions: true, wirdDays: true, consolidationDays: true, consolidationEnd: true, wirdSteps: true, recitationMode: true, repeatTarget: true, reviewTarget: true, listenTarget: true, encouragements: true },
         },
         logs: { orderBy: { doneOn: 'desc' }, take: 800, select: { doneOn: true, unitIndex: true } },
       },
@@ -284,11 +287,13 @@ export class StudentViewService {
     };
 
     const todayKey = iso(today);
-    const dayKinds = await this.prisma.dayCompletion.findMany({ where: { studentId, doneOn: today }, select: { kind: true } });
+    const dayKinds = await this.prisma.dayCompletion.findMany({ where: { studentId, doneOn: today }, select: { kind: true, taskIds: true } });
+    const pause = currentPause(rules.pauses as Parameters<typeof currentPause>[0], today);
+    const reviewDone = dayKinds.find(({ kind }) => kind === 'REVIEW');
     const weekStart = week[0].date;
     const logsThisWeek = plan.logs.filter(({ doneOn }) => iso(doneOn) >= weekStart);
     // Only the wird days since she began count toward the week.
-    const wirdThisWeek = week.filter((day) => rules.wirdDays.includes(day.weekday) && day.kind !== 'before_start');
+    const wirdThisWeek = week.filter((day) => rules.wirdDays.includes(day.weekday) && day.kind !== 'before_start' && day.kind !== 'paused');
 
     return {
       trackName: plan.template.name,
@@ -306,9 +311,26 @@ export class StudentViewService {
       passedSurahs: summary.passedSurahs,
       remainingDays: finish?.remainingDays ?? null,
       finishOn: finish?.finishOn ?? null,
-      streak: computeStreak(doneDates, rules.wirdDays, today),
+      streak: computeStreak(doneDates, rules.wirdDays, today, rules.pauses),
       weekdayName: DAY_NAMES[today.getUTCDay()],
-      isWirdDay: rules.wirdDays.includes(today.getUTCDay()),
+      isWirdDay: isWirdDate(rules, today),
+      /**
+       * The pause her plan is in today, such as a stage exam week: no wird opens and nothing is owed until it ends.
+       * Null on an ordinary day.
+       */
+      pause: pause ? { reason: pause.reason, startsOn: iso(pause.startsOn), endsOn: iso(pause.endsOn) } : null,
+      /**
+       * Today's tasks off the wird, such as Friday's and Saturday's, set by the administration for her track. Shown
+       * on the weekly review, each ticked with it. Empty on a wird day or when the track sets none.
+       */
+      restTasks: rules.wirdDays.includes(today.getUTCDay())
+        ? []
+        : restTasksOn(plan.template.restDayTasks, today.getUTCDay()).map(({ id, title, subtitle }) => ({
+            id,
+            title,
+            subtitle,
+            done: reviewDone?.taskIds.includes(id) ?? false,
+          })),
       next: next
         ? {
             label: unitLabel(next, rules.dailyUnit),
@@ -604,10 +626,18 @@ export class StudentViewService {
     return kind === 'REVIEW' ? { count: row.reviewCount, target: config.reviewTarget } : { count: row.listenCount, target: config.listenTarget };
   }
 
-  async completeDay(studentId: string, kind: 'REVIEW' | 'WRAP' | 'CONSOLIDATION', detail?: string): Promise<void> {
+  async completeDay(studentId: string, kind: 'REVIEW' | 'WRAP' | 'CONSOLIDATION', detail?: string, taskIds: number[] = []): Promise<void> {
     if (kind === 'REVIEW' && !detail) throw new ApiError(400, 'review_detail_required');
+    const today = riyadhDate();
+    let ticked: number[] = [];
+    if (kind === 'REVIEW' && taskIds.length > 0) {
+      // Only today's tasks of her own track are kept.
+      const plan = await this.prisma.studentPlan.findUnique({ where: { studentId }, select: { template: { select: { restDayTasks: true } } } });
+      const todays = new Set(restTasksOn(plan?.template.restDayTasks, today.getUTCDay()).map(({ id }) => id));
+      ticked = [...new Set(taskIds)].filter((id) => todays.has(id));
+    }
     await this.prisma.dayCompletion.createMany({
-      data: [{ studentId, doneOn: riyadhDate(), kind, detail }],
+      data: [{ studentId, doneOn: today, kind, detail, taskIds: ticked }],
       skipDuplicates: true,
     });
   }

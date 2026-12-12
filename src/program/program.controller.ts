@@ -25,6 +25,8 @@ const noticeSchema = z.strictObject({
   title: textField(160),
   body: textField(1000),
   studentIds: z.array(idSchema).min(1).max(200).optional(),
+  /** Without student ids: those waiting for the test, or the waitlist (the administration only). */
+  group: z.enum(['PENDING', 'WAITLISTED']).optional(),
 });
 
 const slotSchema = z.strictObject({ startsAt: z.iso.datetime({ offset: true }) });
@@ -38,8 +40,8 @@ export class AdmissionsController {
   constructor(private readonly admissions: AdmissionService) {}
 
   @Get()
-  list() {
-    return this.admissions.list();
+  list(@CurrentStaff() staff: StaffActor) {
+    return this.admissions.list(staff);
   }
 
   /** Tracks a student may be put on when accepted. */
@@ -111,6 +113,13 @@ export class AdmissionsController {
   @HttpCode(204)
   async end(@CurrentStaff() staff: StaffActor, @Param('id', { schema: idSchema }) id: string) {
     await this.admissions.hostEnd(staff, id);
+  }
+
+  /** Takes one student off the waitlist, to the test (or straight into her plan when no test is required). */
+  @Post(':id/release')
+  @HttpCode(200)
+  release(@CurrentStaff() staff: StaffActor, @Param('id', { schema: idSchema }) id: string) {
+    return this.admissions.release(staff, id);
   }
 
   @Post(':id/decision')

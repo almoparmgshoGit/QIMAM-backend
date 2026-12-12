@@ -301,6 +301,7 @@ enum GateExceptionType {
   SKIP_TAFSIR
   RELAXED_GATE
   POSTPONE_EXAM
+  SKIP_EXAM
 }
 
 enum TranslationStatus {
@@ -469,6 +470,10 @@ model User {
   supportTickets          SupportTicket[]            @relation("SupportRequester")
   supportAssigned         SupportTicket[]            @relation("SupportAssignee")
   supportMessages         SupportMessage[]           @relation("SupportMessageAuthor")
+  teacherChatsAsStudent   TeacherChat[]              @relation("TeacherChatStudent")
+  teacherChatsAsTeacher   TeacherChat[]              @relation("TeacherChatTeacher")
+  teacherChatMessages     TeacherChatMessage[]       @relation("TeacherChatMessageAuthor")
+  planPausesCreated       PlanPause[]                @relation("PlanPauseCreator")
   weekPlansUploaded       WeekPlanImage[]            @relation("WeekPlanUploader")
   lessonsGiven            TadabburLesson[]           @relation("LessonSheikh")
   lessonsCreated          TadabburLesson[]           @relation("LessonCreator")
@@ -616,46 +621,48 @@ model PushDevice {
 
 /// A supervisor's area, such as a region. It groups a supervisor's teachers and circles.
 model Circle {
-  id                String    @id @default(nanoid(32)) @db.VarChar(32)
-  name              String    @db.VarChar(80)
-  capacity          Int       @default(25) @db.SmallInt
+  id                String          @id @default(nanoid(32)) @db.VarChar(32)
+  name              String          @db.VarChar(80)
+  capacity          Int             @default(25) @db.SmallInt
   /// The track this circle presents. Null means no track is set.
-  trackTemplateId   String?   @map("track_template_id") @db.VarChar(32)
+  trackTemplateId   String?         @map("track_template_id") @db.VarChar(32)
   /// The month this circle was last honored, as YYYY-MM.
-  honoredMonth      String?   @map("honored_month") @db.VarChar(7)
+  honoredMonth      String?         @map("honored_month") @db.VarChar(7)
   /// Where the supervisor placed this circle on the distribution board. Null sorts last, oldest first.
   position          Int?
   /// حلقة إسماع: false leaves the session step out of its students' wird, as a track without recitation does,
   /// and the circle then takes no isma sessions, voice sessions or recordings.
-  hasRecitation     Boolean   @default(true) @map("has_recitation")
+  hasRecitation     Boolean         @default(true) @map("has_recitation")
   /// How its students recite, in place of their track's: LIVE, RECORDING or BOTH, never NONE, which hasRecitation
   /// false gives. Null follows the track. Only a circle with isma reads it.
   recitationMode    RecitationMode? @map("recitation_mode")
   /// The circle's own consolidation days after each surah, in place of its track's. Null follows the track; 0 has none.
-  consolidationDays Int?      @map("consolidation_days") @db.SmallInt
+  consolidationDays Int?            @map("consolidation_days") @db.SmallInt
   /// The day its students' plans begin, in place of its track's. A student's own date comes before it. Null follows the track.
-  planStartsOn      DateTime? @map("plan_starts_on") @db.Date
+  planStartsOn      DateTime?       @map("plan_starts_on") @db.Date
   /// RESTRICT: a teacher's circles must be reassigned before the account can be deleted.
-  teacherId         String?   @map("teacher_id") @db.VarChar(32)
-  archivedAt        DateTime? @map("archived_at") @db.Timestamptz
-  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz
-  updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamptz
+  teacherId         String?         @map("teacher_id") @db.VarChar(32)
+  archivedAt        DateTime?       @map("archived_at") @db.Timestamptz
+  createdAt         DateTime        @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt         DateTime        @updatedAt @map("updated_at") @db.Timestamptz
 
-  teacher       User?                 @relation("CircleTeacher", fields: [teacherId], references: [id], onDelete: Restrict)
-  trackTemplate TrackTemplate?        @relation(fields: [trackTemplateId], references: [id], onDelete: SetNull)
-  stageExams    StageExam[]
-  stageSessions StageExamSession[]
-  memberships   CircleMembership[]
-  tasks         Task[]
-  sessions      LiveSession[]
-  announcements Announcement[]
-  evaluations   Evaluation[]
-  certificates  IssuedCertificate[]
-  transfersFrom TransferRequest[]     @relation("TransferFrom")
-  transfersTo   TransferRequest[]     @relation("TransferTo")
-  trackChanges  TrackChangeRequest[]
-  recordings    RecitationRecording[]
-  weekPlans     WeekPlanImage[]
+  teacher        User?                 @relation("CircleTeacher", fields: [teacherId], references: [id], onDelete: Restrict)
+  trackTemplate  TrackTemplate?        @relation(fields: [trackTemplateId], references: [id], onDelete: SetNull)
+  stageExams     StageExam[]
+  stageSessions  StageExamSession[]
+  memberships    CircleMembership[]
+  tasks          Task[]
+  sessions       LiveSession[]
+  announcements  Announcement[]
+  evaluations    Evaluation[]
+  certificates   IssuedCertificate[]
+  transfersFrom  TransferRequest[]     @relation("TransferFrom")
+  transfersTo    TransferRequest[]     @relation("TransferTo")
+  trackChanges   TrackChangeRequest[]
+  recordings     RecitationRecording[]
+  weekPlans      WeekPlanImage[]
+  gateExceptions GateException[]
+  planPauses     PlanPause[]
 
   @@index([teacherId])
   @@map("circles")
@@ -1155,6 +1162,9 @@ model TrackTemplate {
   teacherWeekPlans  Boolean           @default(false) @map("teacher_week_plans")
   /// Whether the track takes new students. Closed, it shows as closed with a waitlist; its own students go on.
   enrollmentOpen    Boolean           @default(true) @map("enrollment_open")
+  /// The tasks of the days off the wird, such as Friday and Saturday, each on the week days it is set for:
+  /// [{ id, title, subtitle, days }]. The student ticks them on the review day. Null or empty keeps the review alone.
+  restDayTasks      Json?             @map("rest_day_tasks")
   createdAt         DateTime          @default(now()) @map("created_at") @db.Timestamptz
   updatedAt         DateTime          @updatedAt @map("updated_at") @db.Timestamptz
 
@@ -1170,6 +1180,7 @@ model TrackTemplate {
   reviewFrom      TrackTemplate[]       @relation("ReviewNextTrack")
   waitlist        TrackWaitlistEntry[]
   files           TrackFile[]
+  planPauses      PlanPause[]
 
   @@map("track_templates")
 }
@@ -1280,6 +1291,8 @@ model DayCompletion {
   kind      DayTaskKind
   /// For a weekly review: the surahs the student wrote.
   detail    String?     @db.VarChar(300)
+  /// For a weekly review: the ids of the track's rest-day tasks she ticked.
+  taskIds   Int[]       @default([]) @map("task_ids")
   createdAt DateTime    @default(now()) @map("created_at") @db.Timestamptz
 
   student User @relation(fields: [studentId], references: [id], onDelete: Cascade)
@@ -1380,9 +1393,11 @@ model TrackChangeRequest {
   @@map("track_change_requests")
 }
 
+/// Eases the gate for one student, or for every student currently in a circle. Exactly one of the two is set.
 model GateException {
   id          String            @id @default(nanoid(32)) @db.VarChar(32)
-  studentId   String            @map("student_id") @db.VarChar(32)
+  studentId   String?           @map("student_id") @db.VarChar(32)
+  circleId    String?           @map("circle_id") @db.VarChar(32)
   type        GateExceptionType
   reason      String            @db.VarChar(300)
   /// Null means permanent.
@@ -1390,10 +1405,12 @@ model GateException {
   createdById String?           @map("created_by_id") @db.VarChar(32)
   createdAt   DateTime          @default(now()) @map("created_at") @db.Timestamptz
 
-  student   User  @relation("ExceptionStudent", fields: [studentId], references: [id], onDelete: Cascade)
-  createdBy User? @relation("ExceptionCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  student   User?   @relation("ExceptionStudent", fields: [studentId], references: [id], onDelete: Cascade)
+  circle    Circle? @relation(fields: [circleId], references: [id], onDelete: Cascade)
+  createdBy User?   @relation("ExceptionCreator", fields: [createdById], references: [id], onDelete: SetNull)
 
   @@index([studentId])
+  @@index([circleId])
   @@map("gate_exceptions")
 }
 
@@ -1914,4 +1931,64 @@ model WeekPlanImage {
 
   @@unique([circleId, weekStart])
   @@map("week_plan_images")
+}
+
+/// Days the plan stops, such as a stage exam week or a holiday: no new memorization is due and none opens, and the
+/// days count neither as missed nor as late. For the whole program (no track and no circle), one track, or one circle.
+model PlanPause {
+  id          String         @id @default(nanoid(32)) @db.VarChar(32)
+  trackId     String?        @map("track_id") @db.VarChar(32)
+  circleId    String?        @map("circle_id") @db.VarChar(32)
+  /// Both days included, as Riyadh dates.
+  startsOn    DateTime       @map("starts_on") @db.Date
+  endsOn      DateTime       @map("ends_on") @db.Date
+  /// Shown to the students, such as «أسبوع الاختبار المرحلي».
+  reason      String         @db.VarChar(160)
+  createdById String?        @map("created_by_id") @db.VarChar(32)
+  createdAt   DateTime       @default(now()) @map("created_at") @db.Timestamptz
+
+  track     TrackTemplate? @relation(fields: [trackId], references: [id], onDelete: Cascade)
+  circle    Circle?        @relation(fields: [circleId], references: [id], onDelete: Cascade)
+  createdBy User?          @relation("PlanPauseCreator", fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([endsOn])
+  @@map("plan_pauses")
+}
+
+/// A student's conversation with her circle's teacher inside the app. One per student and teacher, so it stays
+/// when she moves circle and comes back.
+model TeacherChat {
+  id            String   @id @default(nanoid(32)) @db.VarChar(32)
+  studentId     String   @map("student_id") @db.VarChar(32)
+  teacherId     String   @map("teacher_id") @db.VarChar(32)
+  /// Messages the student hasn't read: the teacher's.
+  studentUnread Int      @default(0) @map("student_unread")
+  /// Messages the teacher hasn't read: the student's.
+  teacherUnread Int      @default(0) @map("teacher_unread")
+  lastMessageAt DateTime @default(now()) @map("last_message_at") @db.Timestamptz
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  student  User                 @relation("TeacherChatStudent", fields: [studentId], references: [id], onDelete: Cascade)
+  teacher  User                 @relation("TeacherChatTeacher", fields: [teacherId], references: [id], onDelete: Cascade)
+  messages TeacherChatMessage[]
+
+  @@unique([studentId, teacherId])
+  @@index([teacherId, lastMessageAt])
+  @@map("teacher_chats")
+}
+
+model TeacherChatMessage {
+  id          String   @id @default(nanoid(32)) @db.VarChar(32)
+  chatId      String   @map("chat_id") @db.VarChar(32)
+  /// Null once the author's account is deleted. fromTeacher still says which side wrote it.
+  authorId    String?  @map("author_id") @db.VarChar(32)
+  fromTeacher Boolean  @map("from_teacher")
+  body        String   @db.VarChar(2000)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  chat   TeacherChat @relation(fields: [chatId], references: [id], onDelete: Cascade)
+  author User?       @relation("TeacherChatMessageAuthor", fields: [authorId], references: [id], onDelete: SetNull)
+
+  @@index([chatId, createdAt])
+  @@map("teacher_chat_messages")
 }
