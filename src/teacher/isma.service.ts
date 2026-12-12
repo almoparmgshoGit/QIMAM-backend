@@ -74,6 +74,22 @@ export class IsmaService implements OnModuleInit {
     });
   }
 
+  /** Students now in the circle who have no turn yet, such as one added after the session began, go at the end. */
+  private async addLateMembers(sessionId: string, circleId: string): Promise<void> {
+    const missing = await this.prisma.circleMembership.findMany({
+      where: { circleId, leftAt: null, student: { status: 'ACTIVE', ismaTurns: { none: { sessionId } } } },
+      orderBy: [{ position: { sort: 'asc', nulls: 'last' } }, { joinedAt: 'asc' }],
+      select: { studentId: true },
+    });
+    if (missing.length === 0) return;
+    const last = await this.prisma.ismaTurn.aggregate({ where: { sessionId }, _max: { position: true } });
+    const start = last._max.position ?? 0;
+    await this.prisma.ismaTurn.createMany({
+      data: missing.map(({ studentId }, index) => ({ sessionId, studentId, position: start + index + 1 })),
+      skipDuplicates: true,
+    });
+  }
+
   /** The queue is the circle as it is when the session starts, in the order of its attendance sheet. */
   async openQueue(sessionId: string, circleId: string, title: string): Promise<void> {
     const members = await this.prisma.circleMembership.findMany({
@@ -115,6 +131,8 @@ export class IsmaService implements OnModuleInit {
   /** The teacher's whole view of the room: the queue, who is in it now, and what she recorded for each. */
   async room(teacher: StaffActor, sessionId: string) {
     const session = await this.ownSession(teacher, sessionId);
+    // A student who joined the circle after the session began is added at the end, so the whole circle is there.
+    if (session.status === 'IN_PROGRESS') await this.addLateMembers(sessionId, session.circleId);
     const [turns, evaluations] = await Promise.all([
       this.prisma.ismaTurn.findMany({
         where: { sessionId },
