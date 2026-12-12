@@ -270,7 +270,7 @@ export class StudentViewService {
               status: { in: ['SCHEDULED', 'IN_PROGRESS'] },
               scheduledAt: { gte: new Date(Date.now() - 3 * 60 * 60 * 1000), lt: plusDays(today, 2) },
             },
-            orderBy: [{ status: 'desc' }, { scheduledAt: 'asc' }],
+            orderBy: [{ status: 'desc' }, { startedAt: { sort: 'desc', nulls: 'last' } }, { scheduledAt: 'asc' }],
             select: { id: true, title: true, status: true, scheduledAt: true },
           })
         : null;

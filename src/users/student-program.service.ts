@@ -184,8 +184,9 @@ export class StudentProgramService {
           scheduledAt: { gte: new Date(now.getTime() - 3 * 60 * 60 * 1000) },
           OR: [{ studentId }, { circleId: membership.circleId, studentId: null }],
         },
-        // A session running now comes before an earlier one that was never started.
-        orderBy: [{ status: 'desc' }, { scheduledAt: 'asc' }],
+        // A session running now comes before one not started yet, and of two running, the one started last: an older
+        // one the teacher never ended doesn't hide the one she is in now.
+        orderBy: [{ status: 'desc' }, { startedAt: { sort: 'desc', nulls: 'last' } }, { scheduledAt: 'asc' }],
         select: {
           id: true,
           kind: true,
