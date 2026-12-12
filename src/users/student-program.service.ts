@@ -204,6 +204,14 @@ export class StudentProgramService {
       teacherId ? this.badgeService.showcaseOf([teacherId]).then((map) => map.get(teacherId) ?? null) : null,
     ]);
 
+    // In a running isma with a queue, a student of the circle who has no turn, such as one added after it began,
+    // takes the last place, so she can come in instead of being told she isn't in the order.
+    if (nextSession?.kind === 'ISMA' && nextSession.status === 'IN_PROGRESS' && nextSession.entryMode !== 'GROUP' && !nextSession.turns.some((turn) => turn.studentId === studentId)) {
+      const position = Math.max(0, ...nextSession.turns.map((turn) => turn.position)) + 1;
+      await this.prisma.ismaTurn.createMany({ data: [{ sessionId: nextSession.id, studentId, position }], skipDuplicates: true });
+      nextSession.turns.push({ studentId, position, status: 'WAITING' });
+    }
+
     return {
       name: membership.circle.name,
       teacherName: membership.circle.teacher?.fullName ?? null,
