@@ -45,6 +45,17 @@ interface Pair {
 /** What a tap needs: which notice it was, and the conversation it opens, if any. */
 const payloadData = (message: Omit<PushMessage, 'userId'>) => ({ notificationId: message.id, type: message.type, ...message.opens });
 
+/** True when version «1.0.1» is older than «1.1». Missing parts count as zero. */
+export function isOlderVersion(version: string, than: string): boolean {
+  const a = version.split('.').map(Number);
+  const b = than.split('.').map(Number);
+  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
+    const diff = (a[i] ?? 0) - (b[i] ?? 0);
+    if (diff !== 0) return diff < 0;
+  }
+  return false;
+}
+
 interface ExpoTicket {
   status: 'ok' | 'error';
   message?: string;
@@ -151,6 +162,35 @@ export class PushService implements OnModuleDestroy {
     });
   }
 
+  /** Any phone the app runs on, signed in or not, at each launch: so a notice about a new version reaches every phone. */
+  async registerAppDevice(pushToken: string, platform: 'IOS' | 'ANDROID', appVersion: string | null): Promise<void> {
+    await this.prisma.appDevice.upsert({
+      where: { pushToken },
+      create: { pushToken, platform, appVersion },
+      update: { platform, appVersion, lastSeenAt: new Date() },
+    });
+  }
+
+  /**
+   * One notice to every phone the app is on: those that reported themselves, signed in or not, and the students'
+   * phones signed in from older copies of the app. With `olderThan`, only phones on an older store build; a phone
+   * whose build is unknown gets it too. Gives how many phones it went to.
+   */
+  async broadcast(notice: { title: string; body: string; opens: string }, olderThan: string | null): Promise<number> {
+    const [reported, signedIn] = await Promise.all([
+      this.prisma.appDevice.findMany({ select: { pushToken: true, platform: true, appVersion: true } }),
+      this.prisma.pushDevice.findMany({ where: { platform: { not: 'WEB' } }, select: { pushToken: true, platform: true } }),
+    ]);
+    const phones = new Map<string, Device & { appVersion: string | null }>();
+    for (const { pushToken, platform } of signedIn) phones.set(pushToken, { pushToken, platform, webP256dh: null, webAuth: null, appVersion: null });
+    for (const { pushToken, platform, appVersion } of reported) phones.set(pushToken, { pushToken, platform, webP256dh: null, webAuth: null, appVersion });
+    const targets = [...phones.values()].filter(({ appVersion }) => !olderThan || !appVersion || isOlderVersion(appVersion, olderThan));
+    if (!this.enabled) return targets.length;
+    const message = { id: notice.opens, type: 'GENERAL' as const, title: notice.title, body: notice.body, opens: { opens: notice.opens, ticketId: '' } };
+    await this.send(targets.map((device) => ({ message, device })));
+    return targets.length;
+  }
+
   async deliver(messages: PushMessage[]): Promise<void> {
     if (!this.enabled || messages.length === 0) return;
     const devices = await this.prisma.pushDevice.findMany({
@@ -208,6 +248,7 @@ export class PushService implements OnModuleDestroy {
     await Promise.all([
       this.prisma.pushDevice.deleteMany({ where: { pushToken: { in: tokens } } }),
       this.prisma.supportGuestDevice.deleteMany({ where: { pushToken: { in: tokens } } }),
+      this.prisma.appDevice.deleteMany({ where: { pushToken: { in: tokens } } }),
     ]);
   }
 

@@ -1860,6 +1860,19 @@ model SupportMessage {
   @@map("support_messages")
 }
 
+/// Every phone the app runs on, signed in or not, so an «update the app» notice reaches all of them. Its version is
+/// the store build the phone runs, so a notice may go only to phones older than a given build.
+model AppDevice {
+  id         String       @id @default(nanoid(32)) @db.VarChar(32)
+  pushToken  String       @unique @map("push_token")
+  platform   PushPlatform
+  appVersion String?      @map("app_version") @db.VarChar(20)
+  createdAt  DateTime     @default(now()) @map("created_at") @db.Timestamptz
+  lastSeenAt DateTime     @default(now()) @map("last_seen_at") @db.Timestamptz
+
+  @@map("app_devices")
+}
+
 /// A guest's phone or browser, so support's replies reach it without an account. It follows the newest guest key on it.
 model SupportGuestDevice {
   id           String       @id @default(nanoid(32)) @db.VarChar(32)

@@ -90,7 +90,7 @@ export const liveSessionsSettingsSchema = z.strictObject({
   blockRecordingCircles: z.boolean(),
 });
 
-const appVersion = z.string().trim().regex(/^\d{1,3}(\.\d{1,3}){0,2}$/, 'not a version such as 1.2.0');
+export const appVersion = z.string().trim().regex(/^\d{1,3}(\.\d{1,3}){0,2}$/, 'not a version such as 1.2.0');
 const storeUrl = z.url({ protocol: /^https$/ }).max(300).nullable();
 
 /**
@@ -104,6 +104,8 @@ export const appUpdatesSettingsSchema = z.strictObject({
     apply: z.enum(['NEXT_LAUNCH', 'PROMPT', 'IMMEDIATE']),
   }),
   minVersion: appVersion.nullable(),
+  /** The newest store build. An older one is told, once each launch, that a new version is in the store, and may go on. */
+  latestVersion: appVersion.nullable().default(null),
   message: z.string().trim().max(300).nullable(),
   storeUrls: z.strictObject({ android: storeUrl, ios: storeUrl }),
 });
@@ -295,6 +297,7 @@ const DEFAULTS: { [K in SettingKey]: SettingValue<K> } = {
   appUpdates: {
     ota: { enabled: true, apply: 'PROMPT' },
     minVersion: null,
+    latestVersion: null,
     message: null,
     storeUrls: { android: 'https://play.google.com/store/apps/details?id=com.qimam.quran', ios: null },
   },

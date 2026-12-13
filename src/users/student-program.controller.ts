@@ -3,14 +3,20 @@ import type { Response } from 'express';
 import { z } from 'zod';
 import { type PinsDto, pinsSchema } from '../badges/badges.schemas.js';
 import { CurrentUserId } from '../auth/current-user.decorator.js';
+import { Throttle } from '@nestjs/throttler';
 import { Public } from '../auth/public.decorator.js';
+import { PushService } from '../program/push.service.js';
+import { appVersion, landingImageId } from '../program/settings.service.js';
+import { pushDeviceSchema } from './users.schemas.js';
 import { idSchema, textField } from '../common/staff-api.js';
 import { CircleVoiceService } from '../voice/circle-voice.service.js';
 import { VoiceService } from '../voice/voice.service.js';
 import { TrackChangeService } from '../program/track-change.service.js';
-import { landingImageId } from '../program/settings.service.js';
 import { StudentProgramService } from './student-program.service.js';
 import { StudentViewService } from './student-view.service.js';
+
+/** A phone with the app, signed in or not, and the store build it runs. */
+const appDeviceSchema = pushDeviceSchema.extend({ appVersion: appVersion.nullable().optional() });
 
 const surahParam = z.coerce.number().int().min(1).max(114);
 const skipRequestSchema = z.strictObject({
@@ -336,7 +342,17 @@ export class AppConfigController {
   constructor(
     private readonly program: StudentProgramService,
     private readonly view: StudentViewService,
+    private readonly push: PushService,
   ) {}
+
+  /** Every launch of the app, signed in or not, so an «update the app» notice reaches this phone. */
+  @Public()
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  @Post('app-devices')
+  @HttpCode(204)
+  async registerAppDevice(@Body({ schema: appDeviceSchema }) body: z.infer<typeof appDeviceSchema>) {
+    await this.push.registerAppDevice(body.pushToken, body.platform === 'ios' ? 'IOS' : 'ANDROID', body.appVersion ?? null);
+  }
 
   @Public()
   @Get('app-config')
