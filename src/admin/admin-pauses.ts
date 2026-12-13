@@ -19,6 +19,8 @@ export const createPauseSchema = z
     scope: z.enum(['ALL', 'TRACK', 'CIRCLE']),
     trackId: idSchema.optional(),
     circleId: idSchema.optional(),
+    /** Several circles at once, such as some circles of one track. Each gets its own pause. */
+    circleIds: z.array(idSchema).min(1).max(300).optional(),
     /** YYYY-MM-DD, both days included. */
     startsOn: z.iso.date(),
     endsOn: z.iso.date(),
@@ -27,7 +29,7 @@ export const createPauseSchema = z
     notify: z.boolean().default(true),
   })
   .refine((dto) => dto.scope !== 'TRACK' || dto.trackId, { message: 'a track pause needs its track', path: ['trackId'] })
-  .refine((dto) => dto.scope !== 'CIRCLE' || dto.circleId, { message: 'a circle pause needs its circle', path: ['circleId'] })
+  .refine((dto) => dto.scope !== 'CIRCLE' || dto.circleId || dto.circleIds?.length, { message: 'a circle pause needs its circle', path: ['circleId'] })
   .refine((dto) => dto.endsOn >= dto.startsOn, { message: 'the pause must end on or after its start', path: ['endsOn'] });
 export type CreatePauseDto = z.infer<typeof createPauseSchema>;
 
@@ -78,27 +80,36 @@ export class AdminPausesService {
     const endsOn = dateOf(dto.endsOn);
     if ((endsOn.getTime() - startsOn.getTime()) / DAY_MS + 1 > MAX_PAUSE_DAYS) throw new ApiError(400, 'pause_too_long');
     const trackId = dto.scope === 'TRACK' ? dto.trackId! : null;
-    const circleId = dto.scope === 'CIRCLE' ? dto.circleId! : null;
+    const circleIds = dto.scope === 'CIRCLE' ? [...new Set([...(dto.circleIds ?? []), ...(dto.circleId ? [dto.circleId] : [])])] : [];
     if (trackId && (await this.prisma.trackTemplate.count({ where: { id: trackId } })) === 0) throw new ApiError(404, 'not_found');
-    if (circleId && (await this.prisma.circle.count({ where: { id: circleId } })) === 0) throw new ApiError(404, 'not_found');
+    if (circleIds.length > 0 && (await this.prisma.circle.count({ where: { id: { in: circleIds } } })) !== circleIds.length) throw new ApiError(404, 'not_found');
 
-    const pause = await this.prisma.planPause.create({
-      data: { trackId, circleId, startsOn, endsOn, reason: dto.reason, createdById: admin.id },
+    // One pause per circle, so each can be removed on its own.
+    const targets: (string | null)[] = circleIds.length > 0 ? circleIds : [null];
+    const pauses = await this.prisma.planPause.createManyAndReturn({
+      data: targets.map((circleId) => ({ trackId, circleId, startsOn, endsOn, reason: dto.reason, createdById: admin.id })),
       select: { id: true },
     });
-    await this.audit.record(admin, 'plan_pause.create', { type: 'plan_pause', id: pause.id }, { scope: dto.scope, startsOn: dto.startsOn, endsOn: dto.endsOn });
+    const pause = pauses[0];
+    for (const { id } of pauses) {
+      await this.audit.record(admin, 'plan_pause.create', { type: 'plan_pause', id }, { scope: dto.scope, startsOn: dto.startsOn, endsOn: dto.endsOn });
+    }
 
     let notified = 0;
     if (dto.notify && endsOn >= riyadhDate()) {
-      const audience = trackId ? { type: 'TRACK' as const, trackTemplateId: trackId } : circleId ? { type: 'CIRCLE' as const, circleId } : { type: 'ALL' as const };
-      notified = await this.notifications.send(await this.notifications.resolve(audience), {
+      const recipients = trackId
+        ? await this.notifications.resolve({ type: 'TRACK', trackTemplateId: trackId })
+        : circleIds.length > 0
+          ? (await Promise.all(circleIds.map((circleId) => this.notifications.resolve({ type: 'CIRCLE', circleId })))).flat()
+          : await this.notifications.resolve({ type: 'ALL' });
+      notified = await this.notifications.send(recipients, {
         type: 'GENERAL',
         title: `إيقاف الخطة: ${dto.reason}`,
         body: `تتوقف الخطة من ${dto.startsOn} إلى ${dto.endsOn}، فلا ورد جديد في هذه الأيام ولا تُحسب تأخيرًا.`,
         dedupeKey: `plan-pause:${pause.id}`,
       });
     }
-    return { id: pause.id, notified };
+    return { id: pause.id, ids: pauses.map(({ id }) => id), notified };
   }
 
   async remove(admin: StaffActor, id: string): Promise<void> {
