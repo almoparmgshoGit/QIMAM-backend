@@ -345,11 +345,19 @@ export class AdminService {
     if (!track) throw new ApiError(409, 'track_closed');
     assertTrackFitsSection(track.recitationMode, dto.section);
     const original = { advanced: 'ADVANCED', steady: 'STEADY', stabilization: 'STABILIZATION' } as const;
+    const email = dto.email?.toLowerCase() ?? null;
+    // Her Google or Apple sign-in finds the account by this email, so it must be no one else's.
+    if (email && (await this.prisma.user.count({ where: { OR: [{ email }, { contactEmail: { equals: email, mode: 'insensitive' } }] } })) > 0) {
+      throw new ApiError(409, 'identity_taken');
+    }
     try {
       const student = await this.prisma.user.create({
         data: {
           fullName: dto.fullName,
-          phone: dto.phone,
+          phone: dto.phone ?? null,
+          contactEmail: email,
+          admissionStatus: dto.admission,
+          admissionDecidedAt: dto.admission === 'ACCEPTED' ? new Date() : null,
           country: dto.country,
           region: dto.region ?? null,
           city: dto.city ?? null,
@@ -359,7 +367,7 @@ export class AdminService {
         },
         select: { id: true },
       });
-      await this.audit.record(admin, 'student.create', { type: 'student', id: student.id });
+      await this.audit.record(admin, 'student.create', { type: 'student', id: student.id }, { admission: dto.admission, byEmail: Boolean(email) });
       return student;
     } catch (error) {
       if (isUniqueViolation(error)) throw new ApiError(409, 'identity_taken');

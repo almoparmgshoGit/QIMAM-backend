@@ -115,10 +115,11 @@ export class AuthService {
    * and a sign-up token to finish with.
    */
   private async socialSignIn(identity: SocialIdentity, name: string | null, authorizationCode?: string) {
-    const user = await this.prisma.user.findUnique({
-      where: accountOf(identity),
-      select: { ...SIGN_IN_SELECT, appleRefreshToken: true },
-    });
+    const user =
+      (await this.prisma.user.findUnique({
+        where: accountOf(identity),
+        select: { ...SIGN_IN_SELECT, appleRefreshToken: true },
+      })) ?? (await this.claimByEmail(identity));
     if (!user) {
       await this.assertRegistrationOpen();
       return {
@@ -135,6 +136,35 @@ export class AuthService {
       if (authorizationCode && !user.appleRefreshToken) await this.keepAppleLink(user.id, identity, authorizationCode);
     }
     return this.signIn(user);
+  }
+
+  /**
+   * A student the administration added by email, signing in with Google or Apple for the first time: the verified
+   * email finds her account, which keeps this Google or Apple account from then on. Only an account not yet linked to
+   * one of that provider, so no one takes an account that already signs in another way.
+   */
+  private async claimByEmail(identity: SocialIdentity) {
+    if (!identity.email) return null;
+    const candidates = await this.prisma.user.findMany({
+      where: {
+        role: 'STUDENT',
+        contactEmail: { equals: identity.email, mode: 'insensitive' },
+        ...(identity.provider === 'google' ? { googleSub: null } : { appleSub: null }),
+      },
+      select: { id: true },
+      take: 2,
+    });
+    // Two accounts on one email: neither is taken, and the administration sorts it out.
+    if (candidates.length !== 1) return null;
+    const claimed = await this.prisma.user.updateMany({
+      where: { id: candidates[0].id, ...(identity.provider === 'google' ? { googleSub: null } : { appleSub: null }) },
+      data: { ...accountOf(identity), ...(identity.picture && { avatarUrl: identity.picture }) },
+    });
+    if (claimed.count === 0) return null;
+    await this.prisma.auditLog.create({
+      data: { actorId: candidates[0].id, actorRole: 'STUDENT', action: 'auth.claim_by_email', targetType: 'user', targetId: candidates[0].id, metadata: { provider: identity.provider } },
+    });
+    return this.prisma.user.findUnique({ where: { id: candidates[0].id }, select: { ...SIGN_IN_SELECT, appleRefreshToken: true } });
   }
 
   /** Keeps what revoking the account's link to Apple needs. Best effort: sign-in never waits on it to succeed. */

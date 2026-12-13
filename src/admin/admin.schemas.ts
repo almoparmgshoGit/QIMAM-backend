@@ -99,16 +99,24 @@ export const listStudentsSchema = z.strictObject({
 });
 export type ListStudentsDto = z.infer<typeof listStudentsSchema>;
 
-export const createStudentSchema = z.strictObject({
-  fullName: textField(120),
-  phone: phoneField,
-  country: textField(80),
-  /** Given for a resident of Saudi Arabia. */
-  region: textField(80).nullable().optional(),
-  city: textField(80).nullable().optional(),
-  trackId: idSchema,
-  section,
-});
+/**
+ * A student the administration adds. She signs in with her phone number, or with Google or Apple on the email given
+ * here: the first such sign-in with that email takes this account. `admission`: tested and accepted, or on the waitlist.
+ */
+export const createStudentSchema = z
+  .strictObject({
+    fullName: textField(120),
+    phone: phoneField.nullable().optional(),
+    email: emailField.nullable().optional(),
+    country: textField(80),
+    /** Given for a resident of Saudi Arabia. */
+    region: textField(80).nullable().optional(),
+    city: textField(80).nullable().optional(),
+    trackId: idSchema,
+    section,
+    admission: z.enum(['ACCEPTED', 'WAITLISTED']).default('ACCEPTED'),
+  })
+  .refine((dto) => dto.phone || dto.email, { message: 'a phone number or an email', path: ['phone'] });
 export type CreateStudentDto = z.infer<typeof createStudentSchema>;
 
 /** A circle's own recitation. Never NONE: a circle without isma has hasRecitation false. */
