@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import type { StaffActor } from '../auth/staff.decorators.js';
 import { ApiError } from '../common/api-error.js';
+import { presentFromWork, WIRD_DONE_TITLE } from '../common/attendance-present.js';
 import { studentCircleRecitation } from '../common/circle-recitation.js';
 import { circleConsolidationDays, consolidationDaysFor, consolidationHoldFor } from './consolidation.js';
 import { pausesFor } from './plan-pause.js';
@@ -54,6 +55,8 @@ export interface PlanSummary extends PlanProgress {
   nextLabel: string | null;
   gateSurah: number | null;
   passedSurahs: number;
+  /** Portions due up to today, today's own included, that aren't done yet. Zero once today's wird is caught up. */
+  owedToday: number;
 }
 
 const NO_PLAN: PlanSummary = {
@@ -71,6 +74,7 @@ const NO_PLAN: PlanSummary = {
   nextLabel: null,
   gateSurah: null,
   passedSurahs: 0,
+  owedToday: 0,
 };
 
 const plusDays = (date: Date, days: number) => new Date(date.getTime() + days * DAY_MS);
@@ -316,6 +320,7 @@ export class PlanService {
       };
       const progress = computeProgress(units, rules, position, today);
       const next = units[plan.completedUnits] as PlanUnit | undefined;
+      const owedToday = plan.status === 'COMPLETED' ? 0 : Math.max(0, dueUnitsToday(units, rules, position, today) - plan.completedUnits);
 
       const status: StudentPlanStatus =
         plan.status === 'COMPLETED' && !gate ? 'completed' : gate ? 'awaiting_gate' : progress.behindUnits > 0 ? 'late' : 'regular';
@@ -328,6 +333,7 @@ export class PlanService {
         nextLabel: next ? unitLabel(next, rules.dailyUnit) : null,
         gateSurah: gate?.surah ?? null,
         passedSurahs: passedBy.get(plan.studentId) ?? 0,
+        owedToday,
       });
     }
     return result;
@@ -531,6 +537,29 @@ export class PlanService {
     }
     await this.stageExams.onProgress(studentId, units, index, index + 1, plan.template.stageExamMode);
     await this.awardEarnedBadges(studentId);
+    // Her own portion that finishes the day's wird makes her present for the day.
+    if (source === 'STUDENT' && (await this.ownWirdToday(plan.id)) !== null) await this.presentForWird(studentId);
+  }
+
+  /**
+   * Present for today because she finished the day's wird: every portion owed, or the day's review or consolidation.
+   * Only in a circle without isma, where finishing the wird is how she attends. In an isma circle, attendance comes
+   * from the session room and the teacher's sheet.
+   */
+  async presentForWird(studentId: string): Promise<void> {
+    const membership = await this.prisma.circleMembership.findFirst({
+      where: { studentId, leftAt: null, circle: { archivedAt: null } },
+      select: { circleId: true, circle: { select: { teacherId: true, hasRecitation: true } } },
+    });
+    if (!membership || membership.circle.hasRecitation) return;
+    const changed = await presentFromWork(this.prisma, {
+      studentId,
+      teacherId: membership.circle.teacherId,
+      circleId: membership.circleId,
+      day: riyadhDate(),
+      title: WIRD_DONE_TITLE,
+    });
+    if (changed) await this.notifications.checkAbsence(studentId);
   }
 
   /** A teacher's recitation counts as the work when it covers what comes next, and only then. */

@@ -49,8 +49,8 @@ export class TeacherProgramService {
       ...gate,
       studentName: gates[index].student.fullName,
       track: gates[index].student.trackTemplate?.name ?? null,
-      /** What the student wrote about the lesson for this surah. */
-      reflection: reflections.find((row) => row.studentId === gate.studentId && row.surah === gate.surah)?.body ?? null,
+      /** What the student wrote about the lesson for this surah. Apart from `reflection`, the gate's condition. */
+      reflectionText: reflections.find((row) => row.studentId === gate.studentId && row.surah === gate.surah)?.body ?? null,
     }));
   }
 

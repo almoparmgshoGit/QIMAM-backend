@@ -1,6 +1,7 @@
 import { Injectable, type OnModuleInit } from '@nestjs/common';
 import type { StaffActor } from '../auth/staff.decorators.js';
 import { ApiError } from '../common/api-error.js';
+import { presentFromWork, WIRD_DONE_TITLE } from '../common/attendance-present.js';
 import { attendanceWindow } from '../common/attendance-window.js';
 import { CIRCLE_LIVE_SELECT, circleTakesLiveRecitation, studentRecitation, studentTakesLiveRecitation } from '../common/circle-recitation.js';
 import { ATTENDANCE_DAY, attendanceRate, isUniqueViolation, pageArgs, riyadhDate, riyadhDayStart } from '../common/staff-api.js';
@@ -85,18 +86,8 @@ export class TeacherService implements OnModuleInit {
     });
     const studentIds = members.map(({ student }) => student.id);
 
-    // A student has recorded today's wird when a unit of the plan was done today, by her or through a recitation
-    // the teacher heard, or when she completed the day's review or consolidation. A skipped surah isn't a wird.
-    const today = riyadhDate();
-    const [wirdToday, daysToday] = await Promise.all([
-      this.prisma.wirdLog.findMany({
-        where: { doneOn: today, source: { in: ['STUDENT', 'TEACHER'] }, plan: { studentId: { in: studentIds } } },
-        select: { plan: { select: { studentId: true } } },
-      }),
-      this.prisma.dayCompletion.findMany({ where: { studentId: { in: studentIds }, doneOn: today }, select: { studentId: true } }),
-    ]);
-    const recorded = new Set([...wirdToday.map(({ plan }) => plan.studentId), ...daysToday.map(({ studentId }) => studentId)]);
     const summaries = await this.plans.summaries(studentIds);
+    const recorded = await this.wirdDoneToday(studentIds, summaries);
 
     const tasks = await this.listTasks(teacher, {});
     const nextSession = await this.prisma.liveSession.findFirst({
@@ -123,6 +114,8 @@ export class TeacherService implements OnModuleInit {
         name: student.fullName,
         track: student.trackTemplate?.name ?? null,
         recorded: recorded.has(student.id),
+        /** Portions still owed today, after one done today. The wird isn't finished until it is zero. */
+        owedToday: summaries.get(student.id)?.owedToday ?? 0,
         wird: summaries.get(student.id)?.nextLabel ?? null,
         delay: summaries.get(student.id)?.delay ?? null,
       })),
@@ -331,14 +324,18 @@ export class TeacherService implements OnModuleInit {
       select: { studentId: true, attendance: true, title: true, createdAt: true },
     });
     const markOf = new Map(marked.map((row) => [row.studentId, row]));
+    // Whether the wird is done is today's, while the sheet may still be the day a window past midnight opened on.
+    const wirdDone = await this.wirdDoneToday(members.map(({ student }) => student.id));
     return {
       date,
       window: { enabled: window.enabled, open: window.open, opensAt: window.opensAt, closesAt: window.closesAt },
-      circles: circles.map(({ id, name, liveRecitation }) => ({
+      circles: circles.map(({ id, name, liveRecitation, hasRecitation }) => ({
         id,
         name,
         /** Whether isma can be scheduled for it. */
         liveRecitation,
+        /** A circle without isma: a student is present once she finishes the day's wird, and the teacher marks the rest. */
+        attendanceByWird: !hasRecitation,
         students: members
           .filter(({ circleId }) => circleId === id)
           .map(({ student }) => {
@@ -348,6 +345,9 @@ export class TeacherService implements OnModuleInit {
               name: student.fullName,
               attendance: mark?.attendance ?? null,
               enteredAt: mark?.title === ENTERED_ROOM_TITLE ? mark.createdAt : null,
+              /** When the program marked her present for finishing the day's wird. */
+              wirdDoneAt: mark?.title === WIRD_DONE_TITLE ? mark.createdAt : null,
+              wirdDone: wirdDone.has(student.id),
             };
           }),
       })),
@@ -746,6 +746,31 @@ export class TeacherService implements OnModuleInit {
     );
   }
 
+  /**
+   * Who finished today's wird: a portion done today, herself or through a recitation the teacher heard, with nothing
+   * due up to today left. A missed day carries over, so one portion of several owed isn't the day's wird. Or the
+   * day's review or consolidation completed. A skipped surah or a surah's wrap isn't a wird.
+   */
+  private async wirdDoneToday(studentIds: string[], known?: Map<string, PlanSummary>): Promise<Set<string>> {
+    if (studentIds.length === 0) return new Set();
+    const today = riyadhDate();
+    const [wirdToday, daysToday, summaries] = await Promise.all([
+      this.prisma.wirdLog.findMany({
+        where: { doneOn: today, source: { in: ['STUDENT', 'TEACHER'] }, plan: { studentId: { in: studentIds } } },
+        select: { plan: { select: { studentId: true } } },
+      }),
+      this.prisma.dayCompletion.findMany({
+        where: { studentId: { in: studentIds }, doneOn: today, kind: { in: ['REVIEW', 'CONSOLIDATION'] } },
+        select: { studentId: true },
+      }),
+      known ?? this.plans.summaries(studentIds),
+    ]);
+    return new Set([
+      ...wirdToday.map(({ plan }) => plan.studentId).filter((id) => (summaries.get(id)?.owedToday ?? 0) === 0),
+      ...daysToday.map(({ studentId }) => studentId),
+    ]);
+  }
+
   /** The day's attendance of one student, from inside a session. It shows on the attendance sheet at once. */
   async markAttendance(teacher: StaffActor, studentId: string, circleId: string, attendance: AttendanceStatus, day: Date): Promise<void> {
     await this.attendanceUpsert(teacher.id, studentId, circleId, attendance, day);
@@ -878,11 +903,11 @@ export class TeacherService implements OnModuleInit {
     const surah = findSurah(dto.surah);
     if (!surah || dto.toAyah > surah.ayahCount) throw new ApiError(400, 'ayah_out_of_range');
 
-    // The recitation, and the day's attendance it implies, together. Attendance is counted from the day's
-    // record alone, so a recitation and the attendance sheet on the same day count once.
+    // Attendance is counted from the day's record alone, so a recitation and the attendance sheet on the same day
+    // count once. The sheet is where the teacher marks attendance: a recitation only makes the day present when it
+    // has no mark yet, or replaces an absence. An absence sent with it, from an older dashboard, is still written.
     const attendance = dto.attendance;
-    const [evaluation] = await this.prisma.$transaction([
-      this.prisma.evaluation.create({
+    const evaluation = await this.prisma.evaluation.create({
         data: {
           studentId,
           teacherId: teacher.id,
@@ -897,9 +922,9 @@ export class TeacherService implements OnModuleInit {
           segmentStatus: dto.segmentStatus,
           attendance,
         },
-      }),
-      ...(attendance ? [this.attendanceUpsert(teacher.id, studentId, circleId, attendance, day)] : []),
-    ]);
+      });
+    if (attendance === 'ABSENT') await this.attendanceUpsert(teacher.id, studentId, circleId, attendance, day);
+    else if (attendance) await presentFromWork(this.prisma, { studentId, teacherId: teacher.id, circleId, day, title: 'حضور' });
     await this.audit.record(
       teacher,
       'evaluation.create',

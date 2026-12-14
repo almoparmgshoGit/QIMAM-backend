@@ -65,6 +65,11 @@ const envSchema = z
     VAPID_PUBLIC_KEY: z.string().regex(/^[A-Za-z0-9_-]{80,100}$/).optional(),
     VAPID_PRIVATE_KEY: z.string().regex(/^[A-Za-z0-9_-]{40,50}$/).optional(),
     VAPID_SUBJECT: z.string().regex(/^(mailto:|https:\/\/)/).optional(),
+    /**
+     * Shared with the app's OTA publish script (qimam-app/scripts/publish-ota.mjs): once an update is published, it
+     * asks the API to tell the phones that will get it. Unset, that request is refused.
+     */
+    OTA_NOTIFY_SECRET: z.string().min(24).optional(),
     /** Needed only when "enhanced push security" is turned on for the project in Expo. */
     EXPO_ACCESS_TOKEN: z.string().min(10).optional(),
     /**

@@ -98,6 +98,8 @@ const storeUrl = z.url({ protocol: /^https$/ }).max(300).nullable();
  * store release), and how a downloaded one takes effect: at the next launch, after asking her, or at once.
  * `minVersion`: a store build below it shows only «update the app», with the store links. Null lets every build run.
  */
+const OTA_NOTICE_DEFAULT = { enabled: true, title: 'تحديث جديد لتطبيق قمم', body: 'وصلت تحسينات جديدة، اضغط لتحديث التطبيق الآن.' };
+
 export const appUpdatesSettingsSchema = z.strictObject({
   ota: z.strictObject({
     enabled: z.boolean(),
@@ -108,6 +110,17 @@ export const appUpdatesSettingsSchema = z.strictObject({
   latestVersion: appVersion.nullable().default(null),
   message: z.string().trim().max(300).nullable(),
   storeUrls: z.strictObject({ android: storeUrl, ios: storeUrl }),
+  /**
+   * The notification sent by itself when an OTA update is published, to the phones that will get it. A tap fetches
+   * the update and restarts the app.
+   */
+  otaNotice: z
+    .strictObject({
+      enabled: z.boolean(),
+      title: z.string().trim().min(1).max(80),
+      body: z.string().trim().min(1).max(300),
+    })
+    .default(OTA_NOTICE_DEFAULT),
 });
 
 const deduction = z.number().min(0).max(10);
@@ -300,6 +313,7 @@ const DEFAULTS: { [K in SettingKey]: SettingValue<K> } = {
     latestVersion: null,
     message: null,
     storeUrls: { android: 'https://play.google.com/store/apps/details?id=com.qimam.quran', ios: null },
+    otaNotice: OTA_NOTICE_DEFAULT,
   },
   attendance: { enabled: false, opensAt: '06:00', hours: 20 },
   liveSessions: { blockRecordingCircles: false },

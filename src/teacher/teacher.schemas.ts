@@ -10,7 +10,8 @@ const evaluationFields = {
   score: z.number().min(0).max(MAX_SCORE).nullable(),
   note: z.string().trim().max(1000).optional(),
   segmentStatus: z.enum(['NEEDS_REVIEW', 'MASTERED']).nullable(),
-  attendance: z.enum(['PRESENT', 'LATE', 'ABSENT']),
+  /** Attendance is marked on the sheet now. Dashboards before it sent one with every recitation. */
+  attendance: z.enum(['PRESENT', 'LATE', 'ABSENT']).default('PRESENT'),
 };
 
 type EvaluationShape = {

@@ -640,6 +640,8 @@ export class StudentViewService {
       data: [{ studentId, doneOn: today, kind, detail, taskIds: ticked }],
       skipDuplicates: true,
     });
+    // The day's review or consolidation is the day's wird, so it makes her present. A surah's wrap comes on top of it.
+    if (kind !== 'WRAP') await this.plans.presentForWird(studentId);
   }
 
   async saveReflection(studentId: string, surah: number, body: string): Promise<void> {

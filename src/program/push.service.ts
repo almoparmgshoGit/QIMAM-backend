@@ -176,7 +176,11 @@ export class PushService implements OnModuleDestroy {
    * phones signed in from older copies of the app. With `olderThan`, only phones on an older store build; a phone
    * whose build is unknown gets it too. Gives how many phones it went to.
    */
-  async broadcast(notice: { title: string; body: string; opens: string }, olderThan: string | null): Promise<number> {
+  async broadcast(
+    notice: { title: string; body: string; opens: string },
+    olderThan: string | null,
+    only?: { version: string; platform: 'IOS' | 'ANDROID' | null },
+  ): Promise<number> {
     const [reported, signedIn] = await Promise.all([
       this.prisma.appDevice.findMany({ select: { pushToken: true, platform: true, appVersion: true } }),
       this.prisma.pushDevice.findMany({ where: { platform: { not: 'WEB' } }, select: { pushToken: true, platform: true } }),
@@ -184,7 +188,10 @@ export class PushService implements OnModuleDestroy {
     const phones = new Map<string, Device & { appVersion: string | null }>();
     for (const { pushToken, platform } of signedIn) phones.set(pushToken, { pushToken, platform, webP256dh: null, webAuth: null, appVersion: null });
     for (const { pushToken, platform, appVersion } of reported) phones.set(pushToken, { pushToken, platform, webP256dh: null, webAuth: null, appVersion });
-    const targets = [...phones.values()].filter(({ appVersion }) => !olderThan || !appVersion || isOlderVersion(appVersion, olderThan));
+    // An OTA update reaches only the builds of its runtime version, so a phone of unknown build is left out of it.
+    const targets = only
+      ? [...phones.values()].filter(({ appVersion, platform }) => appVersion === only.version && (!only.platform || platform === only.platform))
+      : [...phones.values()].filter(({ appVersion }) => !olderThan || !appVersion || isOlderVersion(appVersion, olderThan));
     if (!this.enabled) return targets.length;
     const message = { id: notice.opens, type: 'GENERAL' as const, title: notice.title, body: notice.body, opens: { opens: notice.opens, ticketId: '' } };
     await this.send(targets.map((device) => ({ message, device })));
