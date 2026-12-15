@@ -13,6 +13,12 @@ import { isSupportKey, supportTicketOf, teacherChatOf } from '../common/support-
 const MAX_WRAP_COUNT = 100;
 
 /** What a student's own app reads and records. Every query is limited to the signed-in student. */
+/**
+ * The day's attendance row, named for the student by what it counts: the day's wird, or coming into the circle's
+ * room. Stored titles stay as they are, for the teacher's sheet.
+ */
+const attendanceTitle = (title: string) => (title === 'حضور بدخول الحلقة' ? 'حضور الحلقة' : 'حضور الورد');
+
 @Injectable()
 export class StudentProgramService {
   constructor(
@@ -176,7 +182,7 @@ export class StudentProgramService {
         where: { studentId },
         orderBy: { createdAt: 'desc' },
         take: 10,
-        select: { id: true, title: true, score: true, maxScore: true, comment: true, createdAt: true },
+        select: { id: true, title: true, score: true, maxScore: true, comment: true, createdAt: true, attendance: true, attendanceOn: true },
       }),
       this.prisma.liveSession.findFirst({
         where: {
@@ -244,8 +250,9 @@ export class StudentProgramService {
         ...task,
         done: completions.some(({ dueOn }) => task.recurrence !== 'DAILY' || dueOn.getTime() === today.getTime()),
       })),
-      evaluations: evaluations.map((row) => ({
+      evaluations: evaluations.map(({ attendanceOn, ...row }) => ({
         ...row,
+        title: attendanceOn ? attendanceTitle(row.title) : row.title,
         score: row.score === null ? null : Number(row.score),
         maxScore: Number(row.maxScore),
       })),
