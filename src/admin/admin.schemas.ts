@@ -10,6 +10,11 @@ const capacity = z.number().int().min(1).max(200);
 /** Men teach and supervise the men's section, and women the women's. */
 const section = z.enum(['WOMEN', 'MEN']);
 
+const correctionTracks = z
+  .array(idSchema)
+  .max(50)
+  .transform((ids) => [...new Set(ids)]);
+
 const emailField = z
   .email()
   .max(254)
@@ -29,6 +34,8 @@ export const createStaffSchema = z
     circleId: idSchema.optional(),
     /** An employee's rank. */
     rankId: idSchema.optional(),
+    /** A correction teacher's tracks. Any at all make her one, and open غرفة تصحيح التلاوة to her. */
+    correctionTrackIds: correctionTracks.optional(),
     /** Set by the administration, who hands it to the account holder. Without it a one-time setup link is issued instead. */
     password: passwordSchema.optional(),
   })
@@ -38,7 +45,11 @@ export const createStaffSchema = z
     path: ['rankId'],
   })
   .refine((value) => Boolean(value.email ?? value.phone), { message: 'an email or a phone number is required', path: ['email'] })
-  .refine((value) => !value.circleId || value.role === 'TEACHER', { message: 'only a teacher takes a circle', path: ['circleId'] });
+  .refine((value) => !value.circleId || value.role === 'TEACHER', { message: 'only a teacher takes a circle', path: ['circleId'] })
+  .refine((value) => !value.correctionTrackIds?.length || value.role === 'TEACHER', {
+    message: 'only a teacher corrects recitation',
+    path: ['correctionTrackIds'],
+  });
 export type CreateStaffDto = z.infer<typeof createStaffSchema>;
 
 /** The new password the administration sets. Without it the password is cleared and a setup link is issued. */
@@ -57,6 +68,8 @@ export const updateStaffSchema = z
     status: accountStatus.optional(),
     /** An employee's rank. Only an administrator changes it. */
     rankId: idSchema.optional(),
+    /** A teacher's correction tracks, all of them. Empty makes her no longer a correction teacher. */
+    correctionTrackIds: correctionTracks.optional(),
   })
   .refine((value) => Object.keys(value).length > 0, 'nothing to update');
 export type UpdateStaffDto = z.infer<typeof updateStaffSchema>;

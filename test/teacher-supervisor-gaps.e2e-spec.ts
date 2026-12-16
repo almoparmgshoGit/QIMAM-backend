@@ -86,7 +86,7 @@ describe('teacher and supervisor against the functional map', () => {
   it('counts a day once, whether attendance came from a recitation, the sheet, or both', async () => {
     const room = await classroom();
     await recite(room);
-    await room.teacher.client.post('/v1/teacher/attendance/sheet').send({ entries: [{ studentId: room.student.id, attendance: 'PRESENT' }] }).expect(204);
+    await room.teacher.client.post('/v1/teacher/attendance/sheet').send({ entries: [{ studentId: room.student.id, attendance: 'PRESENT' }] }).expect(200);
     await recite(room);
 
     expect(await t.prisma.evaluation.count({ where: { studentId: room.student.id, attendanceOn: { not: null } } })).toBe(1);

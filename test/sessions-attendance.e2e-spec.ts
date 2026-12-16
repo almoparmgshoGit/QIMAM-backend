@@ -2,7 +2,9 @@ import type { AddressInfo } from 'node:net';
 import argon2 from 'argon2';
 import request from 'supertest';
 import { WebSocket } from 'ws';
+import { WIRD_DONE_TITLE } from '../src/common/attendance-present.js';
 import { randomId } from '../src/common/ids.js';
+import { riyadhDate } from '../src/common/staff-api.js';
 import { createTestApp, register, type TestApp, trackIdOf } from './helpers.js';
 
 const ORIGIN = 'http://localhost:3000';
@@ -159,8 +161,8 @@ describe('sessions, attendance, certificates', () => {
 
       const save = (attendance: string) =>
         room.teacher.client.post('/v1/teacher/attendance/sheet').send({ entries: [{ studentId: room.student.id, attendance }] });
-      await save('LATE').expect(204);
-      await save('EXCUSED').expect(204);
+      await save('LATE').expect(200);
+      await save('EXCUSED').expect(200);
       expect((await sheet()).circles[0].students[0].attendance).toBe('EXCUSED');
       expect(await t.prisma.evaluation.count({ where: { studentId: room.student.id, title: 'حضور' } })).toBe(1);
 
@@ -170,6 +172,27 @@ describe('sessions, attendance, certificates', () => {
 
       const circle = (await t.http().get('/v1/me/circle').set(bearer(room.student.accessToken)).expect(200)).body as { todayAttendance: string };
       expect(circle.todayAttendance).toBe('PRESENT');
+    });
+
+    it('keeps a present she earned after the teacher\'s page loaded, unless the teacher saw it', async () => {
+      const room = await classroom();
+      const studentId = room.student.id;
+      const { circleId } = (await t.prisma.circleMembership.findFirstOrThrow({ where: { studentId, leftAt: null } }));
+      await t.prisma.evaluation.create({
+        data: { studentId, circleId, title: WIRD_DONE_TITLE, attendance: 'PRESENT', attendanceOn: riyadhDate() },
+      });
+      const save = (entry: Record<string, unknown>) =>
+        room.teacher.client.post('/v1/teacher/attendance/sheet').send({ entries: [{ studentId, attendance: 'ABSENT', ...entry }] }).expect(200);
+      const today = () => t.prisma.evaluation.findFirstOrThrow({ where: { studentId, attendanceOn: riyadhDate() } });
+
+      // The page showed her unmarked, and an older page says nothing: either way the wird's present stays.
+      expect((await save({ seen: null })).body).toEqual({ kept: [studentId] });
+      expect((await save({})).body).toEqual({ kept: [studentId] });
+      expect((await today()).attendance).toBe('PRESENT');
+
+      // The teacher saw her present and still chose absent: that is hers to decide.
+      expect((await save({ seen: 'PRESENT' })).body).toEqual({ kept: [] });
+      expect((await today()).attendance).toBe('ABSENT');
     });
 
     it('saves nothing when any student is outside the teacher\'s circles', async () => {
@@ -203,7 +226,7 @@ describe('sessions, attendance, certificates', () => {
 
         await admin.put('/v1/admin/settings/attendance').send({ enabled: true, opensAt: riyadhTime(-1), hours: 3 }).expect(204);
         expect(await window()).toMatchObject({ enabled: true, open: true });
-        await room.teacher.client.post('/v1/teacher/attendance/sheet').send({ entries }).expect(204);
+        await room.teacher.client.post('/v1/teacher/attendance/sheet').send({ entries }).expect(200);
         await admin.put('/v1/admin/settings/attendance').send({ enabled: true, opensAt: '6:00', hours: 20 }).expect(400);
       } finally {
         await admin.put('/v1/admin/settings/attendance').send({ enabled: false, opensAt: '06:00', hours: 20 }).expect(204);

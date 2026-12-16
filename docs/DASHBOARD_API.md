@@ -258,7 +258,7 @@
 | `POST /teacher/recitations` | `{ studentId, surah, fromAyah, toAyah, score, note?, segmentStatus, attendance }` |
 | `POST /teacher/attendance` | `{ studentId, attendance }` بلا تسميع، و`attendance`: `PRESENT` أو `LATE` أو `ABSENT` أو `EXCUSED`. إعادة الحفظ في اليوم نفسه تصحّح السجل |
 | `GET /teacher/attendance` | كشف اليوم: `date` و`circles` ولكل حلقة `students` مع `attendance` أو `null` |
-| `POST /teacher/attendance/sheet` | `{ entries: [{ studentId, attendance }] }` يُحفظ كله أو لا شيء منه |
+| `POST /teacher/attendance/sheet` | `{ entries: [{ studentId, attendance, seen? }] }` و`seen` ما عرضه الكشف لها (أو `null`). يُحفظ كله أو لا شيء منه، إلا من تغيّر يومها بعد فتح الصفحة فيبقى كما هو ويُعاد في `{ kept: [studentId] }` |
 | `GET /teacher/tasks?status` | `status`: `ongoing` أو `overdue` أو `done`، مع `completed` و`total` |
 | `POST /teacher/tasks` | `{ title, description?, studentId?, circleId?, recurrence, dueAt?, deadlineMinutes? }` |
 | `DELETE /teacher/tasks/:id` | أرشفة |
@@ -279,6 +279,12 @@
 | `POST /teacher/sessions/:id/isma/turns/:turnId/marks` | `{ kind: 'MISTAKE' \| 'WARNING' }`. و`PATCH /isma/marks/:markId` `{ note }`، و`DELETE /isma/marks/:markId` |
 | `PUT /teacher/sessions/:id/isma/turns/:turnId/attendance` | `{ attendance }` ويُكتب في كشف حضور اليوم فورًا |
 | `POST /teacher/sessions/:id/isma/turns/:turnId/evaluation` | حقول تقييم الجلسة نفسها، أثناء الجلسة. مرة واحدة لكل طالبة في الجلسة |
+| `GET /teacher/correction/scope` | لمعلمة التصحيح فقط (غيرها `not_correction_teacher`): `{ tracks, circles, students }` من مساراتها، والحلقات هي حلقات طالبات المسار أيًّا كان مسار الحلقة |
+| `POST /teacher/correction/sessions` | `{ title, scheduledAt, trackId, mode, audience, circleIds?, studentIds? }`. `mode`: `GROUP` بلا طابور، و`STUDENT_QUEUE` طابور طالبات، و`CIRCLE_QUEUE` طابور حلقات، و`SINGLE` طالبة واحدة في غرفة فردية (`audience: 'STUDENTS'` وطالبة واحدة). `audience`: `TRACK` أو `CIRCLES` أو `STUDENTS`. الأكواد: `not_correction_track` و`correction_no_students` و`student_not_in_track` و`correction_no_circles`. المسار والحلقات يُحدَّثان عند البدء بمن انضم بعد الجدولة. لا تؤثر في الخطة ولا في كشف الحضور. إنشاء `CORRECTION` من `POST /teacher/sessions` صار لمعلمة التصحيح وحدها |
+| `POST /teacher/correction/sessions/:id/participants` | `{ circleIds?, studentIds? }` قبل الجلسة أو أثناءها، ويُضافون آخر الطابور. يعيد `{ added }` |
+| `GET /teacher/correction/sessions/:id/room` | `{ mode, audience, track, turns, circles }`: لكل طالبة `position` و`status` و`circle` و`online`، ولكل حلقة `position` و`status` و`students` و`online` |
+| `PUT /teacher/correction/sessions/:id/order` و`/circle-order` | `{ ids }` الترتيب الكامل لطابور الطالبات أو الحلقات |
+| `POST /teacher/correction/sessions/:id/turns/:turnId/activate` و`/finish` | دور طالبة في `STUDENT_QUEUE`، و`/circles/:rowId/activate` و`/finish` لدور حلقة في `CIRCLE_QUEUE`. الخادم يفتح الميكروفون في غرفة LiveKit لصاحبة الدور فقط، ويضع على كل طالبة في الغرفة الخاصية `queue` (JSON: `mode` و`speaking` و`position` و`ahead` و`status`) |
 | `POST /teacher/sessions/:id/isma/notify` | `{ kind: 'TURN_REMINDER' \| 'CUSTOM', studentId?, title?, body? }`. التذكير يصل من ينتظر برقم دوره وكم بقي قبله وقت الإرسال، والمخصص يصل الجميع أو طالبة واحدة. يعيد `{ sent }` |
 | `GET /teacher/gates` | البوابات بانتظار القرار، بشروطها و`readyForDecision`، مع `reflection` وهو ما كتبته الطالبة عن الدرس |
 | `POST /teacher/gates/:id/approve` | `{ score }` أو `{ score: null }` إذا لم يكن الاختبار مطلوبًا |
@@ -342,8 +348,8 @@
 | المسار | الوظيفة |
 |---|---|
 | `GET /admin/staff?role&page&limit` | الموظفات |
-| `POST /admin/staff` | `{ fullName, email?, phone?, role, section, supervisorId?, circleId?, password? }`. `supervisorId` للمعلمة فقط: مشرفة نشطة من القسم نفسه (`unknown_supervisor` و`section_mismatch`). مع `password` تضبط الإدارة كلمة المرور ولا يصدر رابط (اللوحة ترسلها دائمًا)؛ بدونها يعيد `setupToken` يظهر مرة واحدة |
-| `PATCH /admin/staff/:id` | `{ fullName?, email?, phone?, role?, section?, status?, rankId? }`. تحويل مشرفة إلى معلمة يُرفض بـ`supervisor_has_teachers` ما دامت لها معلمات |
+| `POST /admin/staff` | `{ fullName, email?, phone?, role, section, supervisorId?, circleId?, correctionTrackIds?, password? }`. `correctionTrackIds` للمعلمة فقط: مسارات تصحيح التلاوة التي تُسند إليها، فتظهر لها غرفة تصحيح التلاوة (`track_not_found`). `supervisorId` للمعلمة فقط: مشرفة نشطة من القسم نفسه (`unknown_supervisor` و`section_mismatch`). مع `password` تضبط الإدارة كلمة المرور ولا يصدر رابط (اللوحة ترسلها دائمًا)؛ بدونها يعيد `setupToken` يظهر مرة واحدة |
+| `PATCH /admin/staff/:id` | `{ fullName?, email?, phone?, role?, section?, status?, rankId?, correctionTrackIds? }`. `correctionTrackIds` يستبدل مسارات التصحيح كلها، والقائمة الفارغة تلغيها (`only_teachers_correct` لغير المعلمة). تحويل مشرفة إلى معلمة يُرفض بـ`supervisor_has_teachers` ما دامت لها معلمات |
 | `POST /admin/staff/:id/reset-credentials` | `{ password? }`. ينهي الجلسات؛ مع `password` تُستبدل كلمة المرور بها، وبدونها تُمسح ويعيد `setupToken` جديدًا |
 | `GET /admin/circles` و`POST` | `{ name, teacherId?, capacity?, trackId }`. كل حلقة في القائمة معها `supervisor`: مشرفة معلمتها |
 | `GET /admin/students?search&country&trackId&section&status&page&limit` | الطالبات بأرقام مقنّعة. `status`: `active` أو `awaitingAssignment` أو `suspended` |

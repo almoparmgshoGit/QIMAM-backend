@@ -54,7 +54,7 @@ export class LiveKitService {
   async ticket(
     room: string,
     person: { id: string; name: string; role: RoomRole },
-    options: { open?: boolean } = {},
+    options: { open?: boolean; attributes?: Record<string, string> } = {},
   ): Promise<{ url: string; token: string }> {
     if (!this.url || !this.apiKey || !this.apiSecret) throw new ApiError(503, 'voice_rooms_unavailable');
     const host = person.role !== 'STUDENT' || options.open === true;
@@ -62,7 +62,7 @@ export class LiveKitService {
       identity: person.id,
       name: person.name,
       ttl: TICKET_TTL,
-      attributes: { role: person.role },
+      attributes: { ...options.attributes, role: person.role },
     });
     token.addGrant({
       room,
@@ -81,6 +81,14 @@ export class LiveKitService {
         attributes: { hand: '' },
       }),
     );
+  }
+
+  /**
+   * A correction queue's turn: whether she may speak now, and where she stands, as her `queue` attribute. Taking
+   * the right away unpublishes her microphone at once; giving it back lets her turn it on.
+   */
+  async setTurn(room: string, identity: string, speaking: boolean, queue: string): Promise<void> {
+    await this.call(() => this.rooms!.updateParticipant(room, identity, { permission: speaking ? SPEAKING : LISTENING, attributes: { queue } }));
   }
 
   async lowerHand(room: string, identity: string): Promise<void> {

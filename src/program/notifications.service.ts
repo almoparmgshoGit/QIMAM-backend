@@ -249,8 +249,11 @@ export class NotificationsService {
   }
 
   /** One student, or the whole circle for a session with no one student. */
-  private async sessionAudience(session: { studentId: string | null; circleId: string | null }): Promise<string[]> {
+  private async sessionAudience(session: { id: string; studentId: string | null; circleId: string | null }): Promise<string[]> {
     if (session.studentId) return [session.studentId];
+    // A correction teacher's session is for the students placed in it.
+    const turns = await this.prisma.correctionTurn.findMany({ where: { sessionId: session.id }, select: { studentId: true } });
+    if (turns.length > 0) return turns.map(({ studentId }) => studentId);
     return session.circleId ? this.resolve({ type: 'CIRCLE', circleId: session.circleId }) : [];
   }
 

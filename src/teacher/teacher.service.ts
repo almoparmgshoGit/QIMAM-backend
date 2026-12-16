@@ -15,6 +15,7 @@ import { NotificationsService } from '../program/notifications.service.js';
 import { SettingsService } from '../program/settings.service.js';
 import { CircleVoiceService } from '../voice/circle-voice.service.js';
 import { VoiceService } from '../voice/voice.service.js';
+import { CorrectionService } from './correction.service.js';
 import { IsmaService } from './isma.service.js';
 import type {
   AttendanceDto,
@@ -63,6 +64,7 @@ export class TeacherService implements OnModuleInit {
     private readonly voice: VoiceService,
     private readonly circleVoice: CircleVoiceService,
     private readonly isma: IsmaService,
+    private readonly correction: CorrectionService,
   ) {}
 
   onModuleInit(): void {
@@ -354,8 +356,12 @@ export class TeacherService implements OnModuleInit {
     };
   }
 
-  /** All or nothing, so a teacher never has to work out which part of a sheet was saved. Only while the attendance window is open. */
-  async saveAttendanceSheet(teacher: StaffActor, { entries }: AttendanceSheetDto): Promise<void> {
+  /**
+   * All or nothing, so a teacher never has to work out which part of a sheet was saved. Only while the attendance window
+   * is open. A student whose day changed since the teacher's page loaded keeps what she has now: she finished her wird
+   * or came into the room meanwhile, and "the rest are absent" on a page from before must not undo it. Returns those kept.
+   */
+  async saveAttendanceSheet(teacher: StaffActor, { entries }: AttendanceSheetDto): Promise<{ kept: string[] }> {
     const day = await this.openAttendanceDay();
     const members = await this.prisma.circleMembership.findMany({
       where: {
@@ -368,15 +374,30 @@ export class TeacherService implements OnModuleInit {
     const circleOf = new Map(members.map(({ studentId, circleId }) => [studentId, circleId]));
     if (entries.some(({ studentId }) => !circleOf.has(studentId))) throw notFound();
 
+    const current = await this.prisma.evaluation.findMany({
+      where: { studentId: { in: entries.map(({ studentId }) => studentId) }, attendanceOn: day },
+      select: { studentId: true, attendance: true, title: true },
+    });
+    const now = new Map(current.map((row) => [row.studentId, row]));
+    const changedSince = ({ studentId, attendance, seen }: AttendanceSheetDto['entries'][number]) => {
+      const row = now.get(studentId);
+      if (seen !== undefined) return (row?.attendance ?? null) !== seen;
+      // An older page doesn't say what it showed: an absence still never undoes what she did herself.
+      return attendance === 'ABSENT' && row?.attendance === 'PRESENT' && (row.title === WIRD_DONE_TITLE || row.title === ENTERED_ROOM_TITLE);
+    };
+    const kept = entries.filter(changedSince).map(({ studentId }) => studentId);
+    const written = entries.filter((entry) => !kept.includes(entry.studentId));
+
     await this.prisma.$transaction(
-      entries.map(({ studentId, attendance }) => this.attendanceUpsert(teacher.id, studentId, circleOf.get(studentId)!, attendance, day)),
+      written.map(({ studentId, attendance }) => this.attendanceUpsert(teacher.id, studentId, circleOf.get(studentId)!, attendance, day)),
     );
     await Promise.all(
-      entries.map(({ studentId, attendance }) =>
+      written.map(({ studentId, attendance }) =>
         this.audit.record(teacher, 'attendance.record', { type: 'student', id: studentId }, { attendance }),
       ),
     );
-    await Promise.all(entries.map(({ studentId }) => this.notifications.checkAbsence(studentId)));
+    await Promise.all(written.map(({ studentId }) => this.notifications.checkAbsence(studentId)));
+    return { kept };
   }
 
   async listRecitations(teacher: StaffActor, query: ListRecitationsDto) {
@@ -506,6 +527,8 @@ export class TeacherService implements OnModuleInit {
     const scheduledAt = new Date(dto.scheduledAt);
     if (scheduledAt.getTime() < Date.now() - SCHEDULE_GRACE_MS) throw new ApiError(400, 'scheduled_in_past');
 
+    // The correction room is for correction teachers only.
+    if (dto.kind === 'CORRECTION') await this.correction.teacherOrThrow(teacher);
     const { blockRecordingCircles } = await this.settings.get('liveSessions');
     const circleId = dto.studentId
       ? (await this.memberOrThrow(teacher.id, dto.studentId)).circleId
@@ -548,6 +571,8 @@ export class TeacherService implements OnModuleInit {
       where: { id },
       select: { id: true, title: true, studentId: true, circleId: true, kind: true },
     });
+    // A correction session of a whole track or of circles takes in who joined them since it was scheduled.
+    if (session.kind === 'CORRECTION') await this.correction.open(session.id);
     // An isma session tells each student her own place in the queue instead.
     if (session.kind === 'ISMA' && session.circleId) await this.isma.openQueue(session.id, session.circleId, session.title);
     else await this.notifications.sessionStarted(session);
@@ -564,6 +589,7 @@ export class TeacherService implements OnModuleInit {
       select: { kind: true, studentId: true, circleId: true, startedAt: true },
     });
     if (ended.kind === 'RECITATION' && ended.studentId) await this.plans.markSessionStep(ended.studentId, { kind: 'ENDED' });
+    if (ended.kind === 'CORRECTION') await this.correction.close(id);
     if (ended.kind === 'ISMA' && ended.circleId) {
       const { unmarkedPresent, recited } = await this.isma.close(id);
       const day = await this.attendanceDayAt(ended.startedAt ?? new Date());
@@ -821,9 +847,11 @@ export class TeacherService implements OnModuleInit {
     if (sessionId.includes(':')) return;
     const session = await this.prisma.liveSession.findUnique({
       where: { id: sessionId },
-      select: { status: true, teacherId: true, circleId: true, startedAt: true },
+      select: { status: true, teacherId: true, circleId: true, startedAt: true, trackTemplateId: true },
     });
     if (!session || session.status !== 'IN_PROGRESS' || !session.teacherId) return;
+    // A correction teacher's session is outside the circles' work, and their attendance sheets.
+    if (session.trackTemplateId) return;
     // Her circle with this teacher: the session's own circle when it has one.
     const membership = await this.prisma.circleMembership.findFirst({
       where: {
@@ -977,6 +1005,9 @@ const SESSION_INCLUDE = {
   student: { select: { id: true, fullName: true } },
   circle: { select: { id: true, name: true } },
   evaluations: { select: { id: true } },
+  trackTemplate: { select: { id: true, name: true } },
+  correctionCircles: { orderBy: { position: 'asc' }, select: { circle: { select: { id: true, name: true } } } },
+  _count: { select: { correctionTurns: true } },
 } as const;
 
 type SessionRow = {
@@ -994,6 +1025,11 @@ type SessionRow = {
   circle: { id: string; name: string } | null;
   entryMode: 'OPEN' | 'TURN' | 'GROUP' | null;
   evaluations: { id: string }[];
+  correctionMode: 'GROUP' | 'STUDENT_QUEUE' | 'CIRCLE_QUEUE' | 'SINGLE' | null;
+  correctionAudience: 'TRACK' | 'CIRCLES' | 'STUDENTS' | null;
+  trackTemplate: { id: string; name: string } | null;
+  correctionCircles: { circle: { id: string; name: string } }[];
+  _count: { correctionTurns: number };
 };
 
 function toSession(session: SessionRow) {
@@ -1014,6 +1050,14 @@ function toSession(session: SessionRow) {
     circle: session.circle,
     /** An isma session's: who may be in the room. */
     entryMode: session.entryMode,
+    /** A correction teacher's session: its track, who it is for, and how it runs. Null for any other. */
+    correction: session.correctionMode && {
+      mode: session.correctionMode,
+      audience: session.correctionAudience,
+      track: session.trackTemplate,
+      circles: session.correctionCircles.map(({ circle }) => circle),
+      students: session._count.correctionTurns,
+    },
   };
 }
 

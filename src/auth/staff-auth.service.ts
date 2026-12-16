@@ -207,6 +207,7 @@ export class StaffAuthService {
         section: true,
         supervisor: { select: { id: true, fullName: true } },
         taughtCircles: { where: { archivedAt: null }, select: { id: true, name: true } },
+        correctionTracks: { select: { trackTemplate: { select: { id: true, name: true } } } },
         rank: { select: { id: true, name: true, permissions: true, fullAccess: true } },
       },
     });
@@ -219,6 +220,8 @@ export class StaffAuthService {
       // A teacher's supervisor. Null for everyone else.
       supervisor: user.supervisor && { id: user.supervisor.id, name: user.supervisor.fullName },
       circles: user.taughtCircles,
+      // A correction teacher's tracks, which open غرفة تصحيح التلاوة to her. Empty for everyone else.
+      correctionTracks: user.correctionTracks.map(({ trackTemplate }) => trackTemplate),
       // The dashboard shows an employee only the sections their rank opens. The API checks each request itself.
       rank: user.rank
         ? {

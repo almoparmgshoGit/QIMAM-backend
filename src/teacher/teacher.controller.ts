@@ -102,9 +102,9 @@ export class TeacherController {
   }
 
   @Post('attendance/sheet')
-  @HttpCode(204)
-  async saveAttendanceSheet(@CurrentStaff() staff: StaffActor, @Body({ schema: attendanceSheetSchema }) body: AttendanceSheetDto) {
-    await this.teacher.saveAttendanceSheet(staff, body);
+  @HttpCode(200)
+  saveAttendanceSheet(@CurrentStaff() staff: StaffActor, @Body({ schema: attendanceSheetSchema }) body: AttendanceSheetDto) {
+    return this.teacher.saveAttendanceSheet(staff, body);
   }
 
   @Post('attendance')

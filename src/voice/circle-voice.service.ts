@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { ApiError } from '../common/api-error.js';
+import { correctionStateOf } from '../common/correction-queue.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import { LiveKitService } from '../lessons/livekit.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -49,14 +50,37 @@ export class CircleVoiceService {
     });
   }
 
-  /** For a student still in the circle the session is for. */
+  /** For a student still in the circle the session is for, or in a correction teacher's session. */
   async ticketForStudent(studentId: string, sessionId: string) {
     const session = await this.prisma.liveSession.findFirst({
-      where: { id: sessionId, ...GROUP_SESSION, circle: { memberships: { some: { studentId, leftAt: null } } } },
-      select: { status: true, kind: true },
+      where: {
+        id: sessionId,
+        ...GROUP_SESSION,
+        AND: [
+          {
+            OR: [
+              { circle: { memberships: { some: { studentId, leftAt: null } } } },
+              { kind: 'CORRECTION', correctionMode: { not: null }, correctionTurns: { some: { studentId } } },
+            ],
+          },
+        ],
+      },
+      select: { status: true, kind: true, correctionMode: true },
     });
     if (!session) throw new ApiError(404, 'not_found');
     if (session.status !== 'IN_PROGRESS') throw new ApiError(409, 'session_not_live');
+    // A correction teacher's session lets her speak only on her turn, or her circle's, and tells her where she stands.
+    if (session.kind === 'CORRECTION' && session.correctionMode) {
+      await this.prisma.correctionTurn.updateMany({ where: { sessionId, studentId, joinedAt: null }, data: { joinedAt: new Date() } });
+      const state = await this.correctionState(sessionId, studentId);
+      for (const listener of this.joinListeners) listener(sessionId, studentId);
+      const student = await this.prisma.user.findUniqueOrThrow({ where: { id: studentId }, select: { fullName: true } });
+      return this.livekit.ticket(
+        LiveKitService.circleRoomName(sessionId),
+        { id: studentId, name: student.fullName, role: 'STUDENT' },
+        { open: state?.speaking ?? false, attributes: { queue: JSON.stringify(state) } },
+      );
+    }
     // In an isma, coming in is what marks her present when the session ends, if the teacher marks nothing.
     if (session.kind === 'ISMA') {
       await this.prisma.ismaTurn.updateMany({ where: { sessionId, studentId, joinedAt: null }, data: { joinedAt: new Date() } });
@@ -76,6 +100,38 @@ export class CircleVoiceService {
       { id: studentId, name: student.fullName, role: 'STUDENT' },
       { open: true },
     );
+  }
+
+  /**
+   * After the queue of a correction session moved: each student in the room now may speak or not, and learns where
+   * she stands. One who left in the meantime is passed over.
+   */
+  async syncCorrection(sessionId: string): Promise<void> {
+    const room = LiveKitService.circleRoomName(sessionId);
+    const present = await this.livekit.studentsInRoom(room);
+    if (present.length === 0) return;
+    const { mode, turns, circles } = await this.correctionQueue(sessionId);
+    if (!mode) return;
+    await Promise.all(
+      present.map((studentId) => {
+        const state = correctionStateOf(mode, turns, circles, studentId);
+        return this.livekit.setTurn(room, studentId, state?.speaking ?? false, JSON.stringify(state)).catch(() => undefined);
+      }),
+    );
+  }
+
+  private async correctionState(sessionId: string, studentId: string) {
+    const { mode, turns, circles } = await this.correctionQueue(sessionId);
+    return mode ? correctionStateOf(mode, turns, circles, studentId) : null;
+  }
+
+  private async correctionQueue(sessionId: string) {
+    const [session, turns, circles] = await Promise.all([
+      this.prisma.liveSession.findUniqueOrThrow({ where: { id: sessionId }, select: { correctionMode: true } }),
+      this.prisma.correctionTurn.findMany({ where: { sessionId }, select: { studentId: true, circleId: true, position: true, status: true } }),
+      this.prisma.correctionCircle.findMany({ where: { sessionId }, select: { circleId: true, position: true, status: true } }),
+    ]);
+    return { mode: session.correctionMode, turns, circles };
   }
 
   /** She may turn it back on, as in any call. */

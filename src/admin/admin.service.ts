@@ -36,6 +36,7 @@ export const STAFF_SELECT = {
   section: true,
   supervisor: { select: { id: true, fullName: true } },
   rank: { select: { id: true, name: true } },
+  correctionTracks: { select: { trackTemplate: { select: { id: true, name: true } } } },
   createdAt: true,
   staffCredential: { select: { passwordHash: true } },
 } as const;
@@ -50,6 +51,7 @@ type StaffRow = {
   section: string;
   supervisor: { id: string; fullName: string } | null;
   rank: { id: string; name: string } | null;
+  correctionTracks: { trackTemplate: { id: string; name: string } }[];
   createdAt: Date;
   staffCredential: { passwordHash: string | null } | null;
 };
@@ -57,8 +59,10 @@ type StaffRow = {
 /** Lists show a masked number: enough to recognize it, and useless if the screen is seen or copied. */
 const maskPhone = (phone: string | null) => (phone ? `${phone.slice(0, 4)} ••• ••${phone.slice(-2)}` : null);
 
-export const toStaff = ({ staffCredential, fullName, supervisor, ...row }: StaffRow) => ({
+export const toStaff = ({ staffCredential, fullName, supervisor, correctionTracks, ...row }: StaffRow) => ({
   ...row,
+  /** A correction teacher's tracks. Empty for everyone else. */
+  correctionTracks: correctionTracks.map(({ trackTemplate }) => trackTemplate),
   name: fullName,
   supervisor: supervisor && { id: supervisor.id, name: supervisor.fullName },
   // Whether a password exists, never the hash.
@@ -134,11 +138,12 @@ export class AdminService {
    * The administration sets the password and hands it over with the sign-in page. Without one, the account has no
    * password until its owner sets one through the single-use link returned here.
    */
-  async createStaff(admin: StaffActor, { password, ...dto }: CreateStaffDto) {
+  async createStaff(admin: StaffActor, { password, correctionTrackIds, ...dto }: CreateStaffDto) {
     // Only an administrator makes administration accounts, so no employee can make one above their own rank.
     if (admin.role !== 'ADMIN' && isAdministrationRole(dto.role)) throw new ApiError(403, 'forbidden');
     if (dto.rankId) await this.assertRank(dto.rankId);
     if (dto.supervisorId) await this.assertSupervisor(dto.supervisorId, dto.section);
+    if (correctionTrackIds?.length) await this.assertTracks(correctionTrackIds);
     const passwordHash = password ? await this.staffAuth.hashNewPassword(password, dto) : undefined;
     if (dto.circleId) {
       const free = await this.prisma.circle.findFirst({ where: { id: dto.circleId, teacherId: null, archivedAt: null }, select: { id: true } });
@@ -156,6 +161,9 @@ export class AdminService {
           supervisorId: dto.supervisorId,
           rankId: dto.rankId,
           staffCredential: { create: passwordHash ? { passwordHash, passwordChangedAt: new Date() } : {} },
+          ...(correctionTrackIds?.length
+            ? { correctionTracks: { createMany: { data: correctionTrackIds.map((trackTemplateId) => ({ trackTemplateId })) } } }
+            : {}),
         },
         select: STAFF_SELECT,
       });
@@ -171,7 +179,13 @@ export class AdminService {
         admin,
         'staff.create',
         { type: 'user', id: user.id },
-        { role: dto.role, rankId: dto.rankId ?? null, supervisorId: dto.supervisorId ?? null, passwordSetByAdmin: Boolean(passwordHash) },
+        {
+          role: dto.role,
+          rankId: dto.rankId ?? null,
+          supervisorId: dto.supervisorId ?? null,
+          passwordSetByAdmin: Boolean(passwordHash),
+          correctionTracks: correctionTrackIds?.length ?? 0,
+        },
       );
       if (passwordHash) return { staff: toStaff(user) };
       return { staff: toStaff(user), ...(await this.staffAuth.issueSetupToken(user.id)) };
@@ -181,12 +195,19 @@ export class AdminService {
     }
   }
 
-  async updateStaff(admin: StaffActor, staffId: string, dto: UpdateStaffDto) {
+  async updateStaff(admin: StaffActor, staffId: string, { correctionTrackIds, ...dto }: UpdateStaffDto) {
     // Stops an administrator from locking out the last way in by accident.
     if (staffId === admin.id && (dto.status || dto.role || dto.rankId)) throw new ApiError(409, 'cannot_change_own_account');
     const staff = await this.staffOrThrow(staffId, admin);
     const roleChanged = dto.role !== undefined && dto.role !== staff.role;
 
+    if (correctionTrackIds !== undefined) {
+      if (staff.role !== 'TEACHER' || (dto.role && dto.role !== 'TEACHER')) {
+        if (correctionTrackIds.length > 0) throw new ApiError(400, 'only_teachers_correct');
+      } else {
+        await this.assertTracks(correctionTrackIds);
+      }
+    }
     if (dto.rankId !== undefined) {
       if (staff.role !== 'EMPLOYEE') throw new ApiError(400, 'only_employees_have_rank');
       await this.assertRank(dto.rankId);
@@ -225,7 +246,18 @@ export class AdminService {
     try {
       // A supervisor has no supervisor of her own.
       const data = (roleChanged && dto.role === 'SUPERVISOR') || leavesSupervisor ? { ...dto, supervisorId: null } : dto;
-      const updated = await this.prisma.user.update({ where: { id: staffId }, data, select: STAFF_SELECT });
+      // A teacher who becomes a supervisor corrects no longer. Otherwise the tracks sent replace hers.
+      const tracks = roleChanged && dto.role === 'SUPERVISOR' ? [] : correctionTrackIds;
+      const updated = await this.prisma.user.update({
+        where: { id: staffId },
+        data: {
+          ...data,
+          ...(tracks !== undefined
+            ? { correctionTracks: { deleteMany: {}, createMany: { data: tracks.map((trackTemplateId) => ({ trackTemplateId })) } } }
+            : {}),
+        },
+        select: STAFF_SELECT,
+      });
       // A new role signs in again, so a new supervisor meets the two-step check her role requires.
       if (dto.status === 'SUSPENDED' || roleChanged) await this.tokens.revokeAllForUser(staffId);
       // Which contact details changed, not their values.
@@ -238,6 +270,7 @@ export class AdminService {
           role: roleChanged ? dto.role : null,
           section: dto.section ?? null,
           rankId: dto.rankId !== undefined && dto.rankId !== staff.rankId ? dto.rankId : null,
+          correctionTracks: correctionTrackIds?.length ?? null,
           emailChanged: dto.email !== undefined,
           phoneChanged: dto.phone !== undefined,
         },
@@ -495,6 +528,12 @@ export class AdminService {
     if (!staff) throw notFound();
     if (actor.role !== 'ADMIN' && isAdministrationRole(staff.role)) throw new ApiError(403, 'forbidden');
     return staff;
+  }
+
+  /** Every track named exists. Any track may be one a teacher corrects, whatever its kind. */
+  private async assertTracks(trackIds: string[]): Promise<void> {
+    const found = await this.prisma.trackTemplate.count({ where: { id: { in: trackIds } } });
+    if (found !== trackIds.length) throw new ApiError(404, 'track_not_found');
   }
 
   private async assertRank(rankId: string): Promise<void> {

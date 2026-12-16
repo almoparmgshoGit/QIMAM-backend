@@ -155,7 +155,7 @@ export class StudentProgramService {
         circle: { select: { name: true, teacher: { select: { id: true, fullName: true } } } },
       },
     });
-    if (!membership) return null;
+    if (!membership) return this.correctionWithoutCircle(studentId);
 
     const now = new Date();
     const today = riyadhDate();
@@ -188,7 +188,12 @@ export class StudentProgramService {
         where: {
           status: { in: ['SCHEDULED', 'IN_PROGRESS'] },
           scheduledAt: { gte: new Date(now.getTime() - 3 * 60 * 60 * 1000) },
-          OR: [{ studentId }, { circleId: membership.circleId, studentId: null }],
+          OR: [
+            { studentId },
+            { circleId: membership.circleId, studentId: null },
+            // A correction teacher's session she is placed in, whichever circles it is for.
+            { kind: 'CORRECTION', studentId: null, correctionTurns: { some: { studentId } } },
+          ],
         },
         // A session running now comes before one not started yet, and of two running, the one started last: an older
         // one the teacher never ended doesn't hide the one she is in now.
@@ -201,6 +206,7 @@ export class StudentProgramService {
           status: true,
           studentId: true,
           entryMode: true,
+          correctionMode: true,
           turns: { select: { studentId: true, position: true, status: true } },
         },
       }),
@@ -239,6 +245,11 @@ export class StudentProgramService {
         group:
           nextSession.studentId === null &&
           (nextSession.kind === 'CORRECTION' || (nextSession.kind === 'ISMA' && nextSession.entryMode === 'GROUP')),
+        /**
+         * A correction teacher's session: how it runs. In a queue her microphone opens on her turn or her circle's,
+         * and the room tells her where she stands. Null for any other session.
+         */
+        correction: nextSession.correctionMode ? { mode: nextSession.correctionMode } : null,
         /** In حلقة الإسماع with a queue: her place in it, once the session has started. */
         isma:
           nextSession.kind === 'ISMA' && nextSession.entryMode !== 'GROUP'
@@ -256,6 +267,52 @@ export class StudentProgramService {
         score: row.score === null ? null : Number(row.score),
         maxScore: Number(row.maxScore),
       })),
+    };
+  }
+
+  /**
+   * A student in no circle may still be placed in a correction teacher's session, as a student of its track. She
+   * sees it where a circle's session shows, under the teacher's name and with nothing else of a circle.
+   */
+  private async correctionWithoutCircle(studentId: string) {
+    const session = await this.prisma.liveSession.findFirst({
+      where: {
+        kind: 'CORRECTION',
+        status: { in: ['SCHEDULED', 'IN_PROGRESS'] },
+        scheduledAt: { gte: new Date(Date.now() - 3 * 60 * 60 * 1000) },
+        OR: [{ studentId }, { studentId: null, correctionTurns: { some: { studentId } } }],
+      },
+      orderBy: [{ status: 'desc' }, { startedAt: { sort: 'desc', nulls: 'last' } }, { scheduledAt: 'asc' }],
+      select: {
+        id: true,
+        title: true,
+        scheduledAt: true,
+        status: true,
+        studentId: true,
+        correctionMode: true,
+        teacher: { select: { fullName: true } },
+        trackTemplate: { select: { name: true } },
+      },
+    });
+    if (!session) return null;
+    return {
+      name: session.trackTemplate?.name ?? 'تصحيح التلاوة',
+      teacherName: session.teacher?.fullName ?? null,
+      teacherBadges: null,
+      nextSession: {
+        id: session.id,
+        kind: 'CORRECTION' as const,
+        title: session.title,
+        scheduledAt: session.scheduledAt,
+        status: session.status,
+        individual: session.studentId !== null,
+        group: session.studentId === null,
+        correction: session.correctionMode ? { mode: session.correctionMode } : null,
+        isma: null,
+      },
+      todayAttendance: null,
+      tasks: [],
+      evaluations: [],
     };
   }
 

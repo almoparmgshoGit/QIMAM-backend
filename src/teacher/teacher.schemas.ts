@@ -59,7 +59,14 @@ export type AttendanceDto = z.infer<typeof attendanceSchema>;
 
 export const attendanceSheetSchema = z.strictObject({
   entries: z
-    .array(z.strictObject({ studentId: idSchema, attendance: attendanceSchema.shape.attendance }))
+    .array(
+      z.strictObject({
+        studentId: idSchema,
+        attendance: attendanceSchema.shape.attendance,
+        /** What the sheet showed for her when the teacher chose: null when unmarked. Left out by older pages. */
+        seen: attendanceSchema.shape.attendance.nullable().optional(),
+      }),
+    )
     .min(1)
     .max(200)
     .refine((entries) => new Set(entries.map(({ studentId }) => studentId)).size === entries.length, 'each student once'),
@@ -175,3 +182,42 @@ export const ismaNotifySchema = z
     if (value.kind === 'CUSTOM' && !value.body) ctx.addIssue({ code: 'custom', path: ['body'], message: 'a custom notice needs a body' });
   });
 export type IsmaNotifyDto = z.infer<typeof ismaNotifySchema>;
+
+// ---------- غرفة تصحيح التلاوة ----------
+
+/**
+ * A correction teacher's session, for students of one of her tracks: the whole track, some of its circles, or
+ * students she picks. SINGLE is one student in her own voice room.
+ */
+export const createCorrectionSessionSchema = z
+  .strictObject({
+    title: textField(120),
+    scheduledAt: z.iso.datetime({ offset: true }),
+    trackId: idSchema,
+    mode: z.enum(['GROUP', 'STUDENT_QUEUE', 'CIRCLE_QUEUE', 'SINGLE']),
+    audience: z.enum(['TRACK', 'CIRCLES', 'STUDENTS']),
+    circleIds: z.array(idSchema).min(1).max(100).optional(),
+    studentIds: z.array(idSchema).min(1).max(500).optional(),
+  })
+  .superRefine((value, ctx) => {
+    if (value.audience === 'CIRCLES' && !value.circleIds) ctx.addIssue({ code: 'custom', path: ['circleIds'], message: 'choose the circles' });
+    if (value.audience === 'STUDENTS' && !value.studentIds) ctx.addIssue({ code: 'custom', path: ['studentIds'], message: 'choose the students' });
+    if (value.audience !== 'CIRCLES' && value.circleIds) ctx.addIssue({ code: 'custom', path: ['circleIds'], message: 'circles go with CIRCLES' });
+    if (value.audience !== 'STUDENTS' && value.studentIds) ctx.addIssue({ code: 'custom', path: ['studentIds'], message: 'students go with STUDENTS' });
+    if (value.mode === 'SINGLE' && (value.audience !== 'STUDENTS' || value.studentIds?.length !== 1)) {
+      ctx.addIssue({ code: 'custom', path: ['studentIds'], message: 'a session for one student names her alone' });
+    }
+  });
+export type CreateCorrectionSessionDto = z.infer<typeof createCorrectionSessionSchema>;
+
+/** More circles or students for a session not ended yet. */
+export const addCorrectionParticipantsSchema = z
+  .strictObject({
+    circleIds: z.array(idSchema).min(1).max(100).optional(),
+    studentIds: z.array(idSchema).min(1).max(500).optional(),
+  })
+  .refine((value) => value.circleIds || value.studentIds, 'nothing to add');
+export type AddCorrectionParticipantsDto = z.infer<typeof addCorrectionParticipantsSchema>;
+
+export const correctionOrderSchema = z.strictObject({ ids: z.array(idSchema).min(1).max(500) });
+export type CorrectionOrderDto = z.infer<typeof correctionOrderSchema>;

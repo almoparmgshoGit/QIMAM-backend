@@ -134,6 +134,24 @@ enum LiveSessionKind {
 
 /// Who may be in an isma room. OPEN: every student of the circle, all session long. TURN: a student only once her turn has begun.
 /// GROUP: every student, with no queue: one group room on LiveKit where everyone hears everyone, as in a correction session.
+/// How a correction session for many students runs. SINGLE is a session with one student, in her own voice room.
+enum CorrectionMode {
+  /// Everyone together, microphones open, as in a call.
+  GROUP
+  /// One student at a time speaks, in the order the teacher sets. The others listen.
+  STUDENT_QUEUE
+  /// One circle at a time speaks, in the order the teacher sets. The other circles listen.
+  CIRCLE_QUEUE
+  SINGLE
+}
+
+/// Who a correction session is for: the whole track, some of its circles, or students the teacher picked.
+enum CorrectionAudience {
+  TRACK
+  CIRCLES
+  STUDENTS
+}
+
 enum IsmaEntryMode {
   OPEN
   TURN
@@ -453,6 +471,9 @@ model User {
   sessionsTaught          LiveSession[]              @relation("SessionTeacher")
   sessionsAttended        LiveSession[]              @relation("SessionStudent")
   ismaTurns               IsmaTurn[]                 @relation("IsmaTurnStudent")
+  /// A correction teacher's tracks: their students are the ones she holds correction sessions for.
+  correctionTracks        TeacherCorrectionTrack[]
+  correctionTurns         CorrectionTurn[]
   absenceWarnings         AbsenceWarning[]           @relation("WarningStudent")
   warningsIssued          AbsenceWarning[]           @relation("WarningIssuer")
   announcements           Announcement[]             @relation("AnnouncementAuthor")
@@ -646,23 +667,25 @@ model Circle {
   createdAt         DateTime        @default(now()) @map("created_at") @db.Timestamptz
   updatedAt         DateTime        @updatedAt @map("updated_at") @db.Timestamptz
 
-  teacher        User?                 @relation("CircleTeacher", fields: [teacherId], references: [id], onDelete: Restrict)
-  trackTemplate  TrackTemplate?        @relation(fields: [trackTemplateId], references: [id], onDelete: SetNull)
-  stageExams     StageExam[]
-  stageSessions  StageExamSession[]
-  memberships    CircleMembership[]
-  tasks          Task[]
-  sessions       LiveSession[]
-  announcements  Announcement[]
-  evaluations    Evaluation[]
-  certificates   IssuedCertificate[]
-  transfersFrom  TransferRequest[]     @relation("TransferFrom")
-  transfersTo    TransferRequest[]     @relation("TransferTo")
-  trackChanges   TrackChangeRequest[]
-  recordings     RecitationRecording[]
-  weekPlans      WeekPlanImage[]
-  gateExceptions GateException[]
-  planPauses     PlanPause[]
+  teacher           User?                 @relation("CircleTeacher", fields: [teacherId], references: [id], onDelete: Restrict)
+  trackTemplate     TrackTemplate?        @relation(fields: [trackTemplateId], references: [id], onDelete: SetNull)
+  stageExams        StageExam[]
+  stageSessions     StageExamSession[]
+  memberships       CircleMembership[]
+  tasks             Task[]
+  sessions          LiveSession[]
+  announcements     Announcement[]
+  evaluations       Evaluation[]
+  certificates      IssuedCertificate[]
+  transfersFrom     TransferRequest[]     @relation("TransferFrom")
+  transfersTo       TransferRequest[]     @relation("TransferTo")
+  trackChanges      TrackChangeRequest[]
+  recordings        RecitationRecording[]
+  weekPlans         WeekPlanImage[]
+  gateExceptions    GateException[]
+  planPauses        PlanPause[]
+  correctionTurns   CorrectionTurn[]
+  correctionCircles CorrectionCircle[]
 
   @@index([teacherId])
   @@map("circles")
@@ -844,29 +867,36 @@ model RecitationAudio {
 /// Audio only, peer to peer. No audio is recorded, and there is no chat (no message table by design).
 /// A correction session with no student is for the whole circle.
 model LiveSession {
-  id          String            @id @default(nanoid(32)) @db.VarChar(32)
-  circleId    String?           @map("circle_id") @db.VarChar(32)
-  teacherId   String?           @map("teacher_id") @db.VarChar(32)
-  studentId   String?           @map("student_id") @db.VarChar(32)
-  kind        LiveSessionKind   @default(RECITATION)
+  id                 String              @id @default(nanoid(32)) @db.VarChar(32)
+  circleId           String?             @map("circle_id") @db.VarChar(32)
+  teacherId          String?             @map("teacher_id") @db.VarChar(32)
+  studentId          String?             @map("student_id") @db.VarChar(32)
+  kind               LiveSessionKind     @default(RECITATION)
   /// The segment to recite, or the correction session's focus.
-  title       String            @db.VarChar(120)
+  title              String              @db.VarChar(120)
   /// The teacher's notes after a correction session.
-  notes       String?           @db.VarChar(2000)
-  scheduledAt DateTime          @map("scheduled_at") @db.Timestamptz
-  status      LiveSessionStatus @default(SCHEDULED)
-  attendance  AttendanceStatus?
-  startedAt   DateTime?         @map("started_at") @db.Timestamptz
-  endedAt     DateTime?         @map("ended_at") @db.Timestamptz
+  notes              String?             @db.VarChar(2000)
+  scheduledAt        DateTime            @map("scheduled_at") @db.Timestamptz
+  status             LiveSessionStatus   @default(SCHEDULED)
+  attendance         AttendanceStatus?
+  startedAt          DateTime?           @map("started_at") @db.Timestamptz
+  endedAt            DateTime?           @map("ended_at") @db.Timestamptz
   /// Set on an isma session only.
-  entryMode   IsmaEntryMode?    @map("entry_mode")
-  createdAt   DateTime          @default(now()) @map("created_at") @db.Timestamptz
+  entryMode          IsmaEntryMode?      @map("entry_mode")
+  /// A correction teacher's session: the track its students come from. Null for a session of one circle.
+  trackTemplateId    String?             @map("track_template_id") @db.VarChar(32)
+  correctionMode     CorrectionMode?     @map("correction_mode")
+  correctionAudience CorrectionAudience? @map("correction_audience")
+  createdAt          DateTime            @default(now()) @map("created_at") @db.Timestamptz
 
-  circle      Circle?      @relation(fields: [circleId], references: [id], onDelete: SetNull)
-  teacher     User?        @relation("SessionTeacher", fields: [teacherId], references: [id], onDelete: SetNull)
-  student     User?        @relation("SessionStudent", fields: [studentId], references: [id], onDelete: SetNull)
-  evaluations Evaluation[]
-  turns       IsmaTurn[]
+  circle            Circle?            @relation(fields: [circleId], references: [id], onDelete: SetNull)
+  teacher           User?              @relation("SessionTeacher", fields: [teacherId], references: [id], onDelete: SetNull)
+  student           User?              @relation("SessionStudent", fields: [studentId], references: [id], onDelete: SetNull)
+  evaluations       Evaluation[]
+  turns             IsmaTurn[]
+  trackTemplate     TrackTemplate?     @relation(fields: [trackTemplateId], references: [id], onDelete: SetNull)
+  correctionTurns   CorrectionTurn[]
+  correctionCircles CorrectionCircle[]
 
   @@index([studentId, scheduledAt])
   @@index([teacherId, scheduledAt])
@@ -896,6 +926,62 @@ model IsmaTurn {
   @@unique([sessionId, studentId])
   @@index([sessionId, position])
   @@map("isma_turns")
+}
+
+/// A track a correction teacher holds sessions for. Having any makes her a correction teacher.
+model TeacherCorrectionTrack {
+  teacherId       String   @map("teacher_id") @db.VarChar(32)
+  trackTemplateId String   @map("track_template_id") @db.VarChar(32)
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  teacher       User          @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+  trackTemplate TrackTemplate @relation(fields: [trackTemplateId], references: [id], onDelete: Cascade)
+
+  @@id([teacherId, trackTemplateId])
+  @@index([trackTemplateId])
+  @@map("teacher_correction_tracks")
+}
+
+/// One student in a correction session, and her place in its queue. Written when the session is scheduled, and
+/// brought up to date when it starts for a session of the whole track or of circles.
+model CorrectionTurn {
+  id        String         @id @default(nanoid(32)) @db.VarChar(32)
+  sessionId String         @map("session_id") @db.VarChar(32)
+  studentId String         @map("student_id") @db.VarChar(32)
+  /// Her circle then, which a circle queue goes by. Null when she had none.
+  circleId  String?        @map("circle_id") @db.VarChar(32)
+  /// From 1.
+  position  Int            @db.SmallInt
+  status    IsmaTurnStatus @default(WAITING)
+  joinedAt  DateTime?      @map("joined_at") @db.Timestamptz
+  startedAt DateTime?      @map("started_at") @db.Timestamptz
+  endedAt   DateTime?      @map("ended_at") @db.Timestamptz
+
+  session LiveSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  student User        @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  circle  Circle?     @relation(fields: [circleId], references: [id], onDelete: SetNull)
+
+  @@unique([sessionId, studentId])
+  @@index([studentId])
+  @@index([sessionId, position])
+  @@map("correction_turns")
+}
+
+/// A circle in a correction session, and its place in a circle queue.
+model CorrectionCircle {
+  id        String         @id @default(nanoid(32)) @db.VarChar(32)
+  sessionId String         @map("session_id") @db.VarChar(32)
+  circleId  String         @map("circle_id") @db.VarChar(32)
+  position  Int            @db.SmallInt
+  status    IsmaTurnStatus @default(WAITING)
+  startedAt DateTime?      @map("started_at") @db.Timestamptz
+  endedAt   DateTime?      @map("ended_at") @db.Timestamptz
+
+  session LiveSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  circle  Circle      @relation(fields: [circleId], references: [id], onDelete: Cascade)
+
+  @@unique([sessionId, circleId])
+  @@map("correction_circles")
 }
 
 /// A mistake or a warning the teacher counted while a student recited.
@@ -1168,19 +1254,21 @@ model TrackTemplate {
   createdAt         DateTime          @default(now()) @map("created_at") @db.Timestamptz
   updatedAt         DateTime          @updatedAt @map("updated_at") @db.Timestamptz
 
-  students        User[]
-  circles         Circle[]
-  tadabburLessons TadabburLesson[]
-  plans           StudentPlan[]
-  announcements   Announcement[]
-  certificates    CertificateTemplate[]
-  changesFrom     TrackChangeRequest[]  @relation("TrackChangeFrom")
-  changesTo       TrackChangeRequest[]  @relation("TrackChangeTo")
-  reviewNextTrack TrackTemplate?        @relation("ReviewNextTrack", fields: [reviewNextTrackId], references: [id], onDelete: SetNull)
-  reviewFrom      TrackTemplate[]       @relation("ReviewNextTrack")
-  waitlist        TrackWaitlistEntry[]
-  files           TrackFile[]
-  planPauses      PlanPause[]
+  students           User[]
+  circles            Circle[]
+  tadabburLessons    TadabburLesson[]
+  correctionTeachers TeacherCorrectionTrack[]
+  correctionSessions LiveSession[]
+  plans              StudentPlan[]
+  announcements      Announcement[]
+  certificates       CertificateTemplate[]
+  changesFrom        TrackChangeRequest[]     @relation("TrackChangeFrom")
+  changesTo          TrackChangeRequest[]     @relation("TrackChangeTo")
+  reviewNextTrack    TrackTemplate?           @relation("ReviewNextTrack", fields: [reviewNextTrackId], references: [id], onDelete: SetNull)
+  reviewFrom         TrackTemplate[]          @relation("ReviewNextTrack")
+  waitlist           TrackWaitlistEntry[]
+  files              TrackFile[]
+  planPauses         PlanPause[]
 
   @@map("track_templates")
 }
@@ -1949,16 +2037,16 @@ model WeekPlanImage {
 /// Days the plan stops, such as a stage exam week or a holiday: no new memorization is due and none opens, and the
 /// days count neither as missed nor as late. For the whole program (no track and no circle), one track, or one circle.
 model PlanPause {
-  id          String         @id @default(nanoid(32)) @db.VarChar(32)
-  trackId     String?        @map("track_id") @db.VarChar(32)
-  circleId    String?        @map("circle_id") @db.VarChar(32)
+  id          String   @id @default(nanoid(32)) @db.VarChar(32)
+  trackId     String?  @map("track_id") @db.VarChar(32)
+  circleId    String?  @map("circle_id") @db.VarChar(32)
   /// Both days included, as Riyadh dates.
-  startsOn    DateTime       @map("starts_on") @db.Date
-  endsOn      DateTime       @map("ends_on") @db.Date
+  startsOn    DateTime @map("starts_on") @db.Date
+  endsOn      DateTime @map("ends_on") @db.Date
   /// Shown to the students, such as «أسبوع الاختبار المرحلي».
-  reason      String         @db.VarChar(160)
-  createdById String?        @map("created_by_id") @db.VarChar(32)
-  createdAt   DateTime       @default(now()) @map("created_at") @db.Timestamptz
+  reason      String   @db.VarChar(160)
+  createdById String?  @map("created_by_id") @db.VarChar(32)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
 
   track     TrackTemplate? @relation(fields: [trackId], references: [id], onDelete: Cascade)
   circle    Circle?        @relation(fields: [circleId], references: [id], onDelete: Cascade)
