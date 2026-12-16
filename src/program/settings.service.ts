@@ -95,7 +95,9 @@ const storeUrl = z.url({ protocol: /^https$/ }).max(300).nullable();
 
 /**
  * How the phone app updates. `ota`: whether it fetches the updates published over the air (screens and wording, no
- * store release), and how a downloaded one takes effect: at the next launch, after asking her, or at once.
+ * store release), and how a downloaded one takes effect: at the next launch, after asking her, or at once. FORCED:
+ * at launch a found update covers the app with «updating» until it is fetched and the app restarts on it; an app from
+ * before FORCED existed takes it at the next launch.
  * `minVersion`: a store build below it shows only «update the app», with the store links. Null lets every build run.
  */
 const OTA_NOTICE_DEFAULT = { enabled: true, title: 'تحديث جديد لتطبيق قمم', body: 'وصلت تحسينات جديدة، اضغط لتحديث التطبيق الآن.' };
@@ -103,7 +105,7 @@ const OTA_NOTICE_DEFAULT = { enabled: true, title: 'تحديث جديد لتطب
 export const appUpdatesSettingsSchema = z.strictObject({
   ota: z.strictObject({
     enabled: z.boolean(),
-    apply: z.enum(['NEXT_LAUNCH', 'PROMPT', 'IMMEDIATE']),
+    apply: z.enum(['NEXT_LAUNCH', 'PROMPT', 'IMMEDIATE', 'FORCED']),
   }),
   minVersion: appVersion.nullable(),
   /** The newest store build. An older one is told, once each launch, that a new version is in the store, and may go on. */
