@@ -303,6 +303,7 @@ export class AdminService {
       ...(query.status === 'suspended' ? { status: 'SUSPENDED' as const } : {}),
       ...(query.status === 'active' ? { status: 'ACTIVE' as const, memberships: { some: { leftAt: null } } } : {}),
       ...(query.status === 'awaitingAssignment' ? { status: 'ACTIVE' as const, admissionStatus: { in: ['ACCEPTED' as const, 'PENDING' as const] }, memberships: { none: { leftAt: null } } } : {}),
+      ...(query.circleId ? { AND: [{ memberships: { some: { circleId: query.circleId, leftAt: null } } }] } : {}),
     };
     const [total, items] = await Promise.all([
       this.prisma.user.count({ where }),

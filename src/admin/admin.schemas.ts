@@ -94,6 +94,8 @@ export const listStudentsSchema = z.strictObject({
   search: z.string().trim().max(120).optional(),
   country: z.string().trim().max(80).optional(),
   trackId: idSchema.optional(),
+  /** The students in this circle now. */
+  circleId: idSchema.optional(),
   section: section.optional(),
   status: z.enum(['active', 'awaitingAssignment', 'suspended']).optional(),
 });
