@@ -150,6 +150,8 @@ enum CorrectionAudience {
   TRACK
   CIRCLES
   STUDENTS
+  /// درس التلاوة العام: open to anyone with the app, signed in or not. They listen and raise a hand, and the teacher lets them speak.
+  PUBLIC
 }
 
 enum IsmaEntryMode {
@@ -327,6 +329,8 @@ enum GateExceptionType {
   RELAXED_GATE
   POSTPONE_EXAM
   SKIP_EXAM
+  /// The exam after each surah, for a circle chosen by the administration, when it isn't set for every circle.
+  REQUIRE_EXAM
 }
 
 enum TranslationStatus {

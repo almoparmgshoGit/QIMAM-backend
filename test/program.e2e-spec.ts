@@ -65,8 +65,8 @@ describe('program', () => {
     const { id: circleId } = (await supervisorA.post('/v1/supervisor/circles').send({ name: `حلقة ${randomId().slice(0, 6)}`, teacherId: teacher.id, trackId: await trackIdOf(t) }).expect(201)).body as { id: string };
     const student = await newStudent();
     await supervisorA.post(`/v1/supervisor/circles/${circleId}/students`).send({ studentId: student.id }).expect(204);
-    // These tests decide gates themselves, so the teacher approves each surah, which is off for a new circle.
-    await teacher.client.patch(`/v1/teacher/circle-settings/${circleId}`).send({ gateApproval: true }).expect(200);
+    // These tests decide gates themselves, so the circle has the exam after each surah, which the administration chooses.
+    await admin.post('/v1/admin/gate-exceptions').send({ circleIds: [circleId], type: 'REQUIRE_EXAM', reason: 'اختبار' }).expect(201);
     return { teacher, circleId, student };
   }
 
@@ -206,10 +206,10 @@ describe('program', () => {
   });
 
   describe('circle settings', () => {
-    it('opens the next surah by itself where the teacher does not approve, with no exam', async () => {
+    it('opens the next surah by itself in a circle without the exam', async () => {
       const room = await classroom();
       await onShortPlan(room.student.id, [113, 114], 'TEACHER');
-      await room.teacher.client.patch(`/v1/teacher/circle-settings/${room.circleId}`).send({ gateApproval: false }).expect(200);
+      await admin.post('/v1/admin/gate-exceptions').send({ circleIds: [room.circleId], type: 'SKIP_EXAM', reason: 'بلا اختبار' }).expect(201);
       await complete(room.student.accessToken).expect(204);
       expect((await program(room.student.accessToken)).gate).toBeNull();
       expect(await t.prisma.surahGate.findFirst({ where: { studentId: room.student.id, surah: 113 }, select: { status: true } })).toEqual({ status: 'PASSED' });
@@ -257,7 +257,8 @@ describe('program', () => {
       await onShortPlan(room.student.id, [113, 114], mode);
       await complete(room.student.accessToken).expect(204);
       const gates = (await room.teacher.client.get('/v1/teacher/gates').expect(200)).body as GateBody[];
-      return { ...room, gate: gates[0] };
+      // A gate with nothing for the teacher to do isn't in her list: the student still sees it.
+      return { ...room, gate: gates[0] ?? ((await program(room.student.accessToken)).gate as unknown as GateBody) };
     }
     const wrapAll = async (token: string, surah: number, times: number) => {
       for (let i = 0; i < times; i++) await t.http().post(`/v1/me/gates/${surah}/wrap`).set(bearer(token)).expect(200);
@@ -320,11 +321,11 @@ describe('program', () => {
       const room = await atGate('RELAXED');
       expect(room.gate.exam.required).toBe(false);
       expect(room.gate.wrap.required).toBe(false);
-      await approve(room, room.gate.id, null).expect(409);
       await t.http().post('/v1/me/gates/113/tafsir').set(bearer(room.student.accessToken)).expect(204);
-      await approve(room, room.gate.id, null).expect(409);
+      expect(await t.prisma.surahGate.findUnique({ where: { id: room.gate.id }, select: { status: true } })).toEqual({ status: 'PENDING' });
+      // With no exam, the last condition opens the next surah by itself.
       await t.http().post('/v1/me/reflections/113').set(bearer(room.student.accessToken)).send({ body: 'فائدة' }).expect(204);
-      await approve(room, room.gate.id, null).expect(204);
+      expect(await t.prisma.surahGate.findUnique({ where: { id: room.gate.id }, select: { status: true } })).toEqual({ status: 'PASSED' });
     });
 
     it('does not exist in paused mode', async () => {
@@ -337,7 +338,7 @@ describe('program', () => {
       expect((await program(room.student.accessToken)).summary.status).toBe('completed');
     });
 
-    it('requires a surah\'s published lesson and practical tasks', async () => {
+    it('requires a surah\'s practical tasks, and no lesson where none is scheduled', async () => {
       const room = await atGate('RELAXED');
       const saved = (await admin
         .put('/v1/admin/tadabbur/113')
@@ -345,25 +346,41 @@ describe('program', () => {
         .expect(200)).body as { content: { tasks: { id: string }[] } };
       try {
         const token = room.student.accessToken;
+        const status = async () => (await t.prisma.surahGate.findUniqueOrThrow({ where: { id: room.gate.id }, select: { status: true } })).status;
         await t.http().post('/v1/me/gates/113/tafsir').set(bearer(token)).expect(204);
         await t.http().post('/v1/me/reflections/113').set(bearer(token)).send({ body: 'فائدة' }).expect(204);
-        await approve(room, room.gate.id, null).expect(409);
-        await t.http().post('/v1/me/gates/113/lesson').set(bearer(token)).expect(204);
-        await approve(room, room.gate.id, null).expect(409);
+        expect(await status()).toBe('PENDING');
         await t.http().post(`/v1/me/practical/${saved.content.tasks[0].id}`).set(bearer(token)).expect(204);
         await t.http().post(`/v1/me/practical/${saved.content.tasks[0].id}`).set(bearer(token)).expect(204);
-
-        // The student's word alone doesn't pass the gate. A rejection sends them back to attend.
-        const { body: refused } = await approve(room, room.gate.id, null).expect(409);
-        expect(refused).toMatchObject({ code: 'lesson_not_confirmed' });
-        await room.teacher.client.post(`/v1/teacher/gates/${room.gate.id}/lesson/reject`).expect(204);
-        await approve(room, room.gate.id, null).expect(409);
-        await t.http().post('/v1/me/gates/113/lesson').set(bearer(token)).expect(204);
-        await room.teacher.client.post(`/v1/teacher/gates/${room.gate.id}/lesson/confirm`).expect(204);
-        await approve(room, room.gate.id, null).expect(204);
+        // Without a lesson scheduled for her track, there is nothing to attend.
+        expect(await status()).toBe('PASSED');
       } finally {
         await admin.put('/v1/admin/tadabbur/113').send({ lessonType: 'مسجل', sheikh: 'الشيخ', schedule: 'الخميس', link: null, journaling: true, published: false, tasks: [] }).expect(200);
       }
+    });
+
+    it('holds the gate until a scheduled lesson is attended, and her word alone does not count', async () => {
+      const room = await classroom();
+      await onShortPlan(room.student.id, [113, 114], 'RELAXED');
+      const student = await t.prisma.user.findUniqueOrThrow({ where: { id: room.student.id }, select: { trackTemplateId: true, section: true } });
+      await t.prisma.tadabburLesson.create({
+        data: { surah: 113, trackTemplateId: student.trackTemplateId!, section: student.section!, title: 'درس الفلق', mode: 'LINK', link: 'https://example.com/l', scheduledAt: new Date(Date.now() - 60_000) },
+      });
+      await complete(room.student.accessToken).expect(204);
+      const token = room.student.accessToken;
+      const gate = (await program(token)).gate as unknown as GateBody & { lesson: { required: boolean } };
+      expect(gate.lesson.required).toBe(true);
+      const status = async () => (await t.prisma.surahGate.findUniqueOrThrow({ where: { id: gate.id }, select: { status: true } })).status;
+      await t.http().post('/v1/me/gates/113/tafsir').set(bearer(token)).expect(204);
+      await t.http().post('/v1/me/reflections/113').set(bearer(token)).send({ body: 'فائدة' }).expect(204);
+      expect(await status()).toBe('PENDING');
+      // Her word puts the gate before her teacher, and only the teacher's confirmation opens it.
+      expect((await room.teacher.client.get('/v1/teacher/gates').expect(200)).body).toEqual([]);
+      await t.http().post('/v1/me/gates/113/lesson').set(bearer(token)).expect(204);
+      expect(await status()).toBe('PENDING');
+      expect(((await room.teacher.client.get('/v1/teacher/gates').expect(200)).body as GateBody[]).map(({ id }) => id)).toEqual([gate.id]);
+      await room.teacher.client.post(`/v1/teacher/gates/${gate.id}/lesson/confirm`).expect(204);
+      expect(await status()).toBe('PASSED');
     });
 
     it('shows the teacher what the student wrote about the lesson', async () => {

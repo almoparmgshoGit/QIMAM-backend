@@ -1,3 +1,4 @@
+import { PublicCorrectionController } from './public-correction.controller.js';
 import { CircleSettingsService } from './circle-settings.service.js';
 import { Module } from '@nestjs/common';
 import { StudentsModule } from '../students/students.module.js';
@@ -15,7 +16,7 @@ import { WeekPlanService } from './week-plan.service.js';
 
 @Module({
   imports: [VoiceModule, StudentsModule],
-  controllers: [TeacherProgramController, TeacherController, IsmaController, WeekPlanController, CorrectionController],
+  controllers: [TeacherProgramController, TeacherController, IsmaController, WeekPlanController, CorrectionController, PublicCorrectionController],
   exports: [TeacherService, TeacherProgramService],
   providers: [TeacherService, TeacherProgramService, IsmaService, WeekPlanService, CorrectionService, CircleSettingsService],
 })

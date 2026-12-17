@@ -57,7 +57,15 @@ export type UpdateRecitationDto = z.infer<typeof updateRecitationSchema>;
 export const attendanceSchema = z.strictObject({ studentId: idSchema, attendance: z.enum(['PRESENT', 'LATE', 'ABSENT', 'EXCUSED']) });
 export type AttendanceDto = z.infer<typeof attendanceSchema>;
 
+/** A day of the attendance sheet, YYYY-MM-DD. Left out, the day attendance is taken for now. */
+const sheetDay = z.iso.date().optional();
+
+export const attendanceSheetQuerySchema = z.strictObject({ date: sheetDay });
+export type AttendanceSheetQueryDto = z.infer<typeof attendanceSheetQuerySchema>;
+
 export const attendanceSheetSchema = z.strictObject({
+  /** A past day to correct. Left out, the day attendance is taken for now. */
+  date: sheetDay,
   entries: z
     .array(
       z.strictObject({
@@ -195,7 +203,7 @@ export const createCorrectionSessionSchema = z
     scheduledAt: z.iso.datetime({ offset: true }),
     trackId: idSchema,
     mode: z.enum(['GROUP', 'STUDENT_QUEUE', 'CIRCLE_QUEUE', 'SINGLE']),
-    audience: z.enum(['TRACK', 'CIRCLES', 'STUDENTS']),
+    audience: z.enum(['TRACK', 'CIRCLES', 'STUDENTS', 'PUBLIC']),
     circleIds: z.array(idSchema).min(1).max(100).optional(),
     studentIds: z.array(idSchema).min(1).max(500).optional(),
   })
@@ -204,6 +212,8 @@ export const createCorrectionSessionSchema = z
     if (value.audience === 'STUDENTS' && !value.studentIds) ctx.addIssue({ code: 'custom', path: ['studentIds'], message: 'choose the students' });
     if (value.audience !== 'CIRCLES' && value.circleIds) ctx.addIssue({ code: 'custom', path: ['circleIds'], message: 'circles go with CIRCLES' });
     if (value.audience !== 'STUDENTS' && value.studentIds) ctx.addIssue({ code: 'custom', path: ['studentIds'], message: 'students go with STUDENTS' });
+    // A public lesson has no list of students to queue: the teacher speaks and the others listen.
+    if (value.audience === 'PUBLIC' && value.mode !== 'GROUP') ctx.addIssue({ code: 'custom', path: ['mode'], message: 'a public lesson has no queue' });
     if (value.mode === 'SINGLE' && (value.audience !== 'STUDENTS' || value.studentIds?.length !== 1)) {
       ctx.addIssue({ code: 'custom', path: ['studentIds'], message: 'a session for one student names her alone' });
     }

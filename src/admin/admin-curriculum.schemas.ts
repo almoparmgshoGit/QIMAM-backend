@@ -247,7 +247,7 @@ export const createExceptionSchema = z.strictObject({
   studentId: idSchema.optional(),
   circleId: idSchema.optional(),
   circleIds: z.array(idSchema).min(1).max(300).optional(),
-  type: z.enum(['SKIP_WRAP', 'SKIP_TAFSIR', 'SKIP_EXAM', 'RELAXED_GATE', 'POSTPONE_EXAM']),
+  type: z.enum(['SKIP_WRAP', 'SKIP_TAFSIR', 'SKIP_EXAM', 'REQUIRE_EXAM', 'RELAXED_GATE', 'POSTPONE_EXAM']),
   reason: textField(300),
   /** Omit for a permanent exception. */
   expiresAt: z.iso.datetime({ offset: true }).optional(),

@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
+import { attendanceWindow } from '../common/attendance-window.js';
 import { supervisedCircle } from '../common/supervision.js';
 import { forSection, hasAlternatives } from '../common/sections.js';
 import { examLabel } from './review-rules.js';
@@ -31,6 +32,9 @@ const ABSENCE_MESSAGES: Record<1 | 2 | 3, { title: string; body: string }> = {
   2: { title: 'طالت غيبتك', body: 'تكرر غيابك عن الحلقة، {{فبادر|فبادري}} بالعودة والتواصل مع {{معلمك|معلمتك}}.' },
   3: { title: 'إنذار لكثرة التسيب', body: 'كثر غيابك عن الحلقة، وقد يؤثر ذلك في بقائك في البرنامج.' },
 };
+
+/** The attendance notices go out in the window's first hour and its last. */
+const ATTENDANCE_NOTICE_MS = 60 * 60 * 1000;
 
 interface Message {
   type: NotificationType;
@@ -377,6 +381,57 @@ export class NotificationsService {
       body: 'اليوم يوم مراجعة، {{فاكتب|فاكتبي}} سور مراجعتك {{وعوّض|وعوّضي}} ما فاتك.',
       dedupeKey: `review:${date}`,
     }));
+  }
+
+  /**
+   * The teacher takes attendance from her notifications: one as the day's attendance opens, and one in its last hour
+   * with how many of her students are still without attendance. Only with the administration's window.
+   */
+  @Cron('*/5 * * * *')
+  async remindAttendance(now = new Date()): Promise<number> {
+    const window = attendanceWindow(await this.settings.get('attendance'), now);
+    if (!window.enabled || !window.open || !window.opensAt || !window.closesAt) return 0;
+    const day = window.day.toISOString().slice(0, 10);
+    const circles = await this.prisma.circle.findMany({
+      where: { archivedAt: null, teacherId: { not: null }, memberships: { some: { leftAt: null } } },
+      select: { teacherId: true, memberships: { where: { leftAt: null }, select: { studentId: true } } },
+    });
+    const studentsOf = new Map<string, string[]>();
+    for (const { teacherId, memberships } of circles) {
+      studentsOf.set(teacherId!, [...(studentsOf.get(teacherId!) ?? []), ...memberships.map(({ studentId }) => studentId)]);
+    }
+    let sent = 0;
+    if (now.getTime() - window.opensAt.getTime() < ATTENDANCE_NOTICE_MS) {
+      for (const teacherId of studentsOf.keys()) {
+        sent += await this.send([teacherId], {
+          type: 'GENERAL',
+          title: 'بدأ وقت التحضير',
+          body: '{{سجّل|سجّلي}} حضور {{طلابك|طالباتك}} من كشف الحضور. {{ويُسجَّل حاضرًا من يتمّ|وتُسجَّل حاضرة من تتمّ}} ورد اليوم.',
+          dedupeKey: `attendance-open:${day}`,
+        });
+      }
+    }
+    if (window.closesAt.getTime() - now.getTime() <= ATTENDANCE_NOTICE_MS) {
+      const marked = new Set(
+        (
+          await this.prisma.evaluation.findMany({
+            where: { studentId: { in: [...studentsOf.values()].flat() }, attendanceOn: window.day },
+            select: { studentId: true },
+          })
+        ).map(({ studentId }) => studentId),
+      );
+      for (const [teacherId, studentIds] of studentsOf) {
+        const missing = studentIds.filter((id) => !marked.has(id)).length;
+        if (missing === 0) continue;
+        sent += await this.send([teacherId], {
+          type: 'GENERAL',
+          title: 'يقترب انتهاء وقت التحضير',
+          body: `${missing} {{من طلابك|من طالباتك}} بلا حضور اليوم. {{أكمل|أكملي}} كشف الحضور قبل إغلاقه.`,
+          dedupeKey: `attendance-close:${day}`,
+        });
+      }
+    }
+    return sent;
   }
 
   /** Saturday morning on each student's own clock. */

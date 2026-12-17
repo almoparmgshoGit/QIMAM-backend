@@ -89,8 +89,8 @@ interface GateContext {
   /** Null until the administration publishes the surah's lesson. */
   content: { journaling: boolean } | null;
   reflected: boolean;
-  /** اعتماد السورة: her circle's teacher approves the gate. Off, it passes by itself once its conditions are met. */
-  approval: boolean;
+  /** A tadabbur lesson on the surah is scheduled for her track and section. Only then must she attend one. */
+  hasLesson: boolean;
 }
 
 /** The later of two days. A null second day leaves the first. */
@@ -537,10 +537,7 @@ export class PlanService {
     });
 
     if (unit.lastOfSurah && plan.template.gateMode !== 'PAUSED') await this.settleGates([studentId]);
-    const waiting =
-      unit.lastOfSurah &&
-      plan.template.gateMode !== 'PAUSED' &&
-      (await this.prisma.surahGate.count({ where: { studentId, surah: unit.surah, status: 'PENDING', student: { memberships: { some: { leftAt: null, circle: { gateApproval: true } } } } } })) > 0;
+    const waiting = unit.lastOfSurah && plan.template.gateMode !== 'PAUSED' && (await this.awaitsExam(studentId, unit.surah));
     if (waiting) {
       await this.notifications.notifyTeacherOf(studentId, {
         type: 'GENERAL',
@@ -573,7 +570,16 @@ export class PlanService {
       day: riyadhDate(),
       title: WIRD_DONE_TITLE,
     });
-    if (changed) await this.notifications.checkAbsence(studentId);
+    if (!changed) return;
+    await this.notifications.checkAbsence(studentId);
+    // The teacher follows attendance from her notifications: who finished the day's wird is present.
+    const student = await this.prisma.user.findUnique({ where: { id: studentId }, select: { fullName: true } });
+    await this.notifications.notifyTeacherOf(studentId, {
+      type: 'GENERAL',
+      title: `${student?.fullName ?? ''} {{حاضر|حاضرة}}`,
+      body: '{{أتمّ|أتمّت}} ورد اليوم {{فسُجّل حاضرًا|فسُجّلت حاضرة}}.',
+      dedupeKey: `attendance-present:${studentId}:${riyadhDate().toISOString().slice(0, 10)}`,
+    });
   }
 
   /** A teacher's recitation counts as the work when it covers what comes next, and only then. */
@@ -606,12 +612,11 @@ export class PlanService {
     const surahs = [...new Set(gates.map((gate) => gate.surah))];
     const memberships = await this.prisma.circleMembership.findMany({
       where: { studentId: { in: studentIds }, leftAt: null },
-      select: { studentId: true, circleId: true, circle: { select: { gateApproval: true } } },
+      select: { studentId: true, circleId: true },
     });
     const circleOf = new Map(memberships.map((item) => [item.studentId, item.circleId]));
-    const approvalOf = new Map(memberships.map((item) => [item.studentId, item.circle.gateApproval]));
     const circleIds = [...new Set(memberships.map((item) => item.circleId))];
-    const [plans, exceptions, tasks, completions, contents, reflections] = await Promise.all([
+    const [plans, exceptions, tasks, completions, contents, reflections, students, lessons] = await Promise.all([
       this.prisma.studentPlan.findMany({
         where: { studentId: { in: studentIds } },
         select: { studentId: true, template: { select: { gateMode: true } } },
@@ -642,7 +647,16 @@ export class PlanService {
         where: { studentId: { in: studentIds }, surah: { in: surahs } },
         select: { studentId: true, surah: true },
       }),
+      this.prisma.user.findMany({
+        where: { id: { in: studentIds } },
+        select: { id: true, trackTemplateId: true, section: true },
+      }),
+      this.prisma.tadabburLesson.findMany({
+        where: { surah: { in: surahs }, status: { not: 'CANCELLED' } },
+        select: { surah: true, trackTemplateId: true, section: true },
+      }),
     ]);
+    const studentOf = new Map(students.map((item) => [item.id, item]));
 
     return gates.map((gate) =>
       this.describeGate(gate, {
@@ -655,9 +669,28 @@ export class PlanService {
         tasksDone: completions.filter((item) => item.studentId === gate.studentId && item.task.surah === gate.surah).length,
         content: contents.find((item) => item.surah === gate.surah) ?? null,
         reflected: reflections.some((item) => item.studentId === gate.studentId && item.surah === gate.surah),
-        approval: approvalOf.get(gate.studentId) ?? false,
+        hasLesson: lessons.some(
+          (lesson) =>
+            lesson.surah === gate.surah &&
+            lesson.trackTemplateId === studentOf.get(gate.studentId)?.trackTemplateId &&
+            lesson.section === studentOf.get(gate.studentId)?.section,
+        ),
       }),
     );
+  }
+
+  /** Whether her gate on the surah is still open and waits on her teacher's exam. */
+  private async awaitsExam(studentId: string, surah: number): Promise<boolean> {
+    const gate = await this.prisma.surahGate.findUnique({ where: { studentId_surah: { studentId, surah } } });
+    if (gate?.status !== 'PENDING') return false;
+    const [described] = await this.describeGates([gate]);
+    return described.exam.required;
+  }
+
+  /** Of a teacher's open gates, those that wait on her: an exam to score, or a lesson to confirm. */
+  async teacherGates<T extends GateRow>(gates: T[]) {
+    const described = await this.describeGates(gates);
+    return gates.flatMap((gate, index) => (described[index].needsTeacher ? [{ row: gate, described: described[index] }] : []));
   }
 
   /** Passing opens the next surah. Waiting days are credited, so the wait doesn't count as falling behind. */
@@ -957,7 +990,7 @@ export class PlanService {
     const described = await this.describeGates(gates);
     for (const [index, gate] of gates.entries()) {
       const item = described[index];
-      if (item.approval || !item.conditionsMet) continue;
+      if (item.exam.required || !item.conditionsMet) continue;
       try {
         await this.closeGate(gate, 'PASSED', null, null);
       } catch (error) {
@@ -1085,13 +1118,16 @@ export class PlanService {
 
     const tafsirRequired = (full || relaxed) && context.settings.tafsir && !active('SKIP_TAFSIR');
     const practicalRequired = (full || relaxed) && context.tasksTotal > 0;
-    const lessonRequired = (full || relaxed) && context.content !== null;
+    // Only for whoever has a lesson on the surah, and then it can't be passed over: it counts once confirmed, by
+    // entering the live room or by the lesson's staff or her teacher for a lesson on an outside link.
+    const lessonRequired = (full || relaxed) && context.hasLesson;
     // Writing what they took from the surah is the heart of the gate, so it stands even before a lesson is published.
     const reflectionRequired = (full || relaxed) && (context.content?.journaling ?? true);
     const wrapRequired = full && context.settings.wrap && !active('SKIP_WRAP');
-    // A teacher-led gate is decided by the teacher's score, with no waiting period. SKIP_EXAM leaves only her approval.
-    // Without her approval there is no one to score it, so no exam either.
-    const examRequired = context.approval && (mode === 'TEACHER' || (full && context.settings.exam)) && !active('SKIP_EXAM');
+    // A teacher-led gate is decided by the teacher's score, with no waiting period. Otherwise the exam is set for every
+    // circle (the gate settings) or for the circles the administration chose (REQUIRE_EXAM), and SKIP_EXAM lifts it.
+    const examRequired =
+      (mode === 'TEACHER' || (full && (context.settings.exam || active('REQUIRE_EXAM')))) && !active('SKIP_EXAM');
 
     const today = riyadhDate();
     // With both hers and her circle's, the later date holds.
@@ -1104,7 +1140,7 @@ export class PlanService {
 
     const conditionsMet =
       (!tafsirRequired || gate.tafsirDoneAt !== null) &&
-      (!lessonRequired || gate.lessonAttendedAt !== null) &&
+      (!lessonRequired || gate.lessonConfirmedAt !== null) &&
       (!reflectionRequired || context.reflected) &&
       (!practicalRequired || context.tasksDone >= context.tasksTotal) &&
       (!wrapRequired || gate.wrapCount >= context.settings.wrapCount);
@@ -1126,10 +1162,12 @@ export class PlanService {
       wrap: { required: wrapRequired, count: gate.wrapCount, needed: context.settings.wrapCount },
       exam: { required: examRequired, dueOn, due: dueOn <= today, passScore: context.settings.passScore },
       conditionsMet,
-      /** Whether the teacher approves it. Without, it passes by itself once its conditions are met. */
-      approval: context.approval,
+      /** Whether the teacher scores it. Without an exam, it passes by itself once its conditions are met. */
+      approval: examRequired,
+      /** The teacher has something to do: score the exam, or confirm a lesson the student said she attended. */
+      needsTeacher: examRequired || (lessonRequired && gate.lessonAttendedAt !== null && gate.lessonConfirmedAt === null),
       /** The teacher can enter the score and approve now. */
-      readyForDecision: conditionsMet && (!lessonRequired || gate.lessonConfirmedAt !== null) && (!examRequired || dueOn <= today),
+      readyForDecision: conditionsMet && (!examRequired || dueOn <= today),
     };
   }
 

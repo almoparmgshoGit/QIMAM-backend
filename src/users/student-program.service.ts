@@ -17,6 +17,10 @@ const MAX_WRAP_COUNT = 100;
  * The day's attendance row, named for the student by what it counts: the day's wird, or coming into the circle's
  * room. Stored titles stay as they are, for the teacher's sheet.
  */
+/** How many days of her attendance she sees, today included. */
+const ATTENDANCE_DAYS = 14;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 const attendanceTitle = (title: string) => (title === 'حضور بدخول الحلقة' ? 'حضور الحلقة' : 'حضور الورد');
 
 @Injectable()
@@ -71,13 +75,13 @@ export class StudentProgramService {
     await this.plans.settleGates([studentId]);
   }
 
+  /** Her word that she attended: it holds the gate until her teacher or the lesson's staff confirms it. */
   async markLessonAttended(studentId: string, surah: number): Promise<void> {
     await this.openGateOrThrow(studentId, surah);
     await this.prisma.surahGate.updateMany({
       where: { studentId, surah, status: 'PENDING', lessonAttendedAt: null },
       data: { lessonAttendedAt: new Date() },
     });
-    await this.plans.settleGates([studentId]);
   }
 
   async addWrap(studentId: string, surah: number): Promise<{ count: number }> {
@@ -165,7 +169,8 @@ export class StudentProgramService {
     const now = new Date();
     const today = riyadhDate();
     const teacherId = membership.circle.teacher?.id;
-    const [tasks, evaluations, nextSession, attendance, teacherBadges] = await Promise.all([
+    const since = new Date(today.getTime() - (ATTENDANCE_DAYS - 1) * DAY_MS);
+    const [tasks, evaluations, nextSession, attendance, teacherBadges, attendanceRows] = await Promise.all([
       this.prisma.task.findMany({
         where: {
           circleId: membership.circleId,
@@ -220,7 +225,12 @@ export class StudentProgramService {
         select: { attendance: true },
       }),
       teacherId ? this.badgeService.showcaseOf([teacherId]).then((map) => map.get(teacherId) ?? null) : null,
+      this.prisma.evaluation.findMany({
+        where: { studentId, attendanceOn: { gte: since, lte: today }, attendance: { not: null } },
+        select: { attendanceOn: true, attendance: true },
+      }),
     ]);
+    const statusOn = new Map(attendanceRows.map((row) => [row.attendanceOn!.getTime(), row.attendance]));
 
     // In a running isma with a queue, a student of the circle who has no turn, such as one added after it began,
     // takes the last place, so she can come in instead of being told she isn't in the order.
@@ -262,6 +272,11 @@ export class StudentProgramService {
             : null,
       },
       todayAttendance: attendance?.attendance ?? null,
+      /** Her attendance day by day, oldest first and ending today. A day with nothing recorded is null. */
+      attendanceDays: Array.from({ length: ATTENDANCE_DAYS }, (_, index) => {
+        const day = new Date(since.getTime() + index * DAY_MS);
+        return { date: day.toISOString().slice(0, 10), status: statusOn.get(day.getTime()) ?? null };
+      }),
       tasks: tasks.map(({ completions, ...task }) => ({
         ...task,
         done: completions.some(({ dueOn }) => task.recurrence !== 'DAILY' || dueOn.getTime() === today.getTime()),

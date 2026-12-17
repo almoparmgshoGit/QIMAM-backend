@@ -32,24 +32,22 @@ export class TeacherProgramService {
     private readonly stageExams: StageExamService,
   ) {}
 
-  /** Only the gates she approves: in a circle without اعتماد السورة they pass by themselves. */
+  /** Only the gates that wait on her: an exam to score or a lesson to confirm. The rest pass by themselves. */
   async listGates(teacher: StaffActor) {
-    const gates = await this.prisma.surahGate.findMany({
-      where: { status: 'PENDING', student: { memberships: { some: { leftAt: null, circle: { teacherId: teacher.id, archivedAt: null, gateApproval: true } } } } },
+    const open = await this.prisma.surahGate.findMany({
+      where: { status: 'PENDING', student: { memberships: { some: { leftAt: null, circle: { teacherId: teacher.id, archivedAt: null } } } } },
       orderBy: { openedOn: 'asc' },
       include: { student: { select: { fullName: true, trackTemplate: { select: { name: true } } } } },
     });
-    const [described, reflections] = await Promise.all([
-      this.plans.describeGates(gates),
-      this.prisma.tadabburReflection.findMany({
-        where: { OR: gates.map(({ studentId, surah }) => ({ studentId, surah })) },
-        select: { studentId: true, surah: true, body: true },
-      }),
-    ]);
-    return described.map((gate, index) => ({
+    const waiting = await this.plans.teacherGates(open);
+    const reflections = await this.prisma.tadabburReflection.findMany({
+      where: { OR: waiting.map(({ row }) => ({ studentId: row.studentId, surah: row.surah })) },
+      select: { studentId: true, surah: true, body: true },
+    });
+    return waiting.map(({ row, described: gate }) => ({
       ...gate,
-      studentName: gates[index].student.fullName,
-      track: gates[index].student.trackTemplate?.name ?? null,
+      studentName: row.student.fullName,
+      track: row.student.trackTemplate?.name ?? null,
       /** What the student wrote about the lesson for this surah. Apart from `reflection`, the gate's condition. */
       reflectionText: reflections.find((row) => row.studentId === gate.studentId && row.surah === gate.surah)?.body ?? null,
     }));
@@ -85,6 +83,8 @@ export class TeacherProgramService {
       data: { lessonAttendedAt: gate.lessonAttendedAt ?? now, lessonConfirmedAt: now },
     });
     await this.audit.record(teacher, 'gate.lesson_confirm', { type: 'student', id: gate.studentId }, { surah: gate.surah });
+    // The lesson may have been all that was left: without an exam, the gate opens now.
+    await this.plans.settleGates([gate.studentId]);
   }
 
   /** The student goes back to attending, and hears why the gate didn't move. */

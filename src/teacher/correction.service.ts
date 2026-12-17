@@ -15,6 +15,10 @@ const SCHEDULE_GRACE_MS = 2 * 60 * 1000;
 const notFound = () => new ApiError(404, 'not_found');
 const noQueue = () => new ApiError(409, 'correction_no_queue');
 
+/** A public lesson shows from a while before it is due, and for a while after its time if it hasn't started. */
+const PUBLIC_AHEAD_MS = 30 * 24 * 60 * 60 * 1000;
+const PUBLIC_LATE_MS = 3 * 60 * 60 * 1000;
+
 /** The students a correction teacher holds sessions for: accepted, active, of her section and of the track. */
 const trackStudents = (trackId: string | { in: string[] }, section: Section) =>
   ({
@@ -41,6 +45,39 @@ export class CorrectionService {
     private readonly notifications: NotificationsService,
     private readonly audit: AuditService,
   ) {}
+
+  // ---------- درس التلاوة العام ----------
+
+  /** The public lessons coming or running, for anyone with the app: the days and times they are given. */
+  async publicLessons() {
+    const lessons = await this.prisma.liveSession.findMany({
+      where: {
+        kind: 'CORRECTION',
+        correctionAudience: 'PUBLIC',
+        OR: [{ status: 'IN_PROGRESS' }, { status: 'SCHEDULED', scheduledAt: { gte: new Date(Date.now() - PUBLIC_LATE_MS), lte: new Date(Date.now() + PUBLIC_AHEAD_MS) } }],
+      },
+      orderBy: [{ status: 'asc' }, { scheduledAt: 'asc' }],
+      take: 50,
+      select: { id: true, title: true, scheduledAt: true, status: true, teacher: { select: { fullName: true, section: true } } },
+    });
+    return lessons.map(({ teacher, ...lesson }) => ({
+      ...lesson,
+      teacherName: teacher?.fullName ?? null,
+      /** Who it is given to: a men's teacher's lesson, or a women's. */
+      section: teacher?.section ?? null,
+    }));
+  }
+
+  /** A ticket into a public lesson while it runs, by the name given. Everyone may speak, as in a call. */
+  async publicTicket(sessionId: string, name: string) {
+    const lesson = await this.prisma.liveSession.findFirst({
+      where: { id: sessionId, kind: 'CORRECTION', correctionAudience: 'PUBLIC' },
+      select: { title: true, status: true },
+    });
+    if (!lesson) throw notFound();
+    if (lesson.status !== 'IN_PROGRESS') throw new ApiError(409, lesson.status === 'SCHEDULED' ? 'session_not_live' : 'lesson_over');
+    return { ...(await this.circleVoice.ticketForGuest(sessionId, name)), title: lesson.title };
+  }
 
   /** Her tracks and her section. A teacher with no tracks is not a correction teacher. */
   async teacherOrThrow(teacher: StaffActor) {
@@ -100,6 +137,14 @@ export class CorrectionService {
     const { section, trackIds } = await this.teacherOrThrow(teacher);
     if (!trackIds.includes(dto.trackId)) throw new ApiError(403, 'not_correction_track');
 
+    if (dto.audience === 'PUBLIC') {
+      const lesson = await this.prisma.liveSession.create({
+        data: { kind: 'CORRECTION', title: dto.title, scheduledAt, teacherId: teacher.id, trackTemplateId: dto.trackId, correctionMode: 'GROUP', correctionAudience: 'PUBLIC' },
+        select: { id: true },
+      });
+      await this.audit.record(teacher, 'correction.schedule', { type: 'session', id: lesson.id }, { mode: 'GROUP', audience: 'PUBLIC' });
+      return lesson;
+    }
     const participants = await this.resolve(dto.trackId, section, dto.audience, dto.circleIds, dto.studentIds);
     if (participants.length === 0) throw new ApiError(409, 'correction_no_students');
     if (dto.studentIds && participants.length !== new Set(dto.studentIds).size) throw new ApiError(409, 'student_not_in_track');
@@ -132,7 +177,7 @@ export class CorrectionService {
   async addParticipants(teacher: StaffActor, sessionId: string, dto: AddCorrectionParticipantsDto) {
     const session = await this.ownSession(teacher, sessionId);
     if (session.status !== 'SCHEDULED' && session.status !== 'IN_PROGRESS') throw new ApiError(409, 'invalid_session_state');
-    if (session.correctionMode === 'SINGLE' || !session.trackTemplateId) throw noQueue();
+    if (session.correctionMode === 'SINGLE' || !session.trackTemplateId || session.correctionAudience === 'PUBLIC') throw noQueue();
     const { section } = await this.teacherOrThrow(teacher);
     const found = [
       ...(dto.circleIds ? await this.resolve(session.trackTemplateId, section, 'CIRCLES', dto.circleIds) : []),
@@ -303,7 +348,7 @@ export class CorrectionService {
       },
     });
     const { trackTemplateId, correctionMode, correctionAudience, teacher } = session;
-    if (!trackTemplateId || !correctionMode || session.studentId || !teacher || correctionAudience === 'STUDENTS') return;
+    if (!trackTemplateId || !correctionMode || session.studentId || !teacher || correctionAudience === 'STUDENTS' || correctionAudience === 'PUBLIC') return;
     const circleIds = correctionAudience === 'CIRCLES' ? session.correctionCircles.map(({ circleId }) => circleId) : undefined;
     // A session of circles with none left has nobody new to take in.
     if (circleIds?.length === 0) return;

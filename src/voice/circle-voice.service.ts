@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { ApiError } from '../common/api-error.js';
 import { correctionStateOf } from '../common/correction-queue.js';
@@ -48,6 +49,21 @@ export class CircleVoiceService {
       name: session.teacher?.fullName ?? '',
       role: 'HOST',
     });
+  }
+
+  /**
+   * Anyone in a public lesson: no account, a name only. They come in listening and raise a hand, and the teacher
+   * opens the microphone of whoever she lets speak. 32 characters, as the room's teacher routes take.
+   */
+  async ticketForGuest(sessionId: string, name: string) {
+    const identity = `guest_${randomBytes(20).toString('base64url').slice(0, 26)}`;
+    return this.livekit.ticket(LiveKitService.circleRoomName(sessionId), { id: identity, name, role: 'STUDENT' });
+  }
+
+  /** Lets someone in the room speak, or takes the microphone back. Either way a raised hand comes down. */
+  async setSpeaking(teacherId: string, sessionId: string, identity: string, speaking: boolean): Promise<void> {
+    await this.liveOrThrow(teacherId, sessionId);
+    await this.livekit.setSpeaking(LiveKitService.circleRoomName(sessionId), identity, speaking);
   }
 
   /** For a student still in the circle the session is for, or in a correction teacher's session. */

@@ -2,12 +2,13 @@ import type { Role } from '../generated/prisma/enums.js';
 import { isSupportKey, supportTicketOf, teacherChatOf } from './support-keys.js';
 
 /** A dashboard page a notice is about, under the role's own path. */
-export type StaffPage = 'tasks' | 'approvals' | 'certificates' | 'stage-exams' | 'support' | 'messages';
+export type StaffPage = 'tasks' | 'attendance' | 'approvals' | 'certificates' | 'stage-exams' | 'support' | 'messages';
 
 /** The dashboard page a staff notice opens, from its dedupe key. Null when it is about nothing in particular. */
 export function staffPageOf(key: string | null | undefined): StaffPage | null {
   if (!key) return null;
   if (key.startsWith('task-done')) return 'tasks';
+  if (key.startsWith('attendance')) return 'attendance';
   if (key.startsWith('gate-ready') || key.startsWith('request')) return 'approvals';
   if (key.startsWith('honor-certificate')) return 'certificates';
   if (key.startsWith('stage-exam')) return 'stage-exams';

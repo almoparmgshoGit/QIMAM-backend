@@ -1,3 +1,4 @@
+import { speakSchema } from '../lessons/tadabbur-lessons.schemas.js';
 import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Query } from '@nestjs/common';
 import { CurrentStaff, Dashboard, Roles, type StaffActor } from '../auth/staff.decorators.js';
 import { idSchema } from '../common/staff-api.js';
@@ -9,6 +10,8 @@ import {
   attendanceSchema,
   type AttendanceSheetDto,
   attendanceSheetSchema,
+  attendanceSheetQuerySchema,
+  type AttendanceSheetQueryDto,
   type CreateRecitationDto,
   createRecitationSchema,
   type CreateSessionDto,
@@ -135,8 +138,8 @@ export class TeacherController {
   }
 
   @Get('attendance')
-  attendanceSheet(@CurrentStaff() staff: StaffActor) {
-    return this.teacher.attendanceSheet(staff);
+  attendanceSheet(@CurrentStaff() staff: StaffActor, @Query({ schema: attendanceSheetQuerySchema }) query: AttendanceSheetQueryDto) {
+    return this.teacher.attendanceSheet(staff, query.date);
   }
 
   @Post('attendance/sheet')
@@ -215,6 +218,18 @@ export class TeacherController {
     @Param('studentId', { schema: idSchema }) studentId: string,
   ) {
     await this.circleVoice.mute(staff.id, id, studentId);
+  }
+
+  /** In a public lesson: lets someone who raised a hand speak, or takes the microphone back. */
+  @Post('sessions/:id/group/students/:studentId/speak')
+  @HttpCode(204)
+  async groupSpeak(
+    @CurrentStaff() staff: StaffActor,
+    @Param('id', { schema: idSchema }) id: string,
+    @Param('studentId', { schema: idSchema }) studentId: string,
+    @Body({ schema: speakSchema }) body: z.infer<typeof speakSchema>,
+  ) {
+    await this.circleVoice.setSpeaking(staff.id, id, studentId, body.speaking);
   }
 
   @Post('sessions/:id/group/students/:studentId/remove')

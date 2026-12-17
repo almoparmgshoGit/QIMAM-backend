@@ -52,6 +52,8 @@ const notFound = () => new ApiError(404, 'not_found');
  * sheet still says when she came in.
  */
 const ENTERED_ROOM_TITLE = 'حضور بدخول الحلقة';
+/** How many days back a teacher can still correct her attendance sheet. */
+const SHEET_CORRECTION_DAYS = 14;
 
 @Injectable()
 export class TeacherService implements OnModuleInit {
@@ -109,10 +111,14 @@ export class TeacherService implements OnModuleInit {
         notRecorded: studentIds.length - recorded.size,
         overdueTasks: tasks.filter(({ status }) => status === 'overdue').length,
         incomingTransfers,
-        // Only gates she approves: without اعتماد السورة they pass by themselves.
-        awaitingGates: await this.prisma.surahGate.count({
-          where: { status: 'PENDING', student: { memberships: { some: { leftAt: null, circle: { teacherId: teacher.id, archivedAt: null, gateApproval: true } } } } },
-        }),
+        // Only gates that wait on her: an exam to score or a lesson to confirm. The rest pass by themselves.
+        awaitingGates: (
+          await this.plans.teacherGates(
+            await this.prisma.surahGate.findMany({
+              where: { status: 'PENDING', student: { memberships: { some: { leftAt: null, circle: { teacherId: teacher.id, archivedAt: null } } } } },
+            }),
+          )
+        ).length,
       },
       today: members.map(({ student }) => ({
         id: student.id,
@@ -143,7 +149,7 @@ export class TeacherService implements OnModuleInit {
         select: {
           circleId: true,
           circle: { select: CIRCLE_LIVE_SELECT },
-          student: { select: { id: true, fullName: true, section: true, trackTemplate: { select: { name: true, recitationMode: true } } } },
+          student: { select: { id: true, fullName: true, phone: true, section: true, trackTemplate: { select: { name: true, recitationMode: true } } } },
         },
       }),
       this.settings.get('liveSessions'),
@@ -166,6 +172,8 @@ export class TeacherService implements OnModuleInit {
       items: members.map(({ student, circleId, circle }) => ({
         id: student.id,
         name: student.fullName,
+        /** So the teacher can reach her from the list. */
+        phone: student.phone,
         track: student.trackTemplate?.name ?? null,
         circleId,
         /** Whether she can be given a voice session for her recitation, as createSession allows it. */
@@ -316,7 +324,7 @@ export class TeacherService implements OnModuleInit {
    * marked present came into a session's room. The day is the open attendance window's, and the window says whether
    * the sheet can be saved now.
    */
-  async attendanceSheet(teacher: TeacherRef) {
+  async attendanceSheet(teacher: TeacherRef, date_?: string) {
     const circles = await this.circles(teacher.id);
     const members = await this.prisma.circleMembership.findMany({
       where: { leftAt: null, circleId: { in: circles.map(({ id }) => id) } },
@@ -324,16 +332,22 @@ export class TeacherService implements OnModuleInit {
       select: { circleId: true, student: { select: { id: true, fullName: true } } },
     });
     const window = attendanceWindow(await this.settings.get('attendance'));
-    const date = window.day;
+    const date = date_ ? this.pastSheetDay(date_, window.day) : window.day;
+    const current = date.getTime() === window.day.getTime();
     const marked = await this.prisma.evaluation.findMany({
       where: { studentId: { in: members.map(({ student }) => student.id) }, attendanceOn: date },
       select: { studentId: true, attendance: true, title: true, createdAt: true },
     });
     const markOf = new Map(marked.map((row) => [row.studentId, row]));
     // Whether the wird is done is today's, while the sheet may still be the day a window past midnight opened on.
-    const wirdDone = await this.wirdDoneToday(members.map(({ student }) => student.id));
+    const wirdDone = current ? await this.wirdDoneToday(members.map(({ student }) => student.id)) : new Set<string>();
     return {
       date,
+      /** The day attendance is taken for now. Days before it, back to the oldest, can still be corrected. */
+      today: window.day,
+      oldest: new Date(window.day.getTime() - SHEET_CORRECTION_DAYS * DAY_MS),
+      /** Whether the teacher can save this day: a past day always, the current one while the window is open. */
+      editable: !current || window.open,
       window: { enabled: window.enabled, open: window.open, opensAt: window.opensAt, closesAt: window.closesAt },
       circles: circles.map(({ id, name, liveRecitation, hasRecitation }) => ({
         id,
@@ -365,8 +379,11 @@ export class TeacherService implements OnModuleInit {
    * is open. A student whose day changed since the teacher's page loaded keeps what she has now: she finished her wird
    * or came into the room meanwhile, and "the rest are absent" on a page from before must not undo it. Returns those kept.
    */
-  async saveAttendanceSheet(teacher: StaffActor, { entries }: AttendanceSheetDto): Promise<{ kept: string[] }> {
-    const day = await this.openAttendanceDay();
+  async saveAttendanceSheet(teacher: StaffActor, { entries, date }: AttendanceSheetDto): Promise<{ kept: string[] }> {
+    // A past day is corrected whatever the window, such as an absence marked before her attendance came through.
+    const window = attendanceWindow(await this.settings.get('attendance'));
+    const past = date ? this.pastSheetDay(date, window.day) : null;
+    const day = past && past.getTime() !== window.day.getTime() ? past : await this.openAttendanceDay();
     const members = await this.prisma.circleMembership.findMany({
       where: {
         studentId: { in: entries.map(({ studentId }) => studentId) },
@@ -822,6 +839,15 @@ export class TeacherService implements OnModuleInit {
     return attendanceWindow(await this.settings.get('attendance'), at).day;
   }
 
+  /** A day of the sheet the teacher asked for: the current one, or one of the days before it she may still correct. */
+  private pastSheetDay(date: string, current: Date): Date {
+    const day = new Date(`${date}T00:00:00Z`);
+    if (day.getTime() > current.getTime() || day.getTime() < current.getTime() - SHEET_CORRECTION_DAYS * DAY_MS) {
+      throw new ApiError(400, 'attendance_day_out_of_range');
+    }
+    return day;
+  }
+
   /** The day a teacher's own marks go to now. Outside the administration's attendance window they are refused. */
   private async openAttendanceDay(): Promise<Date> {
     const window = attendanceWindow(await this.settings.get('attendance'));
@@ -1030,7 +1056,7 @@ type SessionRow = {
   entryMode: 'OPEN' | 'TURN' | 'GROUP' | null;
   evaluations: { id: string }[];
   correctionMode: 'GROUP' | 'STUDENT_QUEUE' | 'CIRCLE_QUEUE' | 'SINGLE' | null;
-  correctionAudience: 'TRACK' | 'CIRCLES' | 'STUDENTS' | null;
+  correctionAudience: 'TRACK' | 'CIRCLES' | 'STUDENTS' | 'PUBLIC' | null;
   trackTemplate: { id: string; name: string } | null;
   correctionCircles: { circle: { id: string; name: string } }[];
   _count: { correctionTurns: number };
