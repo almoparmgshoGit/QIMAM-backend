@@ -239,16 +239,20 @@ export const stageExamModeSchema = z.strictObject({ mode: z.enum(['OFF', 'REQUIR
 
 export { admissionSettingsSchema, appUpdatesSettingsSchema, attendanceSettingsSchema, liveSessionsSettingsSchema, enrollmentSettingsSchema, registrationSettingsSchema, landingSettingsSchema, contactSettingsSchema, supportGroupsSettingsSchema, featureSettingsSchema, gateSettingsSchema, permissionSettingsSchema, stageExamSettingsSchema };
 
-/** An exception covers one student, or every student currently in one circle: exactly one of the two ids. */
+/**
+ * An exception covers one student, or every student in each of the chosen circles: a student, or circles, never
+ * both. circleId is the single circle an older dashboard sends.
+ */
 export const createExceptionSchema = z.strictObject({
   studentId: idSchema.optional(),
   circleId: idSchema.optional(),
+  circleIds: z.array(idSchema).min(1).max(300).optional(),
   type: z.enum(['SKIP_WRAP', 'SKIP_TAFSIR', 'SKIP_EXAM', 'RELAXED_GATE', 'POSTPONE_EXAM']),
   reason: textField(300),
   /** Omit for a permanent exception. */
   expiresAt: z.iso.datetime({ offset: true }).optional(),
 }).superRefine((value, ctx) => {
-  if (Boolean(value.studentId) === Boolean(value.circleId)) {
+  if (Boolean(value.studentId) === Boolean(value.circleId || value.circleIds?.length)) {
     ctx.addIssue({ code: 'custom', path: ['circleId'], message: 'give either a student or a circle' });
   }
   if (value.type === 'POSTPONE_EXAM' && !value.expiresAt) {

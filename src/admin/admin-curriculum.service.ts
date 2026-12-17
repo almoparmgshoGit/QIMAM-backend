@@ -357,23 +357,28 @@ export class AdminCurriculumService {
     }));
   }
 
-  /** For one student, or for every student currently in a circle, those who join later included. */
-  async createException(admin: StaffActor, dto: CreateExceptionDto) {
-    const found = dto.circleId
-      ? await this.prisma.circle.findFirst({ where: { id: dto.circleId, archivedAt: null }, select: { id: true } })
-      : await this.prisma.user.findFirst({ where: { id: dto.studentId, role: 'STUDENT' }, select: { id: true } });
-    if (!found) throw notFound();
-    const row = await this.prisma.gateException.create({
-      data: { ...dto, expiresAt: dto.expiresAt ? new Date(dto.expiresAt) : null, createdById: admin.id },
-      select: { id: true },
+  /**
+   * For one student, or for every student in each chosen circle, those who join later included. Each circle gets its
+   * own exception, so one can be removed later without touching the others.
+   */
+  async createException(admin: StaffActor, { circleId, circleIds, studentId, expiresAt, ...dto }: CreateExceptionDto) {
+    const fields = { ...dto, expiresAt: expiresAt ? new Date(expiresAt) : null, createdById: admin.id };
+    if (studentId) {
+      if (!(await this.prisma.user.findFirst({ where: { id: studentId, role: 'STUDENT' }, select: { id: true } }))) throw notFound();
+      const row = await this.prisma.gateException.create({ data: { ...fields, studentId }, select: { id: true } });
+      await this.audit.record(admin, 'gate.add_exception', { type: 'student', id: studentId }, { type: dto.type });
+      return { ...row, count: 1 };
+    }
+
+    const ids = [...new Set([...(circleIds ?? []), ...(circleId ? [circleId] : [])])];
+    const found = await this.prisma.circle.count({ where: { id: { in: ids }, archivedAt: null } });
+    if (found !== ids.length) throw notFound();
+    const rows = await this.prisma.gateException.createManyAndReturn({
+      data: ids.map((id) => ({ ...fields, circleId: id })),
+      select: { id: true, circleId: true },
     });
-    await this.audit.record(
-      admin,
-      'gate.add_exception',
-      dto.circleId ? { type: 'circle', id: dto.circleId } : { type: 'student', id: dto.studentId! },
-      { type: dto.type },
-    );
-    return row;
+    for (const row of rows) await this.audit.record(admin, 'gate.add_exception', { type: 'circle', id: row.circleId! }, { type: dto.type });
+    return { id: rows[0].id, count: rows.length };
   }
 
   async removeException(admin: StaffActor, id: string): Promise<void> {
