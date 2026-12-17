@@ -22,6 +22,7 @@ import {
   projectFinish,
   resumeIndexAfter,
   sessionsOf,
+  stepOptions,
   wirdConfigOf,
 } from './plan-engine.js';
 
@@ -419,6 +420,21 @@ describe('the wird steps', () => {
       expect(config.recitationMode).toBe('NONE');
       expect(config.steps.some(({ kind }) => kind === 'SESSION')).toBe(false);
     }
+  });
+
+  it("takes the teacher's «سمّعتُ» in place of the track's, and keeps the step for it alone", () => {
+    const template = { wirdSteps: null, recitationMode: 'LIVE' as const, repeatTarget: 3, reviewTarget: 2, listenTarget: 2 };
+    const session = (config: ReturnType<typeof wirdConfigOf>) => config.steps.find(({ kind }) => kind === 'SESSION');
+    // Null follows the track, which by default lets no one confirm it.
+    expect(stepOptions(session(wirdConfigOf(template, { hasRecitation: true, recitationMode: null, selfConfirm: null }))).selfConfirm).toBe(false);
+    const own = wirdConfigOf(template, { hasRecitation: true, recitationMode: null, selfConfirm: true });
+    expect(canSelfMark(session(own)!)).toBe(true);
+    // Neither sessions nor recordings: the step stays with «سمّعتُ» alone, and goes with it off.
+    const selfOnly = wirdConfigOf(template, { hasRecitation: false, recitationMode: null, selfConfirm: true });
+    expect(selfOnly.recitationMode).toBe('NONE');
+    expect(canSelfMark(session(selfOnly)!)).toBe(true);
+    expect(session(wirdConfigOf(template, { hasRecitation: false, recitationMode: null, selfConfirm: false }))).toBeUndefined();
+    expect(session(wirdConfigOf(template, { hasRecitation: false, recitationMode: null, selfConfirm: null }))).toBeUndefined();
   });
 
   it("takes a circle's own recitation in place of its track's", () => {

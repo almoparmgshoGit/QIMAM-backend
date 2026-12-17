@@ -9,6 +9,7 @@ import { AuditService } from '../prisma/audit.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { NotificationsService } from '../program/notifications.service.js';
 import { effectiveRecitationMode } from '../program/plan-engine.js';
+import { hasRecordingExcuse } from '../program/session-step.js';
 import { filePaths, StorageService } from '../storage/storage.service.js';
 import { TeacherService } from '../teacher/teacher.service.js';
 import {
@@ -99,7 +100,7 @@ export class RecordingsService {
       select: { circleId: true, circle: { select: CIRCLE_RECITATION_SELECT } },
     });
     if (!membership) throw new ApiError(409, 'no_circle');
-    if (!membership.circle.hasRecitation) throw new ApiError(409, 'circle_has_no_recitation');
+    if (!membership.circle.hasRecitation && !(await hasRecordingExcuse(this.prisma, studentId))) throw new ApiError(409, 'circle_has_no_recitation');
     // Only a circle that recites by recording, alone or beside voice sessions, takes them: its own mode, or else its
     // track's. Students with no track yet keep the default, online.
     const student = await this.prisma.user.findUnique({
@@ -107,7 +108,8 @@ export class RecordingsService {
       select: { section: true, trackTemplate: { select: { recitationMode: true } } },
     });
     const mode = effectiveRecitationMode(student?.trackTemplate?.recitationMode, membership.circle, student?.section);
-    if (mode !== 'RECORDING' && mode !== 'BOTH') throw new ApiError(409, 'track_has_no_recordings');
+    // A teacher may open a recording for one student who missed her voice session.
+    if (mode !== 'RECORDING' && mode !== 'BOTH' && !(await hasRecordingExcuse(this.prisma, studentId))) throw new ApiError(409, 'track_has_no_recordings');
     const pending = await this.prisma.recitationRecording.count({ where: { studentId, reviewedAt: null } });
     if (pending >= MAX_PENDING_RECORDINGS) throw new ApiError(409, 'too_many_pending_recordings');
 

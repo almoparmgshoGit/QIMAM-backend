@@ -2,7 +2,8 @@ import { TRACK_ORDER } from '../common/ordering.js';
 import { Injectable } from '@nestjs/common';
 import { BadgesService } from '../badges/badges.service.js';
 import { ApiError } from '../common/api-error.js';
-import { studentCircleRecitation } from '../common/circle-recitation.js';
+import { studentCircleRecitation, studentRecitation } from '../common/circle-recitation.js';
+import { sessionStepState, takesVoiceSessions } from '../program/session-step.js';
 import { ATTENDANCE_DAY, riyadhDate } from '../common/staff-api.js';
 import { seventhLabel, seventhOf } from '../common/sevenths.js';
 import { findSurah } from '../common/surahs.js';
@@ -21,6 +22,7 @@ import {
   nextSegmentReview,
   projectFinish,
   canSelfMark,
+  effectiveRecitationMode,
   reviewRange,
   sessionName,
   sessionsOf,
@@ -220,6 +222,8 @@ export class StudentViewService {
     if (!plan || !resolved) return null;
     const { rules, hold } = resolved;
     const units = buildUnits(rules.dailyUnit, plan.surahOrder, plan.pageRange, rules.dailyAyahs);
+    // A gate waiting on no one passes as soon as it is read, so one left from before the teacher turned approval off moves on.
+    await this.plans.settleGates([studentId]);
     const [summaries, gateRows] = await Promise.all([
       this.plans.summaries([studentId]),
       this.prisma.surahGate.findMany({ where: { studentId, status: 'PENDING' } }),
@@ -250,9 +254,10 @@ export class StudentViewService {
     const counts = wirdCountsOf(progressRow);
     // Her circle's own recitation comes before her track's. Men have no online recitation, so where she would
     // recite both ways, a man sends recordings.
-    const [circleRecitation, student] = await Promise.all([
+    const [circleRecitation, student, membership] = await Promise.all([
       studentCircleRecitation(this.prisma, studentId),
       this.prisma.user.findUnique({ where: { id: studentId }, select: { section: true } }),
+      this.prisma.circleMembership.findFirst({ where: { studentId, leftAt: null }, select: { circleId: true } }),
     ]);
     const config = wirdConfigOf(plan.template, circleRecitation, student?.section ?? null);
     // The review step can go over several portions before today's, as the track sets.
@@ -273,6 +278,11 @@ export class StudentViewService {
             orderBy: [{ status: 'desc' }, { startedAt: { sort: 'desc', nulls: 'last' } }, { scheduledAt: 'asc' }],
             select: { id: true, title: true, status: true, scheduledAt: true },
           })
+        : null;
+    // With voice sessions, «سمّعتُ» waits for the day's session to end, and one who missed it asks to be excused.
+    const sessionState =
+      sessionStep && takesVoiceSessions(config.recitationMode) && next && doneToday === null
+        ? await sessionStepState(this.prisma, await this.settings.get('attendance'), studentId, membership?.circleId ?? null)
         : null;
     const stepSubtitle = (step: (typeof config.steps)[number]) => {
       if (step.kind === 'REVIEW' && !previous) return 'لا يوجد نصيب سابق بعد';
@@ -382,6 +392,12 @@ export class StudentViewService {
       recitationMode: config.recitationMode,
       /** The voice session for the session step, when the teacher has set one up. Only on a LIVE track. */
       liveSession,
+      /**
+       * Where the session step stands today, with voice sessions: whether the day's session ended, whether she
+       * attended it, and her request to be excused (PENDING, RECORDING: she may send a recording instead, EXCUSED).
+       * Null without voice sessions, or once today's wird is done.
+       */
+      sessionToday: sessionState && { ended: sessionState.ended, attended: sessionState.attended, excuse: sessionState.excuse },
       /**
        * The day's portion split into the track's sessions, such as morning and evening, each marked done on its own.
        * Empty when the track keeps the day whole. The wird completes once every session is done.
@@ -582,6 +598,7 @@ export class StudentViewService {
     const step = config.steps[position];
     // A counted step finishes through its counter, and a session through the teacher, unless the track lets her mark it.
     if (!canSelfMark(step)) throw new ApiError(400, step.kind === 'SESSION' ? 'step_needs_teacher' : 'step_is_counted');
+    if (step.kind === 'SESSION' && done) await this.assertSessionHeard(studentId);
 
     const row = await this.prisma.wirdProgress.findUnique({ where: { planId_unitIndex: { planId, unitIndex } } });
     const counts = wirdCountsOf(row);
@@ -650,6 +667,7 @@ export class StudentViewService {
       create: { studentId, surah, body },
       update: { body },
     });
+    await this.plans.settleGates([studentId]);
   }
 
   async reflection(studentId: string, surah: number) {
@@ -1029,6 +1047,19 @@ export class StudentViewService {
     const row = await this.prisma.evaluation.findFirst({ where: { id: evaluationId, studentId, segmentStatus: { not: null } }, select: { id: true } });
     if (!row) throw new ApiError(404, 'not_found');
     await this.prisma.segmentReview.createMany({ data: [{ evaluationId, doneOn: riyadhDate() }], skipDuplicates: true });
+  }
+
+  /**
+   * «سمّعتُ» with voice sessions comes once the day's session has ended, and only to one who attended it. One who
+   * missed it asks her teacher to be excused instead.
+   */
+  private async assertSessionHeard(studentId: string): Promise<void> {
+    const { section, trackMode, circle } = await studentRecitation(this.prisma, studentId);
+    if (!takesVoiceSessions(effectiveRecitationMode(trackMode, circle, section))) return;
+    const membership = await this.prisma.circleMembership.findFirst({ where: { studentId, leftAt: null }, select: { circleId: true } });
+    const state = await sessionStepState(this.prisma, await this.settings.get('attendance'), studentId, membership?.circleId ?? null);
+    if (!state.ended) throw new ApiError(409, 'session_not_ended');
+    if (!state.attended) throw new ApiError(409, 'session_not_attended');
   }
 
   private async currentWird(studentId: string) {

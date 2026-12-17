@@ -547,6 +547,11 @@ export interface CircleRecitation {
   hasRecitation: boolean;
   /** Null follows the track. */
   recitationMode: RecitationMode | null;
+  /**
+   * The teacher's «سمّعتُ»: whether the student may confirm the session step herself, in place of the track's
+   * setting. Null or left out follows the track. True keeps the step in a circle without isma, with this button alone.
+   */
+  selfConfirm?: boolean | null;
 }
 
 /**
@@ -580,10 +585,16 @@ export function wirdConfigOf(
   section: 'MEN' | 'WOMEN' | null = null,
 ): WirdConfig {
   const recitationMode = effectiveRecitationMode(template.recitationMode, circle, section);
-  const steps = (template.wirdSteps as WirdStepDef[] | null) ?? DEFAULT_WIRD_STEPS;
+  const ownSelfConfirm = circle?.selfConfirm ?? null;
+  const trackSteps = (template.wirdSteps as WirdStepDef[] | null) ?? DEFAULT_WIRD_STEPS;
+  const steps =
+    ownSelfConfirm === null
+      ? trackSteps
+      : trackSteps.map((step) => (step.kind === 'SESSION' ? { ...step, options: { ...step.options, selfConfirm: ownSelfConfirm } } : step));
   return {
-    // The step stays in the track, so switching back to a mode with recitation brings it back as it was.
-    steps: recitationMode === 'NONE' ? steps.filter(({ kind }) => kind !== 'SESSION') : steps,
+    // The step stays in the track, so switching back to a mode with recitation brings it back as it was. Without
+    // recitation it stays only where the teacher lets the student confirm it herself.
+    steps: recitationMode === 'NONE' && ownSelfConfirm !== true ? steps.filter(({ kind }) => kind !== 'SESSION') : steps,
     recitationMode,
     repeatTarget: template.repeatTarget,
     reviewTarget: template.reviewTarget,

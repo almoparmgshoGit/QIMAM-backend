@@ -65,6 +65,8 @@ describe('program', () => {
     const { id: circleId } = (await supervisorA.post('/v1/supervisor/circles').send({ name: `حلقة ${randomId().slice(0, 6)}`, teacherId: teacher.id, trackId: await trackIdOf(t) }).expect(201)).body as { id: string };
     const student = await newStudent();
     await supervisorA.post(`/v1/supervisor/circles/${circleId}/students`).send({ studentId: student.id }).expect(204);
+    // These tests decide gates themselves, so the teacher approves each surah, which is off for a new circle.
+    await teacher.client.patch(`/v1/teacher/circle-settings/${circleId}`).send({ gateApproval: true }).expect(200);
     return { teacher, circleId, student };
   }
 
@@ -200,6 +202,52 @@ describe('program', () => {
       await complete(student.accessToken).expect(204);
       await t.http().delete('/v1/me').set(bearer(student.accessToken)).expect(204);
       expect(await t.prisma.studentPlan.count({ where: { studentId: student.id } })).toBe(0);
+    });
+  });
+
+  describe('circle settings', () => {
+    it('opens the next surah by itself where the teacher does not approve, with no exam', async () => {
+      const room = await classroom();
+      await onShortPlan(room.student.id, [113, 114], 'TEACHER');
+      await room.teacher.client.patch(`/v1/teacher/circle-settings/${room.circleId}`).send({ gateApproval: false }).expect(200);
+      await complete(room.student.accessToken).expect(204);
+      expect((await program(room.student.accessToken)).gate).toBeNull();
+      expect(await t.prisma.surahGate.findFirst({ where: { studentId: room.student.id, surah: 113 }, select: { status: true } })).toEqual({ status: 'PASSED' });
+      expect((await room.teacher.client.get('/v1/teacher/gates').expect(200)).body).toEqual([]);
+    });
+
+    it('lets the teacher choose how she hears her circle, and only her own circles', async () => {
+      const room = await classroom();
+      const other = await classroom();
+      await other.teacher.client.patch(`/v1/teacher/circle-settings/${room.circleId}`).send({ live: false }).expect(404);
+      const { body } = await room.teacher.client
+        .patch(`/v1/teacher/circle-settings/${room.circleId}`)
+        .send({ live: false, recording: false, selfConfirm: true })
+        .expect(200);
+      expect(body).toMatchObject({ live: false, recording: false, selfConfirm: true });
+      // «سمّعتُ» alone keeps the step, with neither sessions nor recordings.
+      expect(await t.prisma.circle.findUnique({ where: { id: room.circleId }, select: { hasRecitation: true, selfConfirm: true } })).toEqual({ hasRecitation: false, selfConfirm: true });
+      const listed = (await room.teacher.client.get('/v1/teacher/circle-settings').expect(200)).body as { id: string; recording: boolean }[];
+      expect(listed.find(({ id }) => id === room.circleId)).toMatchObject({ recording: false });
+      await room.teacher.client.patch(`/v1/teacher/circle-settings/${room.circleId}`).send({ recording: true }).expect(200);
+      expect(await t.prisma.circle.findUnique({ where: { id: room.circleId }, select: { hasRecitation: true, recitationMode: true } })).toEqual({ hasRecitation: true, recitationMode: 'RECORDING' });
+    });
+
+    it('takes a request from a student who missed the day\'s session, for her teacher to decide', async () => {
+      const room = await classroom();
+      const excuse = () => t.http().post('/v1/me/wird/session-excuse').set(bearer(room.student.accessToken));
+      // Nothing has ended yet.
+      await excuse().expect(409);
+      await t.prisma.liveSession.create({
+        data: { circleId: room.circleId, teacherId: room.teacher.id, studentId: room.student.id, title: 'تسميع', scheduledAt: new Date(), startedAt: new Date(), endedAt: new Date(), status: 'COMPLETED' },
+      });
+      await excuse().expect(201);
+      await excuse().expect(409);
+      const pending = (await room.teacher.client.get('/v1/teacher/session-excuses').expect(200)).body as { id: string; student: { id: string } }[];
+      expect(pending.map(({ student }) => student.id)).toEqual([room.student.id]);
+      await room.teacher.client.post(`/v1/teacher/session-excuses/${pending[0].id}/decide`).send({ decision: 'RECORDING' }).expect(204);
+      await room.teacher.client.post(`/v1/teacher/session-excuses/${pending[0].id}/decide`).send({ decision: 'EXCUSED' }).expect(409);
+      expect((await room.teacher.client.get('/v1/teacher/session-excuses').expect(200)).body).toEqual([]);
     });
   });
 
@@ -1773,13 +1821,12 @@ describe('program', () => {
   });
 
   describe('accounts and students', () => {
-    it('masks phone numbers in lists, and filters', async () => {
+    it('shows full phone numbers in lists, and filters', async () => {
       const student = await newStudent();
       const { items } = (await admin.get('/v1/admin/students?status=awaitingAssignment&limit=100').expect(200)).body as { items: { id: string; phone: string; status: string }[] };
       const row = items.find(({ id }) => id === student.id);
       expect(row?.status).toBe('awaitingAssignment');
-      expect(row?.phone).toMatch(/^\+966 ••• ••\d\d$/);
-      expect(row?.phone).not.toContain(student.phone.slice(5));
+      expect(row?.phone).toBe(student.phone);
     });
 
     it('adds a student, who then signs in with that number', async () => {

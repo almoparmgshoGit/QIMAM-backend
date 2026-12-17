@@ -48,7 +48,7 @@ const setup = (row: Record<string, unknown> | null) => {
     studentsInRoom: vi.fn().mockResolvedValue(['b'.repeat(32), `${LESSON_GUEST_PREFIX}${'x'.repeat(26)}`]),
     remove: vi.fn().mockResolvedValue(undefined),
   };
-  const service = new TadabburLessonsService(prisma as never, audit as never, {} as never, livekit as never);
+  const service = new TadabburLessonsService(prisma as never, audit as never, {} as never, livekit as never, { settleGates: vi.fn() } as never);
   return { service, prisma, audit, livekit };
 };
 

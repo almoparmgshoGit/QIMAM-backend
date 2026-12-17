@@ -5,6 +5,7 @@ import { presentFromWork, WIRD_DONE_TITLE } from '../common/attendance-present.j
 import { studentCircleRecitation } from '../common/circle-recitation.js';
 import { circleConsolidationDays, consolidationDaysFor, consolidationHoldFor } from './consolidation.js';
 import { pausesFor } from './plan-pause.js';
+import { hasRecordingExcuse } from './session-step.js';
 import { riyadhDate } from '../common/staff-api.js';
 import { findSurah } from '../common/surahs.js';
 import type { Prisma } from '../generated/prisma/client.js';
@@ -88,6 +89,8 @@ interface GateContext {
   /** Null until the administration publishes the surah's lesson. */
   content: { journaling: boolean } | null;
   reflected: boolean;
+  /** اعتماد السورة: her circle's teacher approves the gate. Off, it passes by itself once its conditions are met. */
+  approval: boolean;
 }
 
 /** The later of two days. A null second day leaves the first. */
@@ -436,7 +439,7 @@ export class PlanService {
    * heard the way the track recites. Nothing changes once today's wird is done, since the next portion hasn't
    * been started yet.
    */
-  async markSessionStep(studentId: string, event: SessionEvent): Promise<void> {
+  async markSessionStep(studentId: string, event: SessionEvent | { kind: 'EXCUSED' }): Promise<void> {
     const plan = await this.prisma.studentPlan.findUnique({
       where: { studentId },
       select: { id: true, status: true, completedUnits: true, startOn: true, template: { select: { wirdSteps: true, recitationMode: true, repeatTarget: true, reviewTarget: true, listenTarget: true } } },
@@ -444,7 +447,13 @@ export class PlanService {
     if (!plan || plan.status !== 'ACTIVE' || plan.startOn > riyadhDate()) return;
     const config = wirdConfigOf(plan.template, await studentCircleRecitation(this.prisma, studentId));
     const step = config.steps.find(({ kind }) => kind === 'SESSION');
-    if (!step || !sessionEventFinishes(stepOptions(step).completion, event, config.recitationMode)) return;
+    if (!step) return;
+    // The teacher excused the step, or heard the recording she let the student send in place of the session she missed.
+    const finishes =
+      event.kind === 'EXCUSED' ||
+      sessionEventFinishes(stepOptions(step).completion, event, config.recitationMode) ||
+      (event.kind === 'EVALUATED' && event.via === 'RECORDING' && (await hasRecordingExcuse(this.prisma, studentId)));
+    if (!finishes) return;
     if ((await this.ownWirdToday(plan.id)) !== null) return;
 
     const key = { planId: plan.id, unitIndex: plan.completedUnits };
@@ -527,7 +536,12 @@ export class PlanService {
       }
     });
 
-    if (unit.lastOfSurah && plan.template.gateMode !== 'PAUSED') {
+    if (unit.lastOfSurah && plan.template.gateMode !== 'PAUSED') await this.settleGates([studentId]);
+    const waiting =
+      unit.lastOfSurah &&
+      plan.template.gateMode !== 'PAUSED' &&
+      (await this.prisma.surahGate.count({ where: { studentId, surah: unit.surah, status: 'PENDING', student: { memberships: { some: { leftAt: null, circle: { gateApproval: true } } } } } })) > 0;
+    if (waiting) {
       await this.notifications.notifyTeacherOf(studentId, {
         type: 'GENERAL',
         title: 'بوابة بانتظار الاعتماد',
@@ -592,9 +606,10 @@ export class PlanService {
     const surahs = [...new Set(gates.map((gate) => gate.surah))];
     const memberships = await this.prisma.circleMembership.findMany({
       where: { studentId: { in: studentIds }, leftAt: null },
-      select: { studentId: true, circleId: true },
+      select: { studentId: true, circleId: true, circle: { select: { gateApproval: true } } },
     });
     const circleOf = new Map(memberships.map((item) => [item.studentId, item.circleId]));
+    const approvalOf = new Map(memberships.map((item) => [item.studentId, item.circle.gateApproval]));
     const circleIds = [...new Set(memberships.map((item) => item.circleId))];
     const [plans, exceptions, tasks, completions, contents, reflections] = await Promise.all([
       this.prisma.studentPlan.findMany({
@@ -640,6 +655,7 @@ export class PlanService {
         tasksDone: completions.filter((item) => item.studentId === gate.studentId && item.task.surah === gate.surah).length,
         content: contents.find((item) => item.surah === gate.surah) ?? null,
         reflected: reflections.some((item) => item.studentId === gate.studentId && item.surah === gate.surah),
+        approval: approvalOf.get(gate.studentId) ?? false,
       }),
     );
   }
@@ -930,13 +946,42 @@ export class PlanService {
     return { plan, units, index };
   }
 
-  private async closeGate(gate: GateRow, status: 'PASSED' | 'SKIPPED', actor: StaffActor, score: number | null): Promise<void> {
+  /**
+   * Passes the students' waiting gates that need no approval, where their conditions are met, and tells each student.
+   * Called wherever a condition may have been met, and when a student's gate is read, so nothing waits on a teacher.
+   */
+  async settleGates(studentIds: string[]): Promise<void> {
+    if (studentIds.length === 0) return;
+    const gates = await this.prisma.surahGate.findMany({ where: { studentId: { in: studentIds }, status: 'PENDING' } });
+    if (gates.length === 0) return;
+    const described = await this.describeGates(gates);
+    for (const [index, gate] of gates.entries()) {
+      const item = described[index];
+      if (item.approval || !item.conditionsMet) continue;
+      try {
+        await this.closeGate(gate, 'PASSED', null, null);
+      } catch (error) {
+        // Passed meanwhile by another request.
+        if (error instanceof ApiError) continue;
+        throw error;
+      }
+      await this.awardEarnedBadges(gate.studentId);
+      await this.notifications.send([gate.studentId], {
+        type: 'GENERAL',
+        title: 'فُتحت السورة التالية',
+        body: `{{أتممت|أتممتِ}} شروط سورة ${item.surahName ?? gate.surah}، {{فابدأ|فابدئي}} السورة التالية.`,
+        dedupeKey: `gate-passed:${gate.id}`,
+      });
+    }
+  }
+
+  private async closeGate(gate: GateRow, status: 'PASSED' | 'SKIPPED', actor: StaffActor | null, score: number | null): Promise<void> {
     const today = riyadhDate();
     const waited = Math.max(0, Math.round((today.getTime() - gate.openedOn.getTime()) / DAY_MS));
     await this.prisma.$transaction(async (tx) => {
       const { count } = await tx.surahGate.updateMany({
         where: { id: gate.id, status: 'PENDING' },
-        data: { status, score, decidedById: actor.id, decidedAt: new Date() },
+        data: { status, score, decidedById: actor?.id ?? null, decidedAt: new Date() },
       });
       if (count !== 1) throw new ApiError(409, 'invalid_gate_state');
       await tx.studentPlan.updateMany({ where: { studentId: gate.studentId }, data: { creditedDays: { increment: waited } } });
@@ -1045,7 +1090,8 @@ export class PlanService {
     const reflectionRequired = (full || relaxed) && (context.content?.journaling ?? true);
     const wrapRequired = full && context.settings.wrap && !active('SKIP_WRAP');
     // A teacher-led gate is decided by the teacher's score, with no waiting period. SKIP_EXAM leaves only her approval.
-    const examRequired = (mode === 'TEACHER' || (full && context.settings.exam)) && !active('SKIP_EXAM');
+    // Without her approval there is no one to score it, so no exam either.
+    const examRequired = context.approval && (mode === 'TEACHER' || (full && context.settings.exam)) && !active('SKIP_EXAM');
 
     const today = riyadhDate();
     // With both hers and her circle's, the later date holds.
@@ -1080,6 +1126,8 @@ export class PlanService {
       wrap: { required: wrapRequired, count: gate.wrapCount, needed: context.settings.wrapCount },
       exam: { required: examRequired, dueOn, due: dueOn <= today, passScore: context.settings.passScore },
       conditionsMet,
+      /** Whether the teacher approves it. Without, it passes by itself once its conditions are met. */
+      approval: context.approval,
       /** The teacher can enter the score and approve now. */
       readyForDecision: conditionsMet && (!lessonRequired || gate.lessonConfirmedAt !== null) && (!examRequired || dueOn <= today),
     };

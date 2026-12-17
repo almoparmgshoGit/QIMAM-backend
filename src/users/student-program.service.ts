@@ -30,6 +30,7 @@ export class StudentProgramService {
   ) {}
 
   async program(studentId: string) {
+    await this.plans.settleGates([studentId]);
     const [summaries, week, gates] = await Promise.all([
       this.plans.summaries([studentId]),
       this.plans.weekFor(studentId),
@@ -67,6 +68,7 @@ export class StudentProgramService {
       where: { studentId, surah, status: 'PENDING', tafsirDoneAt: null },
       data: { tafsirDoneAt: new Date() },
     });
+    await this.plans.settleGates([studentId]);
   }
 
   async markLessonAttended(studentId: string, surah: number): Promise<void> {
@@ -75,6 +77,7 @@ export class StudentProgramService {
       where: { studentId, surah, status: 'PENDING', lessonAttendedAt: null },
       data: { lessonAttendedAt: new Date() },
     });
+    await this.plans.settleGates([studentId]);
   }
 
   async addWrap(studentId: string, surah: number): Promise<{ count: number }> {
@@ -87,6 +90,7 @@ export class StudentProgramService {
       where: { studentId_surah: { studentId, surah } },
       select: { wrapCount: true },
     });
+    await this.plans.settleGates([studentId]);
     return { count: wrapCount };
   }
 
@@ -97,6 +101,7 @@ export class StudentProgramService {
     });
     if (!task) throw new ApiError(404, 'not_found');
     await this.prisma.practicalCompletion.createMany({ data: [{ taskId, studentId }], skipDuplicates: true });
+    await this.plans.settleGates([studentId]);
   }
 
   async tadabbur(studentId: string, surah: number) {

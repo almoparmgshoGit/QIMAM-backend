@@ -8,6 +8,7 @@ import type { Prisma } from '../generated/prisma/client.js';
 import type { StudentSection } from '../generated/prisma/enums.js';
 import { AuditService } from '../prisma/audit.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { PlanService } from '../program/plan.service.js';
 import { NotificationsService } from '../program/notifications.service.js';
 import { LiveKitService, type RoomRole } from './livekit.service.js';
 import type { LessonDto } from './tadabbur-lessons.schemas.js';
@@ -116,6 +117,7 @@ export class TadabburLessonsService {
     private readonly audit: AuditService,
     private readonly notifications: NotificationsService,
     private readonly livekit: LiveKitService,
+    private readonly plans: PlanService,
   ) {}
 
   // ---------- Administration ----------
@@ -687,6 +689,7 @@ export class TadabburLessonsService {
         data: { lessonConfirmedAt: at },
       });
     }
+    await this.plans.settleGates([studentId]);
   }
 
   // ---------- Notifications and clean-up ----------

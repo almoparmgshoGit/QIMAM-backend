@@ -56,8 +56,6 @@ type StaffRow = {
   staffCredential: { passwordHash: string | null } | null;
 };
 
-/** Lists show a masked number: enough to recognize it, and useless if the screen is seen or copied. */
-const maskPhone = (phone: string | null) => (phone ? `${phone.slice(0, 4)} ••• ••${phone.slice(-2)}` : null);
 
 export const toStaff = ({ staffCredential, fullName, supervisor, correctionTracks, ...row }: StaffRow) => ({
   ...row,
@@ -361,11 +359,10 @@ export class AdminService {
     ]);
     return {
       total,
-      items: items.map(({ fullName, memberships, phone, trackTemplate, status, admissionStatus, ...row }) => ({
+      items: items.map(({ fullName, memberships, trackTemplate, status, admissionStatus, ...row }) => ({
         ...row,
         admissionPending: admissionStatus === 'PENDING',
         name: fullName,
-        phone: maskPhone(phone),
         track: trackTemplate,
         circle: memberships[0]?.circle ?? null,
         status: status === 'SUSPENDED' ? 'suspended' : memberships.length === 0 ? 'awaitingAssignment' : 'active',

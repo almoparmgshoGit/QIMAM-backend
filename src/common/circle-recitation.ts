@@ -5,7 +5,7 @@ import type { PrismaService } from '../prisma/prisma.service.js';
 import { type CircleRecitation, effectiveRecitationMode, type RecitationMode } from '../program/plan-engine.js';
 
 /** What a circle's recitation is read from. */
-export const CIRCLE_RECITATION_SELECT = { hasRecitation: true, recitationMode: true } as const;
+export const CIRCLE_RECITATION_SELECT = { hasRecitation: true, recitationMode: true, selfConfirm: true } as const;
 
 /**
  * What circleTakesLiveRecitation reads of a circle: its own recitation, its track's mode and its teacher's section,

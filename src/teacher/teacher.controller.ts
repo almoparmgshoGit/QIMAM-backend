@@ -33,6 +33,11 @@ import {
   sessionNotesSchema,
 } from './teacher.schemas.js';
 import { TeacherService } from './teacher.service.js';
+import { type CircleSettingsDto, circleSettingsSchema, CircleSettingsService } from './circle-settings.service.js';
+import { SessionExcuseService } from '../program/session-excuse.service.js';
+import { z } from 'zod';
+
+const excuseDecisionSchema = z.strictObject({ decision: z.enum(['RECORDING', 'EXCUSED']) });
 
 @Dashboard()
 @Roles('TEACHER')
@@ -43,7 +48,40 @@ export class TeacherController {
     private readonly voice: VoiceService,
     private readonly circleVoice: CircleVoiceService,
     private readonly intake: StudentIntakeService,
+    private readonly circleSettings: CircleSettingsService,
+    private readonly excuses: SessionExcuseService,
   ) {}
+
+  /** إعدادات الحلقة: how she hears her students, and whether she approves each surah. */
+  @Get('circle-settings')
+  listCircleSettings(@CurrentStaff() staff: StaffActor) {
+    return this.circleSettings.list(staff.id);
+  }
+
+  @Patch('circle-settings/:id')
+  updateCircleSettings(
+    @CurrentStaff() staff: StaffActor,
+    @Param('id', { schema: idSchema }) id: string,
+    @Body({ schema: circleSettingsSchema }) body: CircleSettingsDto,
+  ) {
+    return this.circleSettings.update(staff, id, body);
+  }
+
+  /** Students who missed the day's voice session and ask to be excused. */
+  @Get('session-excuses')
+  listSessionExcuses(@CurrentStaff() staff: StaffActor) {
+    return this.excuses.pending(staff.id);
+  }
+
+  @Post('session-excuses/:id/decide')
+  @HttpCode(204)
+  async decideSessionExcuse(
+    @CurrentStaff() staff: StaffActor,
+    @Param('id', { schema: idSchema }) id: string,
+    @Body({ schema: excuseDecisionSchema }) body: z.infer<typeof excuseDecisionSchema>,
+  ) {
+    await this.excuses.decide(staff, id, body.decision);
+  }
 
   @Get('surahs')
   surahs() {

@@ -32,9 +32,10 @@ export class TeacherProgramService {
     private readonly stageExams: StageExamService,
   ) {}
 
+  /** Only the gates she approves: in a circle without اعتماد السورة they pass by themselves. */
   async listGates(teacher: StaffActor) {
     const gates = await this.prisma.surahGate.findMany({
-      where: { status: 'PENDING', student: this.inTeacherCircle(teacher.id) },
+      where: { status: 'PENDING', student: { memberships: { some: { leftAt: null, circle: { teacherId: teacher.id, archivedAt: null, gateApproval: true } } } } },
       orderBy: { openedOn: 'asc' },
       include: { student: { select: { fullName: true, trackTemplate: { select: { name: true } } } } },
     });

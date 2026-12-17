@@ -109,7 +109,10 @@ export class TeacherService implements OnModuleInit {
         notRecorded: studentIds.length - recorded.size,
         overdueTasks: tasks.filter(({ status }) => status === 'overdue').length,
         incomingTransfers,
-        awaitingGates: [...summaries.values()].filter(({ status }) => status === 'awaiting_gate').length,
+        // Only gates she approves: without اعتماد السورة they pass by themselves.
+        awaitingGates: await this.prisma.surahGate.count({
+          where: { status: 'PENDING', student: { memberships: { some: { leftAt: null, circle: { teacherId: teacher.id, archivedAt: null, gateApproval: true } } } } },
+        }),
       },
       today: members.map(({ student }) => ({
         id: student.id,
@@ -191,8 +194,8 @@ export class TeacherService implements OnModuleInit {
     const [student, attendance, evaluations, summaries, week, gates, repeatedlyAbsent] = await Promise.all([
       this.prisma.user.findUniqueOrThrow({
         where: { id: studentId },
-        // Only what the page needs. The phone number and age stay out of it.
-        select: { id: true, fullName: true, country: true, trackTemplate: { select: { name: true } }, trackStart: true },
+        // Only what the page needs. The age stays out of it; the phone number is there so staff can reach her.
+        select: { id: true, fullName: true, phone: true, country: true, trackTemplate: { select: { name: true } }, trackStart: true },
       }),
       this.prisma.evaluation.groupBy({
         by: ['studentId', 'attendance'],
@@ -214,6 +217,7 @@ export class TeacherService implements OnModuleInit {
     return {
       id: student.id,
       name: student.fullName,
+      phone: student.phone,
       country: student.country,
       track: student.trackTemplate?.name ?? null,
       trackStart: student.trackStart?.toLowerCase() ?? null,

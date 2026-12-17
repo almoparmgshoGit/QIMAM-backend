@@ -158,6 +158,13 @@ enum IsmaEntryMode {
   GROUP
 }
 
+/// A student who missed the day's voice session asks to be excused. The teacher lets her send a recording instead, or excuses the step.
+enum SessionExcuseStatus {
+  PENDING
+  RECORDING
+  EXCUSED
+}
+
 enum IsmaTurnStatus {
   WAITING
   ACTIVE
@@ -494,6 +501,8 @@ model User {
   teacherChatsAsStudent   TeacherChat[]              @relation("TeacherChatStudent")
   teacherChatsAsTeacher   TeacherChat[]              @relation("TeacherChatTeacher")
   teacherChatMessages     TeacherChatMessage[]       @relation("TeacherChatMessageAuthor")
+  sessionExcuses          SessionExcuse[]            @relation("SessionExcuseStudent")
+  sessionExcusesDecided   SessionExcuse[]            @relation("SessionExcuseDecider")
   planPausesCreated       PlanPause[]                @relation("PlanPauseCreator")
   weekPlansUploaded       WeekPlanImage[]            @relation("WeekPlanUploader")
   lessonsGiven            TadabburLesson[]           @relation("LessonSheikh")
@@ -661,6 +670,11 @@ model Circle {
   consolidationDays Int?            @map("consolidation_days") @db.SmallInt
   /// The day its students' plans begin, in place of its track's. A student's own date comes before it. Null follows the track.
   planStartsOn      DateTime?       @map("plan_starts_on") @db.Date
+  /// «سمّعتُ»: the student may confirm the session step herself. Null follows her track's session step. With true and
+  /// neither voice sessions nor recordings (hasRecitation false), the step stays in the wird with this button alone.
+  selfConfirm       Boolean?        @map("self_confirm")
+  /// اعتماد السورة: the teacher approves each gate. Off, a gate passes by itself once its conditions are met, with no exam.
+  gateApproval      Boolean         @default(false) @map("gate_approval")
   /// RESTRICT: a teacher's circles must be reassigned before the account can be deleted.
   teacherId         String?         @map("teacher_id") @db.VarChar(32)
   archivedAt        DateTime?       @map("archived_at") @db.Timestamptz
@@ -686,6 +700,7 @@ model Circle {
   planPauses        PlanPause[]
   correctionTurns   CorrectionTurn[]
   correctionCircles CorrectionCircle[]
+  sessionExcuses    SessionExcuse[]
 
   @@index([teacherId])
   @@map("circles")
@@ -902,6 +917,27 @@ model LiveSession {
   @@index([teacherId, scheduledAt])
   @@index([status, scheduledAt])
   @@map("live_sessions")
+}
+
+/// One request a day: a student who missed the day's voice session, for the wird's session step.
+model SessionExcuse {
+  id          String              @id @default(nanoid(32)) @db.VarChar(32)
+  studentId   String              @map("student_id") @db.VarChar(32)
+  circleId    String?             @map("circle_id") @db.VarChar(32)
+  /// The attendance day of the session she missed.
+  day         DateTime            @db.Date
+  status      SessionExcuseStatus @default(PENDING)
+  decidedById String?             @map("decided_by_id") @db.VarChar(32)
+  decidedAt   DateTime?           @map("decided_at") @db.Timestamptz
+  createdAt   DateTime            @default(now()) @map("created_at") @db.Timestamptz
+
+  student   User    @relation("SessionExcuseStudent", fields: [studentId], references: [id], onDelete: Cascade)
+  circle    Circle? @relation(fields: [circleId], references: [id], onDelete: SetNull)
+  decidedBy User?   @relation("SessionExcuseDecider", fields: [decidedById], references: [id], onDelete: SetNull)
+
+  @@unique([studentId, day])
+  @@index([circleId, status])
+  @@map("session_excuses")
 }
 
 /// One student's place in an isma session's queue. The queue is taken from the circle when the session starts.

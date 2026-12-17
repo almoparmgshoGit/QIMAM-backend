@@ -12,6 +12,7 @@ import { idSchema, textField } from '../common/staff-api.js';
 import { CircleVoiceService } from '../voice/circle-voice.service.js';
 import { VoiceService } from '../voice/voice.service.js';
 import { TrackChangeService } from '../program/track-change.service.js';
+import { SessionExcuseService } from '../program/session-excuse.service.js';
 import { StudentProgramService } from './student-program.service.js';
 import { StudentViewService } from './student-view.service.js';
 
@@ -62,6 +63,7 @@ export class StudentProgramController {
     private readonly voice: VoiceService,
     private readonly circleVoice: CircleVoiceService,
     private readonly trackChanges: TrackChangeService,
+    private readonly excuses: SessionExcuseService,
   ) {}
 
   @Get('dashboard')
@@ -77,6 +79,12 @@ export class StudentProgramController {
     @Body({ schema: stepSchema }) body: { done: boolean },
   ) {
     await this.view.setStep(id, index, body.done);
+  }
+
+  /** She missed the day's voice session: her teacher opens a recording for her or excuses the step. */
+  @Post('wird/session-excuse')
+  requestSessionExcuse(@CurrentUserId() id: string) {
+    return this.excuses.request(id);
   }
 
   /** One of the day's sessions, numbered from 1, on a track that splits the day. */
