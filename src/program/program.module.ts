@@ -7,6 +7,7 @@ import { PushService } from './push.service.js';
 import {
   AdmissionsController,
   StaffNotificationsController,
+  StaffWebPushController,
   StudentAdmissionController,
   TeacherAdmissionController,
 } from './program.controller.js';
@@ -24,6 +25,7 @@ import { TrackChangeService } from './track-change.service.js';
     TeacherAdmissionController,
     StudentAdmissionController,
     StaffNotificationsController,
+    StaffWebPushController,
     StageExamsController,
     TeacherStageExamsController,
     StudentStageExamsController,

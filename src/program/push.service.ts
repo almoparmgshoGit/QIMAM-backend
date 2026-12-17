@@ -25,6 +25,8 @@ export interface PushMessage {
   body: string;
   /** Where a tap leads, for a notification about one thing in particular. */
   opens?: { opens: string; ticketId: string } | null;
+  /** For a staff member: the dashboard page a click on the browser's notice opens. */
+  url?: string;
 }
 
 const GUEST_DEVICE_SELECT = { pushToken: true, platform: true, webP256dh: true, webAuth: true } as const;
@@ -43,7 +45,12 @@ interface Pair {
 }
 
 /** What a tap needs: which notice it was, and the conversation it opens, if any. */
-const payloadData = (message: Omit<PushMessage, 'userId'>) => ({ notificationId: message.id, type: message.type, ...message.opens });
+const payloadData = (message: Omit<PushMessage, 'userId'>) => ({
+  notificationId: message.id,
+  type: message.type,
+  ...message.opens,
+  ...(message.url && { url: message.url }),
+});
 
 /** True when version «1.0.1» is older than «1.1». Missing parts count as zero. */
 export function isOlderVersion(version: string, than: string): boolean {

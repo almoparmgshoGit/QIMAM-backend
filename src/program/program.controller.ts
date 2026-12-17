@@ -4,7 +4,14 @@ import { CurrentUserId } from '../auth/current-user.decorator.js';
 import { CurrentStaff, Dashboard, Permissions, Roles, type StaffActor } from '../auth/staff.decorators.js';
 import { idSchema, textField } from '../common/staff-api.js';
 import { type AdmissionDecision, type AdmissionNotice, AdmissionService, type AssignTest } from './admission.service.js';
+import {
+  type RemoveWebPushDeviceDto,
+  removeWebPushDeviceSchema,
+  type WebPushDeviceDto,
+  webPushDeviceSchema,
+} from '../users/users.schemas.js';
 import { NotificationsService } from './notifications.service.js';
+import { PushService } from './push.service.js';
 
 const decisionSchema = z.strictObject({
   accepted: z.boolean(),
@@ -242,5 +249,38 @@ export class StaffNotificationsController {
   @HttpCode(204)
   async read(@CurrentStaff() staff: StaffActor, @Param('id', { schema: idSchema }) id: string) {
     await this.notifications.markRead(staff.id, id);
+  }
+}
+
+/**
+ * The staff member's browser receives their notices (Web Push), also while the dashboard is closed. An admin in a
+ * window on another account never subscribes their own browser to that account's notices.
+ */
+@Dashboard()
+@Roles('TEACHER', 'SUPERVISOR', 'ADMIN', 'EMPLOYEE')
+@Controller('staff/web-push')
+export class StaffWebPushController {
+  constructor(private readonly push: PushService) {}
+
+  /** The key the dashboard subscribes the browser with. Null while the server has no VAPID keys. */
+  @Get()
+  key(@CurrentStaff() staff: StaffActor) {
+    return { publicKey: staff.impersonatorId ? null : this.push.webPushKey };
+  }
+
+  /** At every visit once allowed, so a subscription the browser replaced reaches the server by itself. */
+  @Post()
+  @HttpCode(204)
+  async register(@CurrentStaff() staff: StaffActor, @Body({ schema: webPushDeviceSchema }) body: WebPushDeviceDto) {
+    if (staff.impersonatorId) return;
+    await this.push.registerWebDevice(staff.id, body);
+  }
+
+  /** Before signing out: this browser stops receiving the staff member's notices. */
+  @Post('remove')
+  @HttpCode(204)
+  async remove(@CurrentStaff() staff: StaffActor, @Body({ schema: removeWebPushDeviceSchema }) body: RemoveWebPushDeviceDto) {
+    if (staff.impersonatorId) return;
+    await this.push.removeDevice(staff.id, body.endpoint);
   }
 }

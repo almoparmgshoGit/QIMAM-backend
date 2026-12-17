@@ -4,7 +4,8 @@ import { supervisedCircle } from '../common/supervision.js';
 import { forSection, hasAlternatives } from '../common/sections.js';
 import { examLabel } from './review-rules.js';
 import { ATTENDANCE_DAY } from '../common/staff-api.js';
-import { isSupportKey, supportTicketOf, teacherChatOf } from '../common/support-keys.js';
+import { staffPageOf, staffUrlOf } from '../common/staff-pages.js';
+import { supportTicketOf, teacherChatOf } from '../common/support-keys.js';
 import type { NotificationType } from '../generated/prisma/enums.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { absenceLevel, DAY_MS, pauseOn } from './plan-engine.js';
@@ -140,12 +141,25 @@ export class NotificationsService {
       skipDuplicates: true,
       select: { id: true, userId: true, type: true, title: true, body: true, dedupeKey: true },
     });
+    // Staff read their notices in the dashboard: a click on the browser's notice opens the page it is about.
+    const staffRoles = new Map(
+      created.length === 0
+        ? []
+        : (
+            await this.prisma.user.findMany({
+              where: { id: { in: [...new Set(created.map(({ userId }) => userId))] }, role: { not: 'STUDENT' } },
+              select: { id: true, role: true },
+            })
+          ).map(({ id, role }) => [id, role as Exclude<typeof role, 'STUDENT'>]),
+    );
     const pushes = created.map(({ dedupeKey, ...row }) => {
+      const staffRole = staffRoles.get(row.userId);
+      const url = staffRole ? staffUrlOf(staffRole, dedupeKey) : undefined;
       const ticketId = supportTicketOf(dedupeKey);
-      if (ticketId) return { ...row, opens: { opens: 'support', ticketId } };
+      if (ticketId) return { ...row, url, opens: { opens: 'support', ticketId } };
       // A message from the teacher opens the conversation with her. ticketId carries the conversation's id.
       const chatId = teacherChatOf(dedupeKey);
-      return { ...row, opens: chatId ? { opens: 'teacher-chat', ticketId: chatId } : null };
+      return { ...row, url, opens: chatId ? { opens: 'teacher-chat', ticketId: chatId } : null };
     });
     // Not awaited: a slow push service must not hold up the request or the reminder job.
     void this.push.deliver(pushes).catch(() => undefined);
@@ -223,17 +237,7 @@ export class NotificationsService {
       items: items.map(({ dedupeKey, ...item }) => ({
         ...item,
         /** The dashboard page this notice is about, under the role's own path. */
-        opens: dedupeKey?.startsWith('task-done')
-          ? 'tasks'
-          : dedupeKey?.startsWith('gate-ready') || dedupeKey?.startsWith('request')
-            ? 'approvals'
-            : dedupeKey?.startsWith('honor-certificate')
-              ? 'certificates'
-              : dedupeKey?.startsWith('stage-exam')
-                ? 'stage-exams'
-                : isSupportKey(dedupeKey)
-                  ? 'support'
-                  : null,
+        opens: staffPageOf(dedupeKey),
         /** The support conversation it opens, when it is about one. */
         ticketId: supportTicketOf(dedupeKey),
       })),
