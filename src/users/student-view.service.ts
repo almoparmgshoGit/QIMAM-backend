@@ -33,6 +33,7 @@ import {
   type ConsolidationHold,
   type PlanRules,
   type PlanUnit,
+  type WirdConfig,
 } from '../program/plan-engine.js';
 import { scopeLabel } from '../program/scope.js';
 import { currentPause } from '../program/plan-pause.js';
@@ -66,6 +67,21 @@ const RECORDING_SUBTITLES = {
   EVALUATED: 'سجّلي تسميعك وأرسليه، وتُحتسب حين تقيّمه المعلمة',
   MASTERED: 'سجّلي تسميعك وأرسليه، وتُحتسب حين تعتمد المعلمة إتقانه',
 } as const;
+
+/** What a wird step says under its title: the track's own words, or what finishes it. */
+function stepSubtitleOf(step: WirdConfig['steps'][number], config: WirdConfig): string {
+  if (step.subtitle) return step.subtitle;
+  if (step.kind === 'REVIEW') return timesLabel(config.reviewTarget);
+  if (step.kind === 'LISTEN') return config.listenTarget > 1 ? timesLabel(config.listenTarget) : '';
+  if (step.kind === 'SESSION') {
+    const subtitles = config.recitationMode === 'RECORDING' ? RECORDING_SUBTITLES : config.recitationMode === 'BOTH' ? BOTH_SUBTITLES : SESSION_SUBTITLES;
+    return subtitles[stepOptions(step).completion];
+  }
+  return step.kind === 'REPEAT' ? timesLabel(config.repeatTarget) : '';
+}
+
+const publicDailyTasks = (config: WirdConfig) =>
+  config.steps.map((step) => ({ kind: step.kind, title: step.title, subtitle: stepSubtitleOf(step, config) }));
 
 const DAY_NAMES = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
 
@@ -284,17 +300,8 @@ export class StudentViewService {
       sessionStep && takesVoiceSessions(config.recitationMode) && next && doneToday === null
         ? await sessionStepState(this.prisma, await this.settings.get('attendance'), studentId, membership?.circleId ?? null)
         : null;
-    const stepSubtitle = (step: (typeof config.steps)[number]) => {
-      if (step.kind === 'REVIEW' && !previous) return 'لا يوجد نصيب سابق بعد';
-      if (step.subtitle) return step.subtitle;
-      if (step.kind === 'REVIEW') return timesLabel(config.reviewTarget);
-      if (step.kind === 'LISTEN') return config.listenTarget > 1 ? timesLabel(config.listenTarget) : '';
-      if (step.kind === 'SESSION') {
-        const subtitles = config.recitationMode === 'RECORDING' ? RECORDING_SUBTITLES : config.recitationMode === 'BOTH' ? BOTH_SUBTITLES : SESSION_SUBTITLES;
-        return subtitles[stepOptions(step).completion];
-      }
-      return step.kind === 'REPEAT' ? timesLabel(config.repeatTarget) : '';
-    };
+    const stepSubtitle = (step: (typeof config.steps)[number]) =>
+      step.kind === 'REVIEW' && !previous ? 'لا يوجد نصيب سابق بعد' : stepSubtitleOf(step, config);
 
     const todayKey = iso(today);
     const dayKinds = await this.prisma.dayCompletion.findMany({ where: { studentId, doneOn: today }, select: { kind: true, taskIds: true } });
@@ -887,6 +894,10 @@ export class StudentViewService {
         selectedSurahs: true,
         startSurah: true,
         recitationMode: true,
+        wirdSteps: true,
+        repeatTarget: true,
+        reviewTarget: true,
+        listenTarget: true,
         id: true,
         planFileAt: true,
         files: TRACK_FILES_SELECT,
@@ -894,8 +905,10 @@ export class StudentViewService {
         enrollmentOpen: true,
       },
     });
-    return tracks.map(({ memorizationOrder, juzFrom, juzTo, selectedSurahs, startSurah, recitationMode, id, planFileAt, files, ...track }) => ({
+    return tracks.map(({ memorizationOrder, juzFrom, juzTo, selectedSurahs, startSurah, recitationMode, wirdSteps, repeatTarget, reviewTarget, listenTarget, id, planFileAt, files, ...track }) => ({
       ...track,
+      /** Every wird day's steps, in the order the administration set them on the track. */
+      dailyTasks: publicDailyTasks(wirdConfigOf({ wirdSteps, recitationMode, repeatTarget, reviewTarget, listenTarget })),
       /** The track's other PDFs, such as a tafsir file, each with its title. */
       files: trackFilesOut(files),
       /** The track's plan as a PDF, for anyone choosing a track. Null while the administration hasn't uploaded one. */
