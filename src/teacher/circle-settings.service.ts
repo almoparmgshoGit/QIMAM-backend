@@ -3,8 +3,10 @@ import { z } from 'zod';
 import type { StaffActor } from '../auth/staff.decorators.js';
 import { ApiError } from '../common/api-error.js';
 import { assertRecitationFitsCircle } from '../common/circle-recitation.js';
-import type { RecitationMode } from '../generated/prisma/enums.js';
+import type { Prisma } from '../generated/prisma/client.js';
+import type { GateMode, RecitationMode } from '../generated/prisma/enums.js';
 import { AuditService } from '../prisma/audit.service.js';
+import { SettingsService } from '../program/settings.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { DEFAULT_WIRD_STEPS, effectiveRecitationMode, stepOptions, type WirdStepDef } from '../program/plan-engine.js';
 
@@ -16,19 +18,28 @@ export const circleSettingsSchema = z
     recording: z.boolean().optional(),
     /** «سمّعتُ»: a student confirms the session step herself. */
     selfConfirm: z.boolean().optional(),
+    /** Moving to the next surah waits on her approval (the exam) where the administration set one. False waives it. */
+    gateApproval: z.boolean().optional(),
   })
   .refine((value) => Object.values(value).some((item) => item !== undefined), { message: 'empty' });
 export type CircleSettingsDto = z.infer<typeof circleSettingsSchema>;
 
-const CIRCLE_SELECT = {
+/** Built per query, so the exceptions read are the ones still running now. */
+const circleSelect = () =>
+  ({
   id: true,
   name: true,
   hasRecitation: true,
   recitationMode: true,
   selfConfirm: true,
-  trackTemplate: { select: { name: true, recitationMode: true, wirdSteps: true } },
+  waiveGateApproval: true,
+  trackTemplate: { select: { name: true, recitationMode: true, wirdSteps: true, gateMode: true } },
   teacher: { select: { section: true } },
-} as const;
+  gateExceptions: {
+    where: { type: { in: ['SKIP_EXAM', 'REQUIRE_EXAM', 'RELAXED_GATE'] }, OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] },
+    select: { type: true },
+  },
+  }) satisfies Prisma.CircleSelect;
 
 type CircleRow = {
   id: string;
@@ -36,8 +47,10 @@ type CircleRow = {
   hasRecitation: boolean;
   recitationMode: RecitationMode | null;
   selfConfirm: boolean | null;
-  trackTemplate: { name: string; recitationMode: RecitationMode; wirdSteps: unknown } | null;
+  waiveGateApproval: boolean;
+  trackTemplate: { name: string; recitationMode: RecitationMode; wirdSteps: unknown; gateMode: GateMode } | null;
   teacher: { section: 'MEN' | 'WOMEN' | null } | null;
+  gateExceptions: { type: string }[];
 };
 
 /**
@@ -49,23 +62,28 @@ export class CircleSettingsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
+    private readonly settings: SettingsService,
   ) {}
 
   async list(teacherId: string) {
-    const circles = await this.prisma.circle.findMany({
-      where: { teacherId, archivedAt: null },
-      select: CIRCLE_SELECT,
-      orderBy: { createdAt: 'asc' },
-    });
-    return circles.map((circle) => this.describe(circle));
+    const [circles, gate] = await Promise.all([
+      this.prisma.circle.findMany({
+        where: { teacherId, archivedAt: null },
+        select: circleSelect(),
+        orderBy: { createdAt: 'asc' },
+      }),
+      this.settings.get('gate'),
+    ]);
+    return circles.map((circle) => this.describe(circle, gate.exam));
   }
 
   async update(teacher: StaffActor, circleId: string, dto: CircleSettingsDto) {
-    const circle = await this.prisma.circle.findFirst({ where: { id: circleId, teacherId: teacher.id, archivedAt: null }, select: CIRCLE_SELECT });
+    const circle = await this.prisma.circle.findFirst({ where: { id: circleId, teacherId: teacher.id, archivedAt: null }, select: circleSelect() });
     if (!circle) throw new ApiError(404, 'not_found');
-    const current = this.describe(circle);
+    const examForAll = (await this.settings.get('gate')).exam;
+    const current = this.describe(circle, examForAll);
 
-    const data: { hasRecitation?: boolean; recitationMode?: RecitationMode; selfConfirm?: boolean } = {};
+    const data: { hasRecitation?: boolean; recitationMode?: RecitationMode; selfConfirm?: boolean; waiveGateApproval?: boolean } = {};
     if (dto.live !== undefined || dto.recording !== undefined) {
       const live = dto.live ?? current.live;
       const recording = dto.recording ?? current.recording;
@@ -79,13 +97,23 @@ export class CircleSettingsService {
     }
     // Kept as the circle's own from now on, so it stays what she saw whatever the track does later.
     data.selfConfirm = dto.selfConfirm ?? current.selfConfirm;
+    if (dto.gateApproval !== undefined) data.waiveGateApproval = !dto.gateApproval;
 
-    const updated = await this.prisma.circle.update({ where: { id: circleId }, data, select: CIRCLE_SELECT });
+    const updated = await this.prisma.circle.update({ where: { id: circleId }, data, select: circleSelect() });
     await this.audit.record(teacher, 'circle.settings', { type: 'circle', id: circleId }, { ...dto });
-    return this.describe(updated);
+    return this.describe(updated, examForAll);
   }
 
-  private describe(circle: CircleRow) {
+  /** Whether the administration's settings put an exam after each surah for this circle, before her waiver. */
+  private examSet(circle: CircleRow, examForAll: boolean): boolean {
+    const has = (type: string) => circle.gateExceptions.some((item) => item.type === type);
+    const mode = circle.trackTemplate?.gateMode ?? 'ACTIVE';
+    if (has('SKIP_EXAM')) return false;
+    if (mode === 'TEACHER') return true;
+    return mode === 'ACTIVE' && !has('RELAXED_GATE') && (examForAll || has('REQUIRE_EXAM'));
+  }
+
+  private describe(circle: CircleRow, examForAll: boolean) {
     const section = circle.teacher?.section ?? null;
     const mode = effectiveRecitationMode(circle.trackTemplate?.recitationMode, circle, section);
     const steps = (circle.trackTemplate?.wirdSteps as WirdStepDef[] | null) ?? DEFAULT_WIRD_STEPS;
@@ -98,6 +126,10 @@ export class CircleSettingsService {
       recording: mode === 'RECORDING' || mode === 'BOTH',
       // A circle without isma had no session step, so «سمّعتُ» was off there unless the teacher turned it on.
       selfConfirm: circle.selfConfirm ?? (circle.hasRecitation && trackSelfConfirm),
+      /** Moving to the next surah waits on her approval. Off, a gate passes by itself once its conditions are met. */
+      gateApproval: !circle.waiveGateApproval,
+      /** The administration set an exam after each surah here, so the switch above has something to waive. */
+      examSet: this.examSet(circle, examForAll),
       /** Men recite by recording only. */
       liveAllowed: section !== 'MEN',
     };

@@ -216,6 +216,17 @@ describe('program', () => {
       expect((await room.teacher.client.get('/v1/teacher/gates').expect(200)).body).toEqual([]);
     });
 
+    it('opens the next surah by itself once the teacher waives approval, even with the exam set', async () => {
+      const room = await classroom();
+      await onShortPlan(room.student.id, [113, 114], 'TEACHER');
+      const { body } = await room.teacher.client.patch(`/v1/teacher/circle-settings/${room.circleId}`).send({ gateApproval: false }).expect(200);
+      expect(body).toMatchObject({ gateApproval: false, examSet: true });
+      await complete(room.student.accessToken).expect(204);
+      expect((await program(room.student.accessToken)).gate).toBeNull();
+      expect(await t.prisma.surahGate.findFirst({ where: { studentId: room.student.id, surah: 113 }, select: { status: true } })).toEqual({ status: 'PASSED' });
+      expect((await room.teacher.client.get('/v1/teacher/gates').expect(200)).body).toEqual([]);
+    });
+
     it('lets the teacher choose how she hears her circle, and only her own circles', async () => {
       const room = await classroom();
       const other = await classroom();

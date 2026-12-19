@@ -91,6 +91,8 @@ interface GateContext {
   reflected: boolean;
   /** A tadabbur lesson on the surah is scheduled for her track and section. Only then must she attend one. */
   hasLesson: boolean;
+  /** Her circle's teacher waived approval for moving on: no exam, and the lesson counts on her own word. */
+  approvalWaived: boolean;
 }
 
 /** The later of two days. A null second day leaves the first. */
@@ -616,7 +618,7 @@ export class PlanService {
     });
     const circleOf = new Map(memberships.map((item) => [item.studentId, item.circleId]));
     const circleIds = [...new Set(memberships.map((item) => item.circleId))];
-    const [plans, exceptions, tasks, completions, contents, reflections, students, lessons] = await Promise.all([
+    const [plans, exceptions, tasks, completions, contents, reflections, students, lessons, waived] = await Promise.all([
       this.prisma.studentPlan.findMany({
         where: { studentId: { in: studentIds } },
         select: { studentId: true, template: { select: { gateMode: true } } },
@@ -655,7 +657,9 @@ export class PlanService {
         where: { surah: { in: surahs }, status: { not: 'CANCELLED' } },
         select: { surah: true, trackTemplateId: true, section: true },
       }),
+      this.prisma.circle.findMany({ where: { id: { in: circleIds }, waiveGateApproval: true }, select: { id: true } }),
     ]);
+    const waivedCircles = new Set(waived.map((circle) => circle.id));
     const studentOf = new Map(students.map((item) => [item.id, item]));
 
     return gates.map((gate) =>
@@ -675,6 +679,7 @@ export class PlanService {
             lesson.trackTemplateId === studentOf.get(gate.studentId)?.trackTemplateId &&
             lesson.section === studentOf.get(gate.studentId)?.section,
         ),
+        approvalWaived: waivedCircles.has(circleOf.get(gate.studentId) ?? ''),
       }),
     );
   }
@@ -1126,8 +1131,13 @@ export class PlanService {
     const wrapRequired = full && context.settings.wrap && !active('SKIP_WRAP');
     // A teacher-led gate is decided by the teacher's score, with no waiting period. Otherwise the exam is set for every
     // circle (the gate settings) or for the circles the administration chose (REQUIRE_EXAM), and SKIP_EXAM lifts it.
+    // The teacher's waiver lifts it whatever the administration set.
     const examRequired =
-      (mode === 'TEACHER' || (full && (context.settings.exam || active('REQUIRE_EXAM')))) && !active('SKIP_EXAM');
+      (mode === 'TEACHER' || (full && (context.settings.exam || active('REQUIRE_EXAM')))) &&
+      !active('SKIP_EXAM') &&
+      !context.approvalWaived;
+    // With approval waived, her own «حضرت الدرس» is enough.
+    const lessonConfirmedAt = gate.lessonConfirmedAt ?? (context.approvalWaived ? gate.lessonAttendedAt : null);
 
     const today = riyadhDate();
     // With both hers and her circle's, the later date holds.
@@ -1140,7 +1150,7 @@ export class PlanService {
 
     const conditionsMet =
       (!tafsirRequired || gate.tafsirDoneAt !== null) &&
-      (!lessonRequired || gate.lessonConfirmedAt !== null) &&
+      (!lessonRequired || lessonConfirmedAt !== null) &&
       (!reflectionRequired || context.reflected) &&
       (!practicalRequired || context.tasksDone >= context.tasksTotal) &&
       (!wrapRequired || gate.wrapCount >= context.settings.wrapCount);
@@ -1156,7 +1166,7 @@ export class PlanService {
       score: gate.score === null ? null : Number(gate.score),
       mode,
       tafsir: { required: tafsirRequired, doneAt: gate.tafsirDoneAt },
-      lesson: { required: lessonRequired, doneAt: gate.lessonAttendedAt, confirmedAt: gate.lessonConfirmedAt },
+      lesson: { required: lessonRequired, doneAt: gate.lessonAttendedAt, confirmedAt: lessonConfirmedAt },
       reflection: { required: reflectionRequired, done: context.reflected },
       practical: { required: practicalRequired, done: context.tasksDone, total: context.tasksTotal },
       wrap: { required: wrapRequired, count: gate.wrapCount, needed: context.settings.wrapCount },
@@ -1165,7 +1175,7 @@ export class PlanService {
       /** Whether the teacher scores it. Without an exam, it passes by itself once its conditions are met. */
       approval: examRequired,
       /** The teacher has something to do: score the exam, or confirm a lesson the student said she attended. */
-      needsTeacher: examRequired || (lessonRequired && gate.lessonAttendedAt !== null && gate.lessonConfirmedAt === null),
+      needsTeacher: examRequired || (lessonRequired && gate.lessonAttendedAt !== null && lessonConfirmedAt === null),
       /** The teacher can enter the score and approve now. */
       readyForDecision: conditionsMet && (!examRequired || dueOn <= today),
     };

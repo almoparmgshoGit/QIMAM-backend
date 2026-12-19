@@ -679,6 +679,9 @@ model Circle {
   selfConfirm       Boolean?        @map("self_confirm")
   /// اعتماد السورة: the teacher approves each gate. Off, a gate passes by itself once its conditions are met, with no exam.
   gateApproval      Boolean         @default(false) @map("gate_approval")
+  /// The teacher waives approval for moving to the next surah: no exam, whatever the administration set, and a
+  /// tadabbur lesson counts once the student says she attended. The gate passes by itself once its conditions are met.
+  waiveGateApproval Boolean         @default(false) @map("waive_gate_approval")
   /// RESTRICT: a teacher's circles must be reassigned before the account can be deleted.
   teacherId         String?         @map("teacher_id") @db.VarChar(32)
   archivedAt        DateTime?       @map("archived_at") @db.Timestamptz
