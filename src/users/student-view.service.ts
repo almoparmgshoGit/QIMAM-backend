@@ -304,7 +304,10 @@ export class StudentViewService {
       step.kind === 'REVIEW' && !previous ? 'لا يوجد نصيب سابق بعد' : stepSubtitleOf(step, config);
 
     const todayKey = iso(today);
-    const dayKinds = await this.prisma.dayCompletion.findMany({ where: { studentId, doneOn: today }, select: { kind: true, taskIds: true } });
+    const [dayKinds, restTicks] = await Promise.all([
+      this.prisma.dayCompletion.findMany({ where: { studentId, doneOn: today }, select: { kind: true, taskIds: true } }),
+      this.prisma.restTaskTick.findMany({ where: { studentId, doneOn: today }, select: { taskId: true } }),
+    ]);
     const pause = currentPause(rules.pauses as Parameters<typeof currentPause>[0], today);
     const reviewDone = dayKinds.find(({ kind }) => kind === 'REVIEW');
     const weekStart = week[0].date;
@@ -338,7 +341,8 @@ export class StudentViewService {
       pause: pause ? { reason: pause.reason, startsOn: iso(pause.startsOn), endsOn: iso(pause.endsOn) } : null,
       /**
        * Today's tasks off the wird, such as Friday's and Saturday's, set by the administration for her track. Shown
-       * on the weekly review, each ticked with it. Empty on a wird day or when the track sets none.
+       * as the day's steps in place of the wird's, each ticked on its own (POST /me/rest-tasks/:id), and on the weekly
+       * review. Empty on a wird day or when the track sets none.
        */
       restTasks: rules.wirdDays.includes(today.getUTCDay())
         ? []
@@ -346,7 +350,7 @@ export class StudentViewService {
             id,
             title,
             subtitle,
-            done: reviewDone?.taskIds.includes(id) ?? false,
+            done: (reviewDone?.taskIds.includes(id) ?? false) || restTicks.some(({ taskId }) => taskId === id),
           })),
       next: next
         ? {
@@ -650,15 +654,38 @@ export class StudentViewService {
     return kind === 'REVIEW' ? { count: row.reviewCount, target: config.reviewTarget } : { count: row.listenCount, target: config.listenTarget };
   }
 
+  /** Today's rest-day tasks of her own track, by id. */
+  private async todaysRestTaskIds(studentId: string, today: Date): Promise<Set<number>> {
+    const plan = await this.prisma.studentPlan.findUnique({ where: { studentId }, select: { template: { select: { restDayTasks: true } } } });
+    return new Set(restTasksOn(plan?.template.restDayTasks, today.getUTCDay()).map(({ id }) => id));
+  }
+
+  /** One of today's rest-day tasks, ticked on its own. Once the day's review is recorded, it is kept there. */
+  async setRestTask(studentId: string, taskId: number, done: boolean): Promise<void> {
+    const today = riyadhDate();
+    if (!(await this.todaysRestTaskIds(studentId, today)).has(taskId)) throw new ApiError(404, 'not_found');
+    const key = { studentId, doneOn: today, taskId };
+    if (done) await this.prisma.restTaskTick.createMany({ data: [key], skipDuplicates: true });
+    else await this.prisma.restTaskTick.deleteMany({ where: key });
+    // After the review, the review's own list is what the teacher reads.
+    const review = await this.prisma.dayCompletion.findUnique({ where: { studentId_doneOn_kind: { studentId, doneOn: today, kind: 'REVIEW' } }, select: { taskIds: true } });
+    if (review) {
+      const taskIds = done ? [...new Set([...review.taskIds, taskId])] : review.taskIds.filter((id) => id !== taskId);
+      await this.prisma.dayCompletion.update({ where: { studentId_doneOn_kind: { studentId, doneOn: today, kind: 'REVIEW' } }, data: { taskIds } });
+    }
+  }
+
   async completeDay(studentId: string, kind: 'REVIEW' | 'WRAP' | 'CONSOLIDATION', detail?: string, taskIds: number[] = []): Promise<void> {
     if (kind === 'REVIEW' && !detail) throw new ApiError(400, 'review_detail_required');
     const today = riyadhDate();
     let ticked: number[] = [];
-    if (kind === 'REVIEW' && taskIds.length > 0) {
-      // Only today's tasks of her own track are kept.
-      const plan = await this.prisma.studentPlan.findUnique({ where: { studentId }, select: { template: { select: { restDayTasks: true } } } });
-      const todays = new Set(restTasksOn(plan?.template.restDayTasks, today.getUTCDay()).map(({ id }) => id));
-      ticked = [...new Set(taskIds)].filter((id) => todays.has(id));
+    if (kind === 'REVIEW') {
+      // Only today's tasks of her own track are kept, with those she ticked on their own before.
+      const [todays, ticks] = await Promise.all([
+        this.todaysRestTaskIds(studentId, today),
+        this.prisma.restTaskTick.findMany({ where: { studentId, doneOn: today }, select: { taskId: true } }),
+      ]);
+      ticked = [...new Set([...taskIds, ...ticks.map(({ taskId }) => taskId)])].filter((id) => todays.has(id));
     }
     await this.prisma.dayCompletion.createMany({
       data: [{ studentId, doneOn: today, kind, detail, taskIds: ticked }],

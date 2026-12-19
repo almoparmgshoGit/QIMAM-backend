@@ -450,6 +450,7 @@ model User {
   trackTemplate           TrackTemplate?             @relation(fields: [trackTemplateId], references: [id], onDelete: SetNull)
   plan                    StudentPlan?
   dayCompletions          DayCompletion[]
+  restTaskTicks           RestTaskTick[]
   reflections             TadabburReflection[]
   gates                   SurahGate[]                @relation("GateStudent")
   gatesDecided            SurahGate[]                @relation("GateDecider")
@@ -1430,6 +1431,20 @@ model DayCompletion {
 
   @@id([studentId, doneOn, kind])
   @@map("day_completions")
+}
+
+/// A rest-day task the student ticked, on its own, before she records the day's review. Her review takes them in.
+model RestTaskTick {
+  studentId String   @map("student_id") @db.VarChar(32)
+  doneOn    DateTime @map("done_on") @db.Date
+  /// The id of the task in her track's restDayTasks.
+  taskId    Int      @map("task_id")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  student User @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@id([studentId, doneOn, taskId])
+  @@map("rest_task_ticks")
 }
 
 /// What a student took from a surah's lesson, sent to the teacher with the practical tasks.

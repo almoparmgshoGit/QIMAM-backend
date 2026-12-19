@@ -50,6 +50,7 @@ const dayDetailSchema = z.strictObject({
   /** The rest-day tasks she ticked with a weekly review. */
   taskIds: z.array(z.number().int().min(1).max(2_147_483_647)).max(20).optional(),
 });
+const restTaskParam = z.coerce.number().int().min(1).max(2_147_483_647);
 const reflectionSchema = z.strictObject({ body: textField(4000) });
 const achievementsQuery = z.strictObject({ period: z.enum(['week', 'month']).default('week') });
 const logQuery = z.strictObject({ period: z.enum(['week', 'month', 'all']).default('week') });
@@ -124,6 +125,17 @@ export class StudentProgramController {
     @Body({ schema: dayDetailSchema }) body: { detail?: string; taskIds?: number[] },
   ) {
     await this.view.completeDay(id, kind, body.detail, body.taskIds);
+  }
+
+  /** Ticks or unticks one of today's rest-day tasks, shown as the day's steps. */
+  @Post('rest-tasks/:id')
+  @HttpCode(204)
+  async setRestTask(
+    @CurrentUserId() id: string,
+    @Param('id', { schema: restTaskParam }) taskId: number,
+    @Body({ schema: stepSchema }) body: { done: boolean },
+  ) {
+    await this.view.setRestTask(id, taskId, body.done);
   }
 
   @Get('reflections/:surah')
