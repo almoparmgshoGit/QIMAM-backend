@@ -49,21 +49,21 @@ const timesLabel = (count: number) => (count === 1 ? 'مرة واحدة' : count
 
 /** What a session step says it waits for, when its track wrote nothing of its own. */
 const SESSION_SUBTITLES = {
-  ATTENDED: 'تُحتسب بانتهاء الجلسة الصوتية مع المعلمة',
+  ATTENDED: 'تُحتسب بحضورك الجلسة الصوتية مع المعلمة',
   EVALUATED: 'تُحتسب حين تقيّم المعلمة تسميعك',
   MASTERED: 'تُحتسب حين تعتمد المعلمة إتقان النصاب',
 } as const;
 
 /** On a track that recites both ways: in the session, or by a recording when she missed it. */
 const BOTH_SUBTITLES = {
-  ATTENDED: 'في الجلسة الصوتية مع المعلمة، أو سجّلي تسميعك وأرسليه إن فاتتك',
+  ATTENDED: 'تُحتسب بحضورك الجلسة الصوتية، أو بإرسال تسجيلك إن فاتتك',
   EVALUATED: 'تُحتسب حين تقيّم المعلمة تسميعك في الجلسة أو تسجيلك',
   MASTERED: 'تُحتسب حين تعتمد المعلمة إتقانك في الجلسة أو في تسجيلك',
 } as const;
 
 /** The same on a track that recites by recording, which has no session to attend. */
 const RECORDING_SUBTITLES = {
-  ATTENDED: 'سجّلي تسميعك وأرسليه، وتُحتسب حين تقيّمه المعلمة',
+  ATTENDED: 'سجّلي تسميعك وأرسليه، وتُحتسب بمجرد إرساله',
   EVALUATED: 'سجّلي تسميعك وأرسليه، وتُحتسب حين تقيّمه المعلمة',
   MASTERED: 'سجّلي تسميعك وأرسليه، وتُحتسب حين تعتمد المعلمة إتقانه',
 } as const;

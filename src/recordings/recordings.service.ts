@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import type { StaffActor } from '../auth/staff.decorators.js';
 import { ApiError } from '../common/api-error.js';
-import { CIRCLE_RECITATION_SELECT } from '../common/circle-recitation.js';
+import { studentRecitation } from '../common/circle-recitation.js';
 import { pageArgs } from '../common/staff-api.js';
 import { findSurah } from '../common/surahs.js';
 import type { Prisma } from '../generated/prisma/client.js';
@@ -9,6 +9,7 @@ import { AuditService } from '../prisma/audit.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { NotificationsService } from '../program/notifications.service.js';
 import { effectiveRecitationMode } from '../program/plan-engine.js';
+import { PlanService } from '../program/plan.service.js';
 import { hasRecordingExcuse } from '../program/session-step.js';
 import { filePaths, StorageService } from '../storage/storage.service.js';
 import { TeacherService } from '../teacher/teacher.service.js';
@@ -83,6 +84,7 @@ export class RecordingsService {
     private readonly notifications: NotificationsService,
     private readonly teachers: TeacherService,
     private readonly storage: StorageService,
+    private readonly plans: PlanService,
   ) {}
 
   // ---------- The student ----------
@@ -97,17 +99,15 @@ export class RecordingsService {
 
     const membership = await this.prisma.circleMembership.findFirst({
       where: { studentId, leftAt: null, circle: { archivedAt: null } },
-      select: { circleId: true, circle: { select: CIRCLE_RECITATION_SELECT } },
+      select: { circleId: true },
     });
     if (!membership) throw new ApiError(409, 'no_circle');
-    if (!membership.circle.hasRecitation && !(await hasRecordingExcuse(this.prisma, studentId))) throw new ApiError(409, 'circle_has_no_recitation');
     // Only a circle that recites by recording, alone or beside voice sessions, takes them: its own mode, or else its
-    // track's. Students with no track yet keep the default, online.
-    const student = await this.prisma.user.findUnique({
-      where: { id: studentId },
-      select: { section: true, trackTemplate: { select: { recitationMode: true } } },
-    });
-    const mode = effectiveRecitationMode(student?.trackTemplate?.recitationMode, membership.circle, student?.section);
+    // track's, or the recording the teacher opened for this student alone. Students with no track yet keep the
+    // default, online.
+    const { section, trackMode, circle } = await studentRecitation(this.prisma, studentId);
+    if (!circle?.hasRecitation && !(await hasRecordingExcuse(this.prisma, studentId))) throw new ApiError(409, 'circle_has_no_recitation');
+    const mode = effectiveRecitationMode(trackMode, circle, section);
     // A teacher may open a recording for one student who missed her voice session.
     if (mode !== 'RECORDING' && mode !== 'BOTH' && !(await hasRecordingExcuse(this.prisma, studentId))) throw new ApiError(409, 'track_has_no_recordings');
     const pending = await this.prisma.recitationRecording.count({ where: { studentId, reviewedAt: null } });
@@ -135,6 +135,8 @@ export class RecordingsService {
       await this.prisma.recitationRecording.delete({ where: { id: row.id } });
       throw error;
     }
+    // Where the track counts attending, sending the recording finishes the session step without waiting on the teacher.
+    await this.plans.markSessionStep(studentId, { kind: 'SENT' });
     await this.notifications.notifyTeacherOf(studentId, {
       type: 'GENERAL',
       title: 'تسميع مسجّل جديد',

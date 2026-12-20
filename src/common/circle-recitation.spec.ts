@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { circleTakesLiveRecitation, studentTakesLiveRecitation } from './circle-recitation.js';
+import { circleTakesLiveRecitation, studentTakesLiveRecitation, withOwnRecording } from './circle-recitation.js';
+import { effectiveRecitationMode } from '../program/plan-engine.js';
 
 type Mode = 'LIVE' | 'RECORDING' | 'BOTH';
 
@@ -56,5 +57,27 @@ describe('circle recitation', () => {
     // Her own track recites online, but the circle's recites by recording.
     expect(studentTakesLiveRecitation('WOMEN', 'LIVE', own(null, true, 'RECORDING'), true)).toBe(false);
     expect(studentTakesLiveRecitation('WOMEN', 'LIVE', own(null, true, 'RECORDING'), false)).toBe(true);
+  });
+});
+
+describe('withOwnRecording', () => {
+  const live = { hasRecitation: true, recitationMode: 'LIVE' as const };
+
+  it('leaves the circle as it is for a student without her own recording', () => {
+    expect(withOwnRecording(live, false, 'LIVE')).toBe(live);
+  });
+
+  it('adds recordings beside voice sessions', () => {
+    expect(effectiveRecitationMode('LIVE', withOwnRecording(live, true, 'LIVE'))).toBe('BOTH');
+  });
+
+  it('reads the track where the circle follows it', () => {
+    const follows = { hasRecitation: true, recitationMode: null };
+    expect(effectiveRecitationMode('LIVE', withOwnRecording(follows, true, 'LIVE'))).toBe('BOTH');
+    expect(withOwnRecording(follows, true, 'RECORDING')).toBe(follows);
+  });
+
+  it('gives recordings to her alone in a circle without isma', () => {
+    expect(effectiveRecitationMode('LIVE', withOwnRecording({ hasRecitation: false, recitationMode: null }, true, 'LIVE'))).toBe('RECORDING');
   });
 });

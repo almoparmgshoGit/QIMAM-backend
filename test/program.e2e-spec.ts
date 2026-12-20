@@ -221,6 +221,9 @@ describe('program', () => {
       await onShortPlan(room.student.id, [113, 114], 'TEACHER');
       const { body } = await room.teacher.client.patch(`/v1/teacher/circle-settings/${room.circleId}`).send({ gateApproval: false }).expect(200);
       expect(body).toMatchObject({ gateApproval: false, examSet: true });
+      // Back on, it follows the administration's exam again rather than her own.
+      await room.teacher.client.patch(`/v1/teacher/circle-settings/${room.circleId}`).send({ gateApproval: true }).expect(200);
+      expect(await t.prisma.circle.findUnique({ where: { id: room.circleId }, select: { waiveGateApproval: true, requireExam: true } })).toEqual({ waiveGateApproval: false, requireExam: false });
       await complete(room.student.accessToken).expect(204);
       expect((await program(room.student.accessToken)).gate).toBeNull();
       expect(await t.prisma.surahGate.findFirst({ where: { studentId: room.student.id, surah: 113 }, select: { status: true } })).toEqual({ status: 'PASSED' });
@@ -244,14 +247,10 @@ describe('program', () => {
       expect(await t.prisma.circle.findUnique({ where: { id: room.circleId }, select: { hasRecitation: true, recitationMode: true } })).toEqual({ hasRecitation: true, recitationMode: 'RECORDING' });
     });
 
-    it('takes a request from a student who missed the day\'s session, for her teacher to decide', async () => {
+    it('takes a request from a student before the day\'s session or after missing it, for her teacher to decide', async () => {
       const room = await classroom();
       const excuse = () => t.http().post('/v1/me/wird/session-excuse').set(bearer(room.student.accessToken));
-      // Nothing has ended yet.
-      await excuse().expect(409);
-      await t.prisma.liveSession.create({
-        data: { circleId: room.circleId, teacherId: room.teacher.id, studentId: room.student.id, title: 'تسميع', scheduledAt: new Date(), startedAt: new Date(), endedAt: new Date(), status: 'COMPLETED' },
-      });
+      // Before the session she may ask to record instead, once a day.
       await excuse().expect(201);
       await excuse().expect(409);
       const pending = (await room.teacher.client.get('/v1/teacher/session-excuses').expect(200)).body as { id: string; student: { id: string } }[];

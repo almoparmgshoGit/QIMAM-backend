@@ -391,7 +391,13 @@ describe('the wird steps', () => {
   it('finishes a recording track’s session step only by an evaluated recording', () => {
     const recording = { kind: 'EVALUATED', mastered: false, via: 'RECORDING' } as const;
     expect(sessionEventFinishes('EVALUATED', recording, 'RECORDING')).toBe(true);
-    // No session to attend: ATTENDED waits for the recording's evaluation instead.
+    // No session to attend: ATTENDED counts the recording once sent, without waiting for its evaluation.
+    expect(sessionEventFinishes('ATTENDED', { kind: 'SENT' }, 'RECORDING')).toBe(true);
+    expect(sessionEventFinishes('ATTENDED', { kind: 'SENT' }, 'BOTH')).toBe(true);
+    expect(sessionEventFinishes('ATTENDED', { kind: 'SENT' }, 'LIVE')).toBe(true);
+    expect(sessionEventFinishes('EVALUATED', { kind: 'SENT' }, 'RECORDING')).toBe(false);
+    expect(sessionEventFinishes('MASTERED', { kind: 'SENT' }, 'BOTH')).toBe(false);
+    expect(sessionEventFinishes('ATTENDED', { kind: 'SENT' }, 'NONE')).toBe(false);
     expect(sessionEventFinishes('ATTENDED', recording, 'RECORDING')).toBe(true);
     expect(sessionEventFinishes('ATTENDED', { kind: 'ENDED' }, 'RECORDING')).toBe(false);
     expect(sessionEventFinishes('EVALUATED', { ...recording, via: 'SESSION' }, 'RECORDING')).toBe(false);

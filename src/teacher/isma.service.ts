@@ -327,7 +327,7 @@ export class IsmaService implements OnModuleInit {
 
   /**
    * The session ended. Whoever was reciting is done. Returns the students who entered the room but whose
-   * attendance the teacher never marked, so the caller records them present, and those who recited.
+   * attendance the teacher never marked, so the caller records them present, those who recited, and all who came in.
    */
   async close(sessionId: string) {
     await this.prisma.ismaTurn.updateMany({ where: { sessionId, status: 'ACTIVE' }, data: { status: 'DONE', endedAt: new Date() } });
@@ -343,6 +343,7 @@ export class IsmaService implements OnModuleInit {
     return {
       unmarkedPresent: turns.filter(({ joinedAt, attendance }) => joinedAt && !attendance).map(({ studentId }) => studentId),
       recited: recited.map(({ studentId }) => studentId),
+      joined: turns.filter(({ joinedAt }) => joinedAt).map(({ studentId }) => studentId),
     };
   }
 

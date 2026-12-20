@@ -93,6 +93,8 @@ interface GateContext {
   hasLesson: boolean;
   /** Her circle's teacher waived approval for moving on: no exam, and the lesson counts on her own word. */
   approvalWaived: boolean;
+  /** Her circle's teacher puts an exam after each surah, where the administration set none. */
+  examByTeacher: boolean;
 }
 
 /** The later of two days. A null second day leaves the first. */
@@ -657,9 +659,13 @@ export class PlanService {
         where: { surah: { in: surahs }, status: { not: 'CANCELLED' } },
         select: { surah: true, trackTemplateId: true, section: true },
       }),
-      this.prisma.circle.findMany({ where: { id: { in: circleIds }, waiveGateApproval: true }, select: { id: true } }),
+      this.prisma.circle.findMany({
+        where: { id: { in: circleIds }, OR: [{ waiveGateApproval: true }, { requireExam: true }] },
+        select: { id: true, waiveGateApproval: true, requireExam: true },
+      }),
     ]);
-    const waivedCircles = new Set(waived.map((circle) => circle.id));
+    const waivedCircles = new Set(waived.filter((circle) => circle.waiveGateApproval).map((circle) => circle.id));
+    const examCircles = new Set(waived.filter((circle) => circle.requireExam).map((circle) => circle.id));
     const studentOf = new Map(students.map((item) => [item.id, item]));
 
     return gates.map((gate) =>
@@ -680,6 +686,7 @@ export class PlanService {
             lesson.section === studentOf.get(gate.studentId)?.section,
         ),
         approvalWaived: waivedCircles.has(circleOf.get(gate.studentId) ?? ''),
+        examByTeacher: examCircles.has(circleOf.get(gate.studentId) ?? ''),
       }),
     );
   }
@@ -1130,10 +1137,10 @@ export class PlanService {
     const reflectionRequired = (full || relaxed) && (context.content?.journaling ?? true);
     const wrapRequired = full && context.settings.wrap && !active('SKIP_WRAP');
     // A teacher-led gate is decided by the teacher's score, with no waiting period. Otherwise the exam is set for every
-    // circle (the gate settings) or for the circles the administration chose (REQUIRE_EXAM), and SKIP_EXAM lifts it.
-    // The teacher's waiver lifts it whatever the administration set.
+    // circle (the gate settings), for the circles the administration chose (REQUIRE_EXAM), or by the circle's teacher,
+    // and SKIP_EXAM lifts it. The teacher's waiver lifts it whatever the administration set.
     const examRequired =
-      (mode === 'TEACHER' || (full && (context.settings.exam || active('REQUIRE_EXAM')))) &&
+      (mode === 'TEACHER' || (full && (context.settings.exam || active('REQUIRE_EXAM') || context.examByTeacher))) &&
       !active('SKIP_EXAM') &&
       !context.approvalWaived;
     // With approval waived, her own «حضرت الدرس» is enough.

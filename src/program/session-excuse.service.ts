@@ -14,8 +14,8 @@ import { SettingsService } from './settings.service.js';
 export type ExcuseDecision = 'RECORDING' | 'EXCUSED';
 
 /**
- * A student who missed the day's voice session asks to be excused from the wird's session step. Her teacher lets
- * her send a recording in its place, or excuses the step for the day.
+ * A student who can't attend the day's voice session, or missed it, asks to be excused from the wird's session step.
+ * Her teacher lets her send a recording in its place, or excuses the step for the day.
  */
 @Injectable()
 export class SessionExcuseService {
@@ -27,7 +27,7 @@ export class SessionExcuseService {
     private readonly audit: AuditService,
   ) {}
 
-  /** Only once the day's session has ended without her, on a wird whose session step is still open. */
+  /** Before the day's session or once it has ended without her, on a wird whose session step is still open. */
   async request(studentId: string): Promise<{ status: 'PENDING' }> {
     const [plan, recitation, membership] = await Promise.all([
       this.prisma.studentPlan.findUnique({
@@ -46,7 +46,8 @@ export class SessionExcuseService {
     if ((await this.plans.ownWirdToday(plan.id)) !== null) throw new ApiError(409, 'already_done');
 
     const state = await sessionStepState(this.prisma, await this.settings.get('attendance'), studentId, membership.circleId);
-    if (!state.ended || state.attended) throw new ApiError(409, 'session_not_missed');
+    // One who attended it was heard there.
+    if (state.attended) throw new ApiError(409, 'session_not_missed');
     try {
       await this.prisma.sessionExcuse.create({ data: { studentId, circleId: membership.circleId, day: state.day } });
     } catch (error) {
@@ -56,8 +57,10 @@ export class SessionExcuseService {
     const student = await this.prisma.user.findUnique({ where: { id: studentId }, select: { fullName: true } });
     await this.notifications.notifyTeacherOf(studentId, {
       type: 'GENERAL',
-      title: 'طلب استثناء من جلسة التسميع',
-      body: `${student?.fullName ?? ''} {{فاته|فاتتها}} جلسة اليوم. {{افتح|افتحي}} «الاعتماد والطلبات» لفتح التسجيل أو الإعفاء.`,
+      title: state.ended ? 'طلب استثناء من جلسة التسميع' : 'طلب التسميع بالتسجيل',
+      body: state.ended
+        ? `${student?.fullName ?? ''} {{فاته|فاتتها}} جلسة اليوم. {{افتح|افتحي}} «الاعتماد والطلبات» لفتح التسجيل أو الإعفاء.`
+        : `${student?.fullName ?? ''} {{يطلب|تطلب}} التسميع بالتسجيل بدل جلسة اليوم. {{افتح|افتحي}} «الاعتماد والطلبات» لفتح التسجيل أو الإعفاء.`,
       dedupeKey: `session-excuse:${studentId}:${state.day.toISOString().slice(0, 10)}`,
     });
     return { status: 'PENDING' };
@@ -92,7 +95,7 @@ export class SessionExcuseService {
       body:
         decision === 'EXCUSED'
           ? '{{أعفاك المعلم|أعفتك المعلمة}} من جلسة اليوم، {{فأكمل|فأكملي}} وردك.'
-          : '{{فتح لك المعلم|فتحت لك المعلمة}} التسجيل بدل الجلسة التي {{فاتتك|فاتتكِ}}. {{سجّل|سجّلي}} تسميعك من الورد.',
+          : '{{فتح لك المعلم|فتحت لك المعلمة}} التسجيل بدل جلسة اليوم. {{سجّل|سجّلي}} تسميعك من الورد.',
       dedupeKey: `session-excuse-decided:${row.id}`,
     });
     await this.audit.record(teacher, 'session_excuse.decide', { type: 'student', id: row.studentId }, { decision });

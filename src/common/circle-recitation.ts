@@ -67,15 +67,29 @@ export async function assertRecitationFitsCircle(
 }
 
 /**
- * The student's current circle's recitation: whether it is a حلقة إسماع, and its own mode in place of her track's.
- * Null for a student in no circle, who keeps her track's recitation.
+ * The circle's recitation as it reaches one student the teacher opened recordings for: she may send a recording
+ * beside however the circle recites, so voice sessions become both ways, and a circle without isma, or one hearing
+ * by «سمّعتُ» alone, becomes recordings for her. `trackMode` is read where the circle follows its track.
+ */
+export function withOwnRecording(circle: CircleRecitation, recordingOpen: boolean, trackMode: RecitationMode | null | undefined): CircleRecitation {
+  if (!recordingOpen) return circle;
+  const mode = effectiveRecitationMode(trackMode, circle);
+  if (mode === 'RECORDING' || mode === 'BOTH') return circle;
+  return { ...circle, hasRecitation: true, recitationMode: mode === 'LIVE' ? 'BOTH' : 'RECORDING' };
+}
+
+/**
+ * The student's current circle's recitation: whether it is a حلقة إسماع, and its own mode in place of her track's,
+ * with the recording her teacher opened for her alone (withOwnRecording). Null for a student in no circle, who keeps
+ * her track's recitation.
  */
 export async function studentCircleRecitation(prisma: PrismaService, studentId: string): Promise<CircleRecitation | null> {
   const membership = await prisma.circleMembership.findFirst({
     where: { studentId, leftAt: null },
-    select: { circle: { select: CIRCLE_RECITATION_SELECT } },
+    select: { recordingOpen: true, circle: { select: CIRCLE_RECITATION_SELECT }, student: { select: { trackTemplate: { select: { recitationMode: true } } } } },
   });
-  return membership?.circle ?? null;
+  if (!membership) return null;
+  return withOwnRecording(membership.circle, membership.recordingOpen, membership.student.trackTemplate?.recitationMode);
 }
 
 /** Everything effectiveRecitationMode reads for one student: her section, her track's mode and her circle's. */

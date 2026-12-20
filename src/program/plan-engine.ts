@@ -616,18 +616,23 @@ export function stepOptions(step: Pick<WirdStepDef, 'options'> | null | undefine
 }
 
 /**
- * Something the teacher did: a voice session ended, or a recitation was evaluated. `via` says how the evaluated
- * recitation was heard: in a voice session, in a recording the student sent, or entered by the teacher directly.
+ * Something that may finish the session step: a voice session ended with the student in it, a recording she sent,
+ * or a recitation evaluated. `via` says how the evaluated recitation was heard: in a voice session, in a recording
+ * the student sent, or entered by the teacher directly.
  */
-export type SessionEvent = { kind: 'ENDED' } | { kind: 'EVALUATED'; mastered: boolean; via: 'SESSION' | 'RECORDING' | 'DIRECT' };
+export type SessionEvent =
+  | { kind: 'ENDED' }
+  | { kind: 'SENT' }
+  | { kind: 'EVALUATED'; mastered: boolean; via: 'SESSION' | 'RECORDING' | 'DIRECT' };
 
 /**
- * Whether something the teacher did finishes a session step that asks for `completion`, on a track that recites
- * by `mode`. A recording has no session to attend, so on a recording track only its evaluation counts, and
- * ATTENDED is read as EVALUATED. With BOTH, a session or a recording finishes it, as on a live track.
+ * Whether an event finishes a session step that asks for `completion`, on a track that recites by `mode`.
+ * ATTENDED waits on no teacher: attending the session, or sending the recording in its place, finishes it.
+ * On a recording track only a recording counts, sent or evaluated. With BOTH, a session or a recording finishes it.
  */
 export function sessionEventFinishes(completion: SessionCompletion, event: SessionEvent, mode: RecitationMode = 'LIVE'): boolean {
   if (mode === 'NONE') return false;
+  if (event.kind === 'SENT') return completion === 'ATTENDED';
   if (mode === 'RECORDING') {
     return event.kind === 'EVALUATED' && event.via === 'RECORDING' && (completion !== 'MASTERED' || event.mastered);
   }

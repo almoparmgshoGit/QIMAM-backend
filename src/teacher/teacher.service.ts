@@ -612,13 +612,14 @@ export class TeacherService implements OnModuleInit {
     if (ended.kind === 'RECITATION' && ended.studentId) await this.plans.markSessionStep(ended.studentId, { kind: 'ENDED' });
     if (ended.kind === 'CORRECTION') await this.correction.close(id);
     if (ended.kind === 'ISMA' && ended.circleId) {
-      const { unmarkedPresent, recited } = await this.isma.close(id);
+      const { unmarkedPresent, recited, joined } = await this.isma.close(id);
       const day = await this.attendanceDayAt(ended.startedAt ?? new Date());
       // Whoever came in and was never marked, was there. Coming in has mostly recorded it already, and a mark the
       // teacher made on the sheet meanwhile stays.
       await this.presentUnlessMarked(teacher.id, unmarkedPresent.map((studentId) => ({ studentId, circleId: ended.circleId! })), day, 'حضور');
       await this.prisma.ismaTurn.updateMany({ where: { sessionId: id, studentId: { in: unmarkedPresent } }, data: { attendance: 'PRESENT' } });
-      for (const studentId of recited) await this.plans.markSessionStep(studentId, { kind: 'ENDED' });
+      // Where the track counts attending, coming in is enough, recited or not.
+      for (const studentId of new Set([...recited, ...joined])) await this.plans.markSessionStep(studentId, { kind: 'ENDED' });
     }
     return session;
   }

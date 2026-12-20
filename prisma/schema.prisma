@@ -683,6 +683,8 @@ model Circle {
   /// The teacher waives approval for moving to the next surah: no exam, whatever the administration set, and a
   /// tadabbur lesson counts once the student says she attended. The gate passes by itself once its conditions are met.
   waiveGateApproval Boolean         @default(false) @map("waive_gate_approval")
+  /// The teacher puts an exam after each surah in her circle, where the administration set none for it.
+  requireExam       Boolean         @default(false) @map("require_exam")
   /// RESTRICT: a teacher's circles must be reassigned before the account can be deleted.
   teacherId         String?         @map("teacher_id") @db.VarChar(32)
   archivedAt        DateTime?       @map("archived_at") @db.Timestamptz
@@ -723,6 +725,8 @@ model CircleMembership {
   leftAt    DateTime? @map("left_at") @db.Timestamptz
   /// Where the supervisor placed this student in the circle. Null sorts last, earliest joined first.
   position  Int?
+  /// The teacher opened recorded recitation for this student alone, beside however the circle recites.
+  recordingOpen Boolean @default(false) @map("recording_open")
 
   student User   @relation(fields: [studentId], references: [id], onDelete: Cascade)
   circle  Circle @relation(fields: [circleId], references: [id], onDelete: Cascade)
