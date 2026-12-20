@@ -55,6 +55,13 @@ const ENTERED_ROOM_TITLE = 'حضور بدخول الحلقة';
 /** How many days back a teacher can still correct her attendance sheet. */
 const SHEET_CORRECTION_DAYS = 14;
 
+/** Whether today is a wird day for her, where she has a plan running. Null without one, or on a past sheet. */
+const wirdDayOf = (summary: PlanSummary | undefined): boolean | null =>
+  !summary || summary.status === 'no_plan' || summary.status === 'completed' ? null : summary.wirdDayToday;
+
+/** What a student finished on a day: the wird, the day's review, or the consolidation. */
+type DayWork = 'WIRD' | 'REVIEW' | 'CONSOLIDATION';
+
 @Injectable()
 export class TeacherService implements OnModuleInit {
   constructor(
@@ -339,8 +346,11 @@ export class TeacherService implements OnModuleInit {
       select: { studentId: true, attendance: true, title: true, createdAt: true },
     });
     const markOf = new Map(marked.map((row) => [row.studentId, row]));
-    // Whether the wird is done is today's, while the sheet may still be the day a window past midnight opened on.
-    const wirdDone = current ? await this.wirdDoneToday(members.map(({ student }) => student.id)) : new Set<string>();
+    // What was done is the sheet's day's. The current sheet reads today's, as the student's wird is recorded on
+    // today's date while the sheet may still be the day a window past midnight opened on.
+    const studentIds = members.map(({ student }) => student.id);
+    const summaries = current ? await this.plans.summaries(studentIds) : null;
+    const done = await this.dayWorkOn(studentIds, current ? riyadhDate() : date, summaries ?? undefined);
     return {
       date,
       /** The day attendance is taken for now. Days before it, back to the oldest, can still be corrected. */
@@ -367,7 +377,14 @@ export class TeacherService implements OnModuleInit {
               enteredAt: mark?.title === ENTERED_ROOM_TITLE ? mark.createdAt : null,
               /** When the program marked her present for finishing the day's wird. */
               wirdDoneAt: mark?.title === WIRD_DONE_TITLE ? mark.createdAt : null,
-              wirdDone: wirdDone.has(student.id),
+              wirdDone: done.has(student.id),
+              /** What she finished that day: WIRD, REVIEW or CONSOLIDATION. Null when nothing yet. */
+              done: done.get(student.id) ?? null,
+              /**
+               * On the current sheet: whether today is a wird day for her, so what she owes is the wird, or a day
+               * off it, so it is the review. Null on a past day.
+               */
+              wirdDay: wirdDayOf(summaries?.get(student.id)),
             };
           }),
       })),
@@ -800,23 +817,34 @@ export class TeacherService implements OnModuleInit {
    * day's review or consolidation completed. A skipped surah or a surah's wrap isn't a wird.
    */
   private async wirdDoneToday(studentIds: string[], known?: Map<string, PlanSummary>): Promise<Set<string>> {
-    if (studentIds.length === 0) return new Set();
-    const today = riyadhDate();
-    const [wirdToday, daysToday, summaries] = await Promise.all([
+    return new Set((await this.dayWorkOn(studentIds, riyadhDate(), known)).keys());
+  }
+
+  /**
+   * What each student finished on `day`, for those who did: the wird (as wirdDoneToday counts it), the day's review,
+   * or the consolidation. A review or consolidation shows over a portion done the same day. On a past day the wird
+   * counts with any portion done, since what she owed then isn't known now.
+   */
+  private async dayWorkOn(studentIds: string[], day: Date, known?: Map<string, PlanSummary>): Promise<Map<string, DayWork>> {
+    const result = new Map<string, DayWork>();
+    if (studentIds.length === 0) return result;
+    const today = day.getTime() === riyadhDate().getTime();
+    const [wirdLogs, days, summaries] = await Promise.all([
       this.prisma.wirdLog.findMany({
-        where: { doneOn: today, source: { in: ['STUDENT', 'TEACHER'] }, plan: { studentId: { in: studentIds } } },
+        where: { doneOn: day, source: { in: ['STUDENT', 'TEACHER'] }, plan: { studentId: { in: studentIds } } },
         select: { plan: { select: { studentId: true } } },
       }),
       this.prisma.dayCompletion.findMany({
-        where: { studentId: { in: studentIds }, doneOn: today, kind: { in: ['REVIEW', 'CONSOLIDATION'] } },
-        select: { studentId: true },
+        where: { studentId: { in: studentIds }, doneOn: day, kind: { in: ['REVIEW', 'CONSOLIDATION'] } },
+        select: { studentId: true, kind: true },
       }),
-      known ?? this.plans.summaries(studentIds),
+      today ? (known ?? this.plans.summaries(studentIds)) : null,
     ]);
-    return new Set([
-      ...wirdToday.map(({ plan }) => plan.studentId).filter((id) => (summaries.get(id)?.owedToday ?? 0) === 0),
-      ...daysToday.map(({ studentId }) => studentId),
-    ]);
+    for (const { plan } of wirdLogs) {
+      if (!summaries || (summaries.get(plan.studentId)?.owedToday ?? 0) === 0) result.set(plan.studentId, 'WIRD');
+    }
+    for (const { studentId, kind } of days) result.set(studentId, kind === 'REVIEW' ? 'REVIEW' : 'CONSOLIDATION');
+    return result;
   }
 
   /** The day's attendance of one student, from inside a session. It shows on the attendance sheet at once. */

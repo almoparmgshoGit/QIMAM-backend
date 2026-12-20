@@ -37,6 +37,7 @@ import {
   unitLabel,
   wirdConfigOf,
   wirdCountsOf,
+  isWirdDate,
 } from './plan-engine.js';
 import { type BadgeMetrics, badgeReached, EMPTY_METRICS } from './badge-rules.js';
 import { reviewEndsOnFor } from './review-rules.js';
@@ -58,6 +59,8 @@ export interface PlanSummary extends PlanProgress {
   passedSurahs: number;
   /** Portions due up to today, today's own included, that aren't done yet. Zero once today's wird is caught up. */
   owedToday: number;
+  /** Today is one of her track's wird days, not a day off it (a review day) nor paused. */
+  wirdDayToday: boolean;
 }
 
 const NO_PLAN: PlanSummary = {
@@ -76,6 +79,7 @@ const NO_PLAN: PlanSummary = {
   gateSurah: null,
   passedSurahs: 0,
   owedToday: 0,
+  wirdDayToday: false,
 };
 
 const plusDays = (date: Date, days: number) => new Date(date.getTime() + days * DAY_MS);
@@ -341,6 +345,7 @@ export class PlanService {
         gateSurah: gate?.surah ?? null,
         passedSurahs: passedBy.get(plan.studentId) ?? 0,
         owedToday,
+        wirdDayToday: isWirdDate(rules, today),
       });
     }
     return result;
