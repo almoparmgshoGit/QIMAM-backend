@@ -17,6 +17,7 @@ import { StageExamsController, StudentReviewController, StudentStageExamsControl
 import { StageExamService } from './stage-exam.service.js';
 import { TrackChangeService } from './track-change.service.js';
 import { SessionExcuseService } from './session-excuse.service.js';
+import { AutoAbsenceService } from './auto-absence.service.js';
 
 @Global()
 @Module({
@@ -32,7 +33,7 @@ import { SessionExcuseService } from './session-excuse.service.js';
     StudentStageExamsController,
     StudentReviewController,
   ],
-  providers: [SettingsService, PlanService, NotificationsService, AdmissionService, PushService, TrackChangeService, StageExamService, ReviewService, SessionExcuseService],
+  providers: [SettingsService, PlanService, NotificationsService, AdmissionService, PushService, TrackChangeService, StageExamService, ReviewService, SessionExcuseService, AutoAbsenceService],
   exports: [SettingsService, PlanService, NotificationsService, AdmissionService, PushService, TrackChangeService, StageExamService, ReviewService, SessionExcuseService],
 })
 export class ProgramModule {}

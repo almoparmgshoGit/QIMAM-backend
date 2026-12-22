@@ -283,7 +283,8 @@ export class StudentProgramService {
       })),
       evaluations: evaluations.map(({ attendanceOn, ...row }) => ({
         ...row,
-        title: attendanceOn ? attendanceTitle(row.title) : row.title,
+        // A day she was absent reads as the day's attendance, not as a wird.
+        title: attendanceOn ? (row.attendance === 'ABSENT' ? 'الحضور' : attendanceTitle(row.title)) : row.title,
         score: row.score === null ? null : Number(row.score),
         maxScore: Number(row.maxScore),
       })),

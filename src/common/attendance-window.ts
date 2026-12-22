@@ -50,3 +50,17 @@ export function attendanceWindow(setting: AttendanceWindowSetting, now = new Dat
   const next = todays > now ? todays : openingOn(new Date(today.getTime() + DAY_MS), setting.opensAt);
   return { enabled: true, open: false, day: today, opensAt: next, closesAt: new Date(next.getTime() + length) };
 }
+
+/**
+ * The latest day whose attendance taking has closed by `now`: its window's end, or with no window, its midnight in
+ * Riyadh. What wasn't recorded for it by then is an absence.
+ */
+export function lastClosedDay(setting: AttendanceWindowSetting, now = new Date()): Date {
+  const today = riyadhDate(now);
+  if (!setting.enabled) return new Date(today.getTime() - DAY_MS);
+  const length = setting.hours * HOUR_MS;
+  for (const day of [today, new Date(today.getTime() - DAY_MS)]) {
+    if (openingOn(day, setting.opensAt).getTime() + length <= now.getTime()) return day;
+  }
+  return new Date(today.getTime() - 2 * DAY_MS);
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { attendanceWindow } from './attendance-window.js';
+import { attendanceWindow, lastClosedDay } from './attendance-window.js';
 
 // Riyadh is UTC+3, so 06:00 there is 03:00Z.
 const at = (iso: string) => new Date(iso);
@@ -49,5 +49,19 @@ describe('the daily attendance window', () => {
     }
     // Before the 12th's opening, it is still the 11th's window.
     expect(attendanceWindow(allDay, at('2026-12-12T02:59:00Z')).day).toEqual(day('2026-12-11'));
+  });
+});
+
+describe('the last day whose attendance closed', () => {
+  // 06:00 for 20 hours: the 12th's window closes at 02:00 on the 13th in Riyadh, 23:00Z on the 12th.
+  it('is a day only once its window has closed', () => {
+    expect(lastClosedDay(setting, at('2026-12-12T22:59:00Z'))).toEqual(day('2026-12-11'));
+    expect(lastClosedDay(setting, at('2026-12-12T23:00:00Z'))).toEqual(day('2026-12-12'));
+    expect(lastClosedDay(setting, at('2026-12-13T12:00:00Z'))).toEqual(day('2026-12-12'));
+  });
+
+  it('is yesterday in Riyadh without a window', () => {
+    expect(lastClosedDay({ ...setting, enabled: false }, at('2026-12-12T21:30:00Z'))).toEqual(day('2026-12-12'));
+    expect(lastClosedDay({ ...setting, enabled: false }, at('2026-12-12T20:30:00Z'))).toEqual(day('2026-12-11'));
   });
 });
