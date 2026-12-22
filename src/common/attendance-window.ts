@@ -64,3 +64,27 @@ export function lastClosedDay(setting: AttendanceWindowSetting, now = new Date()
   }
   return new Date(today.getTime() - 2 * DAY_MS);
 }
+
+/** A circle's day runs until this, after midnight, unless its teacher or the administration sets another time. */
+export const DEFAULT_ATTENDANCE_ENDS_AT = '01:00';
+
+/** HH:MM from 00:00 to 05:59: a circle's day ends after midnight, never before it. */
+export const ATTENDANCE_ENDS_AT_PATTERN = /^0[0-5]:[0-5]\d$/;
+
+function minutesOf(time: string): number {
+  const [hours, minutes] = time.split(':').map(Number);
+  return hours * 60 + minutes;
+}
+
+/**
+ * The day a moment's automatic attendance is for, in a circle whose day runs until `endsAt` after midnight: from
+ * midnight to `endsAt` still belongs to the day before.
+ */
+export function circleAttendanceDay(endsAt: string, now = new Date()): Date {
+  return riyadhDate(new Date(now.getTime() - minutesOf(endsAt) * MINUTE_MS));
+}
+
+/** The latest day of a circle whose attendance has ended by `now`. */
+export function circleLastClosedDay(endsAt: string, now = new Date()): Date {
+  return new Date(circleAttendanceDay(endsAt, now).getTime() - DAY_MS);
+}

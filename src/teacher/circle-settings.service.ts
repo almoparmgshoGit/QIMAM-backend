@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { z } from 'zod';
 import type { StaffActor } from '../auth/staff.decorators.js';
 import { ApiError } from '../common/api-error.js';
+import { ATTENDANCE_ENDS_AT_PATTERN } from '../common/attendance-window.js';
 import { assertRecitationFitsCircle } from '../common/circle-recitation.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import type { GateMode, RecitationMode } from '../generated/prisma/enums.js';
@@ -28,6 +29,8 @@ export const circleSettingsSchema = z
      * administration set none; false waives it whatever the administration set.
      */
     gateApproval: z.boolean().optional(),
+    /** Until when, after midnight, the circle's day runs for automatic attendance (HH:MM, 00:00 to 05:59). */
+    attendanceEndsAt: z.string().regex(ATTENDANCE_ENDS_AT_PATTERN).optional(),
   })
   .refine((value) => Object.values(value).some((item) => item !== undefined), { message: 'empty' });
 export type CircleSettingsDto = z.infer<typeof circleSettingsSchema>;
@@ -42,6 +45,7 @@ const circleSelect = () =>
   selfConfirm: true,
   waiveGateApproval: true,
   requireExam: true,
+  attendanceEndsAt: true,
   trackTemplate: { select: { name: true, recitationMode: true, wirdSteps: true, gateMode: true } },
   teacher: { select: { section: true } },
   memberships: {
@@ -63,6 +67,7 @@ type CircleRow = {
   selfConfirm: boolean | null;
   waiveGateApproval: boolean;
   requireExam: boolean;
+  attendanceEndsAt: string;
   trackTemplate: { name: string; recitationMode: RecitationMode; wirdSteps: unknown; gateMode: GateMode } | null;
   teacher: { section: 'MEN' | 'WOMEN' | null } | null;
   memberships: { recordingOpen: boolean; student: { id: string; fullName: string } }[];
@@ -99,7 +104,7 @@ export class CircleSettingsService {
     const examForAll = (await this.settings.get('gate')).exam;
     const current = this.describe(circle, examForAll);
 
-    const data: { hasRecitation?: boolean; recitationMode?: RecitationMode; selfConfirm?: boolean; waiveGateApproval?: boolean; requireExam?: boolean } = {};
+    const data: { hasRecitation?: boolean; recitationMode?: RecitationMode; selfConfirm?: boolean; waiveGateApproval?: boolean; requireExam?: boolean; attendanceEndsAt?: string } = {};
     if (dto.live !== undefined || dto.recording !== undefined) {
       const live = dto.live ?? current.live;
       const recording = dto.recording ?? current.recording;
@@ -119,6 +124,8 @@ export class CircleSettingsService {
       // On only where the administration set none, so her circle follows it again if she turns it off and back on.
       data.requireExam = dto.gateApproval && !current.examSet;
     }
+
+    if (dto.attendanceEndsAt !== undefined) data.attendanceEndsAt = dto.attendanceEndsAt;
 
     const members = new Set(circle.memberships.map(({ student }) => student.id));
     const chosen = dto.recordingStudents && [...new Set(dto.recordingStudents)];
@@ -179,6 +186,8 @@ export class CircleSettingsService {
       examSet,
       /** The gate can hold an exam, so she may turn one on. */
       examAllowed: this.examAllowed(circle),
+      /** Attendance is automatic: the wird finished before this, after midnight, counts for the day before. */
+      attendanceEndsAt: circle.attendanceEndsAt,
       /** Men recite by recording only. */
       liveAllowed: section !== 'MEN',
     };

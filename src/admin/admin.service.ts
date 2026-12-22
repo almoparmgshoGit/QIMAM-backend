@@ -417,6 +417,7 @@ export class AdminService {
         hasRecitation: true,
         recitationMode: true,
         consolidationDays: true,
+        attendanceEndsAt: true,
         planStartsOn: true,
         teacher: { select: { id: true, fullName: true, section: true, supervisor: { select: { id: true, fullName: true } } } },
         trackTemplate: { select: { id: true, name: true, recitationMode: true } },
@@ -456,6 +457,7 @@ export class AdminService {
         hasRecitation: dto.hasRecitation,
         recitationMode: dto.recitationMode,
         consolidationDays: dto.consolidationDays,
+        attendanceEndsAt: dto.attendanceEndsAt,
       },
       select: { id: true },
     });

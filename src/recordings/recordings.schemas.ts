@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { scoreSchema } from '../common/score.js';
 import { idSchema, pageFields } from '../common/staff-api.js';
 
 const MB = 1024 * 1024;
@@ -29,7 +30,7 @@ export type ListRecordingsDto = z.infer<typeof listRecordingsSchema>;
 
 /** The evaluation of a recording. What was recited is the recording's own range. */
 export const evaluateRecordingSchema = z.strictObject({
-  score: z.number().min(0).max(10),
+  score: scoreSchema,
   note: z.string().trim().max(1000).optional(),
   segmentStatus: z.enum(['NEEDS_REVIEW', 'MASTERED']).nullable(),
 });

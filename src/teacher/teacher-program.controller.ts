@@ -1,17 +1,18 @@
 import { Body, Controller, Get, HttpCode, Param, Post } from '@nestjs/common';
 import { z } from 'zod';
+import { scoreSchema } from '../common/score.js';
 import { CurrentStaff, Dashboard, Roles, type StaffActor } from '../auth/staff.decorators.js';
 import { idSchema } from '../common/staff-api.js';
 import { TrackChangeService } from '../program/track-change.service.js';
 import { TeacherProgramService } from './teacher-program.service.js';
 
-const approveGateSchema = z.strictObject({ score: z.number().min(0).max(10).nullable() });
+const approveGateSchema = z.strictObject({ score: scoreSchema.nullable() });
 const returnGateSchema = z.strictObject({ note: z.string().trim().max(500).nullable() });
 const rewindSchema = z.strictObject({ surah: z.number().int().min(1).max(114) });
 const stageExamSchema = z.strictObject({
   studentId: idSchema,
   stage: z.number().int().min(1).max(20),
-  score: z.number().min(0).max(10),
+  score: scoreSchema,
 });
 
 @Dashboard()

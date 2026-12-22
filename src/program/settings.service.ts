@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { z } from 'zod';
+import { scoreSchema } from '../common/score.js';
 import { phoneField } from '../common/staff-api.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -9,7 +10,7 @@ export const gateSettingsSchema = z.strictObject({
   wrap: z.boolean(),
   wrapCount: z.number().int().min(1).max(50),
   exam: z.boolean(),
-  passScore: z.number().min(0).max(10),
+  passScore: scoreSchema,
   examDelayDays: z.number().int().min(0).max(60),
 });
 
@@ -146,8 +147,8 @@ export const stageExamSettingsSchema = z.strictObject({
     .default({ HIFZ: 1, PROMPT: 0.5, HESITATION: 0.25, TAJWEED: 0.25 }),
   /** The fewest surahs the examiner hears before the result can be recorded. */
   minSurahs: z.number().int().min(1).max(20).default(3),
-  /** Out of 10. */
-  passScore: z.number().min(0).max(10).default(7),
+  /** The pass mark: no upper limit. */
+  passScore: scoreSchema.default(7),
 });
 
 const googleClientId = z.string().trim().regex(/^[0-9]+-[a-z0-9]+.apps.googleusercontent.com$/, 'not a Google OAuth client id');

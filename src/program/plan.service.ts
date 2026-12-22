@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import type { StaffActor } from '../auth/staff.decorators.js';
 import { ApiError } from '../common/api-error.js';
 import { presentFromWork, WIRD_DONE_TITLE } from '../common/attendance-present.js';
+import { circleAttendanceDay } from '../common/attendance-window.js';
 import { studentCircleRecitation } from '../common/circle-recitation.js';
 import { circleConsolidationDays, consolidationDaysFor, consolidationHoldFor } from './consolidation.js';
 import { pausesFor } from './plan-pause.js';
@@ -557,38 +558,82 @@ export class PlanService {
     }
     await this.stageExams.onProgress(studentId, units, index, index + 1, plan.template.stageExamMode);
     await this.awardEarnedBadges(studentId);
-    // Her own portion that finishes the day's wird makes her present for the day.
-    if (source === 'STUDENT' && (await this.ownWirdToday(plan.id)) !== null) await this.presentForWird(studentId);
+    // Her own portion makes her present for the day it finishes, or for the day before while that one still runs.
+    if (source === 'STUDENT') await this.presentForWork(studentId, 'WIRD');
   }
 
   /**
-   * Present for today because she finished the day's wird: every portion owed, or the day's review or consolidation.
-   * Only in a circle without isma, where finishing the wird is how she attends. In an isma circle, attendance comes
-   * from the session room and the teacher's sheet.
+   * Attendance is automatic in every circle: finishing the day's wird (every portion owed), or the day's review or
+   * consolidation (`DAY`), makes her present, and her teacher needn't mark it. A circle's day runs past midnight until
+   * its `attendanceEndsAt` (01:00 by default), so a wird finished at 00:30 still makes her present for the day before.
+   * The teacher's sheet can still mark lateness or an excuse, which this doesn't overwrite.
    */
-  async presentForWird(studentId: string): Promise<void> {
+  async presentForWork(studentId: string, kind: 'WIRD' | 'DAY'): Promise<void> {
     const membership = await this.prisma.circleMembership.findFirst({
       where: { studentId, leftAt: null, circle: { archivedAt: null } },
-      select: { circleId: true, circle: { select: { teacherId: true, hasRecitation: true } } },
+      select: { circleId: true, circle: { select: { teacherId: true, attendanceEndsAt: true } } },
     });
-    if (!membership || membership.circle.hasRecitation) return;
-    const changed = await presentFromWork(this.prisma, {
-      studentId,
-      teacherId: membership.circle.teacherId,
-      circleId: membership.circleId,
-      day: riyadhDate(),
-      title: WIRD_DONE_TITLE,
-    });
-    if (!changed) return;
-    await this.notifications.checkAbsence(studentId);
-    // The teacher follows attendance from her notifications: who finished the day's wird is present.
+    if (!membership) return;
+    const now = new Date();
+    const today = riyadhDate(now);
+    // The circle's day still running: yesterday between midnight and its end, today otherwise.
+    const day = circleAttendanceDay(membership.circle.attendanceEndsAt, now);
+    const days: Date[] = [];
+    if (kind === 'DAY') {
+      // The review or consolidation she just recorded: for the circle's day, and for today's calendar day it is kept on.
+      days.push(day);
+      if (day.getTime() !== today.getTime()) days.push(today);
+    } else {
+      const plan = await this.prisma.studentPlan.findUnique({ where: { studentId }, select: { id: true, completedUnits: true } });
+      if (!plan) return;
+      // After midnight, yesterday's portions done before the circle's day ends make her present for yesterday.
+      if (day.getTime() !== today.getTime()) {
+        const dueBy = await this.dueUnitsOn(plan.id, day);
+        if (dueBy !== null && plan.completedUnits >= dueBy) days.push(day);
+      }
+      // Today's own wird finished. After midnight, only when today has a portion of its own that she did too.
+      if ((await this.ownWirdToday(plan.id)) !== null) {
+        const ownPortion = day.getTime() === today.getTime() || ((await this.dueUnitsOn(plan.id, today)) ?? 0) > ((await this.dueUnitsOn(plan.id, day)) ?? 0);
+        if (ownPortion) days.push(today);
+      }
+    }
+
     const student = await this.prisma.user.findUnique({ where: { id: studentId }, select: { fullName: true } });
-    await this.notifications.notifyTeacherOf(studentId, {
-      type: 'GENERAL',
-      title: `${student?.fullName ?? ''} {{حاضر|حاضرة}}`,
-      body: '{{أتمّ|أتمّت}} ورد اليوم {{فسُجّل حاضرًا|فسُجّلت حاضرة}}.',
-      dedupeKey: `attendance-present:${studentId}:${riyadhDate().toISOString().slice(0, 10)}`,
+    for (const attendanceOn of days) {
+      const changed = await presentFromWork(this.prisma, {
+        studentId,
+        teacherId: membership.circle.teacherId,
+        circleId: membership.circleId,
+        day: attendanceOn,
+        title: WIRD_DONE_TITLE,
+      });
+      if (!changed) continue;
+      await this.notifications.checkAbsence(studentId);
+      // The teacher follows attendance from her notifications: who finished the day's wird is present.
+      await this.notifications.notifyTeacherOf(studentId, {
+        type: 'GENERAL',
+        title: `${student?.fullName ?? ''} {{حاضر|حاضرة}}`,
+        body: '{{أتمّ|أتمّت}} ورد اليوم {{فسُجّل حاضرًا|فسُجّلت حاضرة}}.',
+        dedupeKey: `attendance-present:${studentId}:${attendanceOn.toISOString().slice(0, 10)}`,
+      });
+    }
+  }
+
+  /** How many of the plan's portions are due by the end of `day`, its own included. Null without a plan to go by. */
+  private async dueUnitsOn(planId: string, day: Date): Promise<number | null> {
+    const plan = await this.prisma.studentPlan.findUnique({
+      where: { id: planId },
+      include: { template: { select: { dailyUnit: true, dailyAyahs: true, wirdDays: true, consolidationDays: true, consolidationEnd: true } } },
     });
+    const resolved = plan && (await this.rulesAndHold(plan, plan.template, day));
+    if (!plan || !resolved) return null;
+    const gate = await this.prisma.surahGate.findFirst({ where: { studentId: plan.studentId, status: 'PENDING' }, select: { openedOn: true } });
+    return dueUnitsToday(
+      this.unitsOf(resolved.rules, plan),
+      resolved.rules,
+      { startOn: plan.startOn, completedUnits: plan.completedUnits, baseUnits: plan.baseUnits, creditedDays: plan.creditedDays, gateOpenedOn: gate?.openedOn ?? null },
+      day,
+    );
   }
 
   /** A teacher's recitation counts as the work when it covers what comes next, and only then. */

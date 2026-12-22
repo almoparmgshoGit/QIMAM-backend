@@ -432,7 +432,7 @@ model User {
   trackTemplateId    String?             @map("track_template_id") @db.VarChar(32)
   /// A student's plan begins only once accepted. Staff keep the default.
   admissionStatus    AdmissionStatus     @default(ACCEPTED) @map("admission_status")
-  admissionScore     Decimal?            @map("admission_score") @db.Decimal(4, 1)
+  admissionScore     Decimal?            @map("admission_score") @db.Decimal(7, 2)
   admissionNote      String?             @map("admission_note") @db.VarChar(500)
   admissionDecidedAt DateTime?           @map("admission_decided_at") @db.Timestamptz
   /// When the student finished reading the method guide (التبيان). Her program opens only after it.
@@ -685,6 +685,9 @@ model Circle {
   waiveGateApproval Boolean         @default(false) @map("waive_gate_approval")
   /// The teacher puts an exam after each surah in her circle, where the administration set none for it.
   requireExam       Boolean         @default(false) @map("require_exam")
+  /// Until when, after midnight (HH:MM, Riyadh time), a day's attendance runs in this circle: the wird finished before then
+  /// makes her present for the day before, and what is still unrecorded then is an absence.
+  attendanceEndsAt  String          @default("01:00") @map("attendance_ends_at") @db.VarChar(5)
   /// RESTRICT: a teacher's circles must be reassigned before the account can be deleted.
   teacherId         String?         @map("teacher_id") @db.VarChar(32)
   archivedAt        DateTime?       @map("archived_at") @db.Timestamptz
@@ -812,12 +815,12 @@ model Evaluation {
   fromAyah      Int?              @map("from_ayah") @db.SmallInt
   toAyah        Int?              @map("to_ayah") @db.SmallInt
   /// Null when the student was absent, so nothing was recited.
-  score         Decimal?          @db.Decimal(4, 1)
+  score         Decimal?          @db.Decimal(7, 2)
   segmentStatus SegmentStatus?    @map("segment_status")
   attendance    AttendanceStatus?
   /// Set only on attendance-sheet rows, so each student has one per day.
   attendanceOn  DateTime?         @map("attendance_on") @db.Date
-  maxScore      Decimal           @default(10) @map("max_score") @db.Decimal(4, 1)
+  maxScore      Decimal           @default(10) @map("max_score") @db.Decimal(7, 2)
   comment       String?           @db.VarChar(1000)
   createdAt     DateTime          @default(now()) @map("created_at") @db.Timestamptz
 
@@ -1281,7 +1284,7 @@ model TrackTemplate {
   /// REVIEW only: the final tests offered. Two lets the student choose.
   reviewFinalKinds  ReviewFinalKind[] @default([]) @map("review_final_kinds")
   /// REVIEW only: out of 10. Null takes the stage exam's pass score.
-  reviewPassScore   Decimal?          @map("review_pass_score") @db.Decimal(3, 1)
+  reviewPassScore   Decimal?          @map("review_pass_score") @db.Decimal(7, 2)
   reviewFailAction  ReviewFailAction? @map("review_fail_action")
   /// REVIEW only: the days a failed test adds to the review, with EXTEND.
   reviewExtendDays  Int?              @map("review_extend_days") @db.SmallInt
@@ -1477,7 +1480,7 @@ model SurahGate {
   /// The teacher's confirmation of what the student declared.
   lessonConfirmedAt DateTime?  @map("lesson_confirmed_at") @db.Timestamptz
   wrapCount         Int        @default(0) @map("wrap_count") @db.SmallInt
-  score             Decimal?   @db.Decimal(4, 1)
+  score             Decimal?   @db.Decimal(7, 2)
   returnNote        String?    @map("return_note") @db.VarChar(500)
   decidedById       String?    @map("decided_by_id") @db.VarChar(32)
   decidedAt         DateTime?  @map("decided_at") @db.Timestamptz
@@ -1573,7 +1576,7 @@ model StageExam {
   stage     Int              @db.SmallInt
   /// Set for a review track's final test.
   finalKind ReviewFinalKind? @map("final_kind")
-  score     Decimal          @db.Decimal(4, 1)
+  score     Decimal          @db.Decimal(7, 2)
   passed    Boolean
   createdAt DateTime         @default(now()) @map("created_at") @db.Timestamptz
 
@@ -1636,7 +1639,7 @@ model StageExamItem {
   fromAyah  Int      @map("from_ayah") @db.SmallInt
   toAyah    Int      @map("to_ayah") @db.SmallInt
   /// Out of 10, set when the result is recorded.
-  score     Decimal? @db.Decimal(4, 2)
+  score     Decimal? @db.Decimal(7, 2)
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
 
   session StageExamSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)

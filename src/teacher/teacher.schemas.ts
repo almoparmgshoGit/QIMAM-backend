@@ -1,13 +1,13 @@
 import { z } from 'zod';
 import { idSchema, pageFields, textField } from '../common/staff-api.js';
 
-const MAX_SCORE = 10;
+import { scoreSchema } from '../common/score.js';
 
 const evaluationFields = {
   surah: z.number().int().min(1).max(114),
   fromAyah: z.number().int().min(1),
   toAyah: z.number().int().min(1),
-  score: z.number().min(0).max(MAX_SCORE).nullable(),
+  score: scoreSchema.nullable(),
   note: z.string().trim().max(1000).optional(),
   segmentStatus: z.enum(['NEEDS_REVIEW', 'MASTERED']).nullable(),
   /** Attendance is marked on the sheet now. Dashboards before it sent one with every recitation. */
@@ -47,7 +47,7 @@ export type EvaluateSessionDto = z.infer<typeof evaluateSessionSchema>;
 /** A correction to a recitation already saved. What was recited, and the attendance, stay as they were. */
 export const updateRecitationSchema = z
   .strictObject({
-    score: z.number().min(0).max(MAX_SCORE).optional(),
+    score: scoreSchema.optional(),
     note: z.string().trim().max(1000).optional(),
     segmentStatus: z.enum(['NEEDS_REVIEW', 'MASTERED']).nullable().optional(),
   })

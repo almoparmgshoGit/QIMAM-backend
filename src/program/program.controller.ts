@@ -1,5 +1,6 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, Post, Put } from '@nestjs/common';
 import { z } from 'zod';
+import { scoreSchema } from '../common/score.js';
 import { CurrentUserId } from '../auth/current-user.decorator.js';
 import { CurrentStaff, Dashboard, Permissions, Roles, type StaffActor } from '../auth/staff.decorators.js';
 import { idSchema, textField } from '../common/staff-api.js';
@@ -15,7 +16,7 @@ import { PushService } from './push.service.js';
 
 const decisionSchema = z.strictObject({
   accepted: z.boolean(),
-  score: z.number().min(0).max(10).nullable(),
+  score: scoreSchema.nullable(),
   note: z.string().trim().max(500).nullable(),
   /** The track the tester chooses on acceptance. Left out, the student chooses it in the app. */
   trackId: idSchema.nullable().optional(),

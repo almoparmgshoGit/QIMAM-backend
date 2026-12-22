@@ -609,7 +609,8 @@ export class StudentViewService {
     const step = config.steps[position];
     // A counted step finishes through its counter, and a session through the teacher, unless the track lets her mark it.
     if (!canSelfMark(step)) throw new ApiError(400, step.kind === 'SESSION' ? 'step_needs_teacher' : 'step_is_counted');
-    if (step.kind === 'SESSION' && done) await this.assertSessionHeard(studentId);
+    // An optional session may be skipped whatever happened to it; only «سمّعتُ» on a required one waits on the session.
+    if (step.kind === 'SESSION' && done && !stepOptions(step).optional) await this.assertSessionHeard(studentId);
 
     const row = await this.prisma.wirdProgress.findUnique({ where: { planId_unitIndex: { planId, unitIndex } } });
     const counts = wirdCountsOf(row);
@@ -692,7 +693,7 @@ export class StudentViewService {
       skipDuplicates: true,
     });
     // The day's review or consolidation is the day's wird, so it makes her present. A surah's wrap comes on top of it.
-    if (kind !== 'WRAP') await this.plans.presentForWird(studentId);
+    if (kind !== 'WRAP') await this.plans.presentForWork(studentId, 'DAY');
   }
 
   async saveReflection(studentId: string, surah: number, body: string): Promise<void> {
@@ -735,7 +736,8 @@ export class StudentViewService {
       this.plans.summaries([studentId]),
       this.prisma.dayCompletion.findMany({ where: { studentId, kind: 'REVIEW', doneOn: { gte: since } }, select: { detail: true } }),
     ]);
-    const percent = (row: { score: unknown; maxScore: unknown }) => (Number(row.score) / Number(row.maxScore)) * 100;
+    // A score has no upper limit any more, so one above its maxScore counts as full marks in the student's chart.
+    const percent = (row: { score: unknown; maxScore: unknown }) => Math.min(100, (Number(row.score) / Number(row.maxScore)) * 100);
     const average = (rows: { score: unknown; maxScore: unknown }[]) =>
       rows.length === 0 ? null : Math.round(rows.reduce((sum, row) => sum + percent(row), 0) / rows.length);
 

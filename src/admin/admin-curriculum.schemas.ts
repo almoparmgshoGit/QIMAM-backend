@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { scoreSchema } from '../common/score.js';
 import { restDayTasksSchema } from '../program/rest-tasks.js';
 import { idSchema, pageFields, textField } from '../common/staff-api.js';
 import { admissionSettingsSchema, appUpdatesSettingsSchema, attendanceSettingsSchema, liveSessionsSettingsSchema, enrollmentSettingsSchema, registrationSettingsSchema, landingSettingsSchema, contactSettingsSchema, supportGroupsSettingsSchema, featureSettingsSchema, gateSettingsSchema, permissionSettingsSchema, signInSettingsSchema, stageExamSettingsSchema } from '../program/settings.service.js';
@@ -94,7 +95,7 @@ const reviewFinalKinds = z
   .min(1)
   .max(2)
   .refine((kinds) => new Set(kinds).size === kinds.length, 'kinds must not repeat');
-const reviewPassScore = z.number().min(0).max(10).multipleOf(0.1);
+const reviewPassScore = scoreSchema.multipleOf(0.1);
 const reviewFailAction = z.enum(['RETAKE', 'EXTEND', 'RESTART']);
 const reviewExtendDays = z.number().int().min(1).max(365);
 const reviewMoveMode = z.enum(['AUTO', 'EXAMINER']);

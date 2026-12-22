@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ATTENDANCE_ENDS_AT_PATTERN } from '../common/attendance-window.js';
 import { ageSchema } from '../auth/auth.schemas.js';
 import { PERMISSION_KEYS } from '../auth/permissions.js';
 import { passwordSchema } from '../auth/staff-auth.schemas.js';
@@ -148,6 +149,8 @@ export const createCircleSchema = z.strictObject({
   consolidationDays: z.number().int().min(0).max(7).nullable().optional(),
   /** How its students recite, in place of their track's. Null follows the track. */
   recitationMode: circleRecitationMode.nullable().optional(),
+  /** Until when, after midnight, the circle's day runs for automatic attendance (HH:MM, 00:00 to 05:59). */
+  attendanceEndsAt: z.string().regex(ATTENDANCE_ENDS_AT_PATTERN).optional(),
 });
 export type CreateAdminCircleDto = z.infer<typeof createCircleSchema>;
 
@@ -161,6 +164,7 @@ export const updateCircleSchema = z
     hasRecitation: z.boolean().optional(),
     consolidationDays: z.number().int().min(0).max(7).nullable().optional(),
     recitationMode: circleRecitationMode.nullable().optional(),
+    attendanceEndsAt: z.string().regex(ATTENDANCE_ENDS_AT_PATTERN).optional(),
   })
   .refine((value) => Object.keys(value).length > 0, 'nothing to update');
 export type UpdateAdminCircleDto = z.infer<typeof updateCircleSchema>;

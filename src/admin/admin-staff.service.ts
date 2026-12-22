@@ -188,6 +188,7 @@ export class AdminStaffService {
           hasRecitation: dto.hasRecitation,
           recitationMode: dto.recitationMode,
           consolidationDays: dto.consolidationDays,
+          attendanceEndsAt: dto.attendanceEndsAt,
         },
       }),
       // The previous teacher can no longer reach these students, so her upcoming sessions can't take place.

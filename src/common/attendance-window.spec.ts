@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { attendanceWindow, lastClosedDay } from './attendance-window.js';
+import { attendanceWindow, circleAttendanceDay, circleLastClosedDay, lastClosedDay } from './attendance-window.js';
 
 // Riyadh is UTC+3, so 06:00 there is 03:00Z.
 const at = (iso: string) => new Date(iso);
@@ -63,5 +63,26 @@ describe('the last day whose attendance closed', () => {
   it('is yesterday in Riyadh without a window', () => {
     expect(lastClosedDay({ ...setting, enabled: false }, at('2026-12-12T21:30:00Z'))).toEqual(day('2026-12-12'));
     expect(lastClosedDay({ ...setting, enabled: false }, at('2026-12-12T20:30:00Z'))).toEqual(day('2026-12-11'));
+  });
+});
+
+describe('circleAttendanceDay', () => {
+  // Riyadh is UTC+3: 21:30Z is 00:30 the next day there.
+  it('keeps the minutes after midnight, up to the circle end, on the day before', () => {
+    expect(circleAttendanceDay('01:00', new Date('2026-12-21T21:30:00Z')).toISOString().slice(0, 10)).toBe('2026-12-21');
+  });
+
+  it('moves to the new day once the circle end has passed', () => {
+    expect(circleAttendanceDay('01:00', new Date('2026-12-21T22:00:00Z')).toISOString().slice(0, 10)).toBe('2026-12-22');
+    expect(circleAttendanceDay('00:00', new Date('2026-12-21T21:30:00Z')).toISOString().slice(0, 10)).toBe('2026-12-22');
+  });
+
+  it('is the calendar day during the day', () => {
+    expect(circleAttendanceDay('01:00', new Date('2026-12-22T10:00:00Z')).toISOString().slice(0, 10)).toBe('2026-12-22');
+  });
+
+  it('closes a day only at the circle end', () => {
+    expect(circleLastClosedDay('01:00', new Date('2026-12-21T21:59:00Z')).toISOString().slice(0, 10)).toBe('2026-12-20');
+    expect(circleLastClosedDay('01:00', new Date('2026-12-21T22:00:00Z')).toISOString().slice(0, 10)).toBe('2026-12-21');
   });
 });
