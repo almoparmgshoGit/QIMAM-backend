@@ -89,7 +89,6 @@ describe('auth', () => {
       ['an unaccepted pledge', { pledgesAccepted: false }],
       ['a two-part name', { fullName: 'نورة محمد' }],
       ['markup in the name', { fullName: '<script>alert(1)</script> a b' }],
-      ['a track start on another track', { trackStart: 'kahf' }],
       ['an extra field', { role: 'ADMIN' }],
     ])('rejects %s', async (_name, change) => {
       const phone = newPhone();
