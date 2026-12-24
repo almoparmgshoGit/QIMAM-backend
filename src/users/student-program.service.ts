@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { BadgesService } from '../badges/badges.service.js';
 import { ApiError } from '../common/api-error.js';
+import { WIRD_DONE_TITLE } from '../common/attendance-present.js';
 import { isUniqueViolation, riyadhDate } from '../common/staff-api.js';
 import { findSurah } from '../common/surahs.js';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -13,15 +14,21 @@ import { isSupportKey, supportTicketOf, teacherChatOf } from '../common/support-
 const MAX_WRAP_COUNT = 100;
 
 /** What a student's own app reads and records. Every query is limited to the signed-in student. */
-/**
- * The day's attendance row, named for the student by what it counts: the day's wird, or coming into the circle's
- * room. Stored titles stay as they are, for the teacher's sheet.
- */
 /** How many days of her attendance she sees, today included. */
 const ATTENDANCE_DAYS = 14;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-const attendanceTitle = (title: string) => (title === 'حضور بدخول الحلقة' ? 'حضور الحلقة' : 'حضور الورد');
+const attendanceDate = new Intl.DateTimeFormat('ar-EG-u-nu-latn', { timeZone: 'UTC', weekday: 'long', day: 'numeric', month: 'long' });
+
+/**
+ * The day's attendance row, named for the student by what it counts and the day it is for, so an old one isn't read
+ * as today's. Only finishing the wird is the wird's: coming into the room or her teacher's own mark is the circle's.
+ * An absence is the day's. Stored titles stay as they are, for the teacher's sheet.
+ */
+function attendanceTitle(title: string, attendance: string | null, day: Date): string {
+  const name = attendance === 'ABSENT' ? 'الحضور' : title === WIRD_DONE_TITLE ? 'حضور الورد' : 'حضور الحلقة';
+  return `${name} · ${attendanceDate.format(day)}`;
+}
 
 @Injectable()
 export class StudentProgramService {
@@ -283,8 +290,7 @@ export class StudentProgramService {
       })),
       evaluations: evaluations.map(({ attendanceOn, ...row }) => ({
         ...row,
-        // A day she was absent reads as the day's attendance, not as a wird.
-        title: attendanceOn ? (row.attendance === 'ABSENT' ? 'الحضور' : attendanceTitle(row.title)) : row.title,
+        title: attendanceOn ? attendanceTitle(row.title, row.attendance, attendanceOn) : row.title,
         score: row.score === null ? null : Number(row.score),
         maxScore: Number(row.maxScore),
       })),

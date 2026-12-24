@@ -85,7 +85,7 @@ export class AutoAbsenceService {
         circle: { archivedAt: null },
         student: {
           status: 'ACTIVE',
-          studentPlan: { status: 'ACTIVE', startOn: { lte: day } },
+          plan: { status: 'ACTIVE', startOn: { lte: day } },
           evaluationsGot: { none: { attendanceOn: day } },
         },
       },
