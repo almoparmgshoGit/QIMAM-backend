@@ -49,6 +49,7 @@ export interface ProfileRecord {
   region: string | null;
   city: string | null;
   ageBand: string | null;
+  circleTime: string | null;
   section: StudentSection;
   trackTemplate: { code: string } | null;
   trackStart: StabilizationStart | null;
@@ -76,6 +77,7 @@ export function toProfile(record: ProfileRecord) {
     region: record.region,
     city: record.city,
     ageBand: record.ageBand,
+    circleTime: record.circleTime,
     section: SECTION_TO_API[record.section],
     trackId: record.trackTemplate?.code ?? null,
     trackStart: record.trackStart && START_TO_API[record.trackStart],

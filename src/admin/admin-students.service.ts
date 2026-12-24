@@ -9,6 +9,7 @@ import { isUniqueViolation } from '../common/staff-api.js';
 import { AuditService } from '../prisma/audit.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { NotificationsService } from '../program/notifications.service.js';
+import { SettingsService } from '../program/settings.service.js';
 import { PlanService } from '../program/plan.service.js';
 import { assertStudentFitsCircle } from '../supervisor/circle-track.js';
 import { SupervisorService } from '../supervisor/supervisor.service.js';
@@ -34,6 +35,7 @@ export class AdminStudentsService {
     private readonly teacherProgram: TeacherProgramService,
     private readonly apple: AppleIdentity,
     private readonly notifications: NotificationsService,
+    private readonly settings: SettingsService,
   ) {}
 
   async detail(studentId: string) {
@@ -47,6 +49,7 @@ export class AdminStudentsService {
         region: true,
         city: true,
         ageBand: true,
+        circleTime: true,
         section: true,
         language: true,
         status: true,
@@ -71,9 +74,10 @@ export class AdminStudentsService {
     });
     if (!student) throw notFound();
 
-    const [file, sessions] = await Promise.all([
+    const [file, sessions, circleTimeOf] = await Promise.all([
       this.teachers.studentFile(studentId, null),
       this.prisma.refreshToken.count({ where: { userId: studentId, revokedAt: null, expiresAt: { gt: new Date() } } }),
+      this.settings.circleTimesById(),
     ]);
     const current = student.memberships.find(({ leftAt }) => leftAt === null);
     const toCircle = ({ id, name, teacher }: (typeof student.memberships)[number]['circle']) => ({
@@ -91,6 +95,7 @@ export class AdminStudentsService {
       region: student.region,
       city: student.city,
       ageBand: student.ageBand,
+      circleTime: circleTimeOf(student.circleTime),
       section: student.section,
       language: student.language,
       trackId: student.trackTemplate?.id ?? null,
@@ -123,6 +128,7 @@ export class AdminStudentsService {
   async update(admin: StaffActor, studentId: string, dto: UpdateStudentDto): Promise<void> {
     const student = await this.studentOrThrow(studentId);
     const { trackId, trackStart, ...fields } = dto;
+    if (fields.circleTime && !(await this.settings.circleTimesById())(fields.circleTime)) throw new ApiError(409, 'circle_time_closed');
 
     let trackData: { trackTemplateId: string; trackId: (typeof ORIGINAL_TRACK)[keyof typeof ORIGINAL_TRACK] | null } | undefined;
     let isStabilization = student.trackTemplate?.code === 'stabilization';
@@ -195,6 +201,7 @@ export class AdminStudentsService {
         countryChanged: fields.country !== undefined,
         locationChanged: fields.region !== undefined || fields.city !== undefined,
         section: fields.section ?? null,
+        circleTimeChanged: fields.circleTime !== undefined,
       },
     );
   }

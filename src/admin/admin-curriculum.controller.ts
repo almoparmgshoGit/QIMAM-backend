@@ -29,7 +29,8 @@ import {
   landingSettingsSchema,
   enrollmentSettingsSchema,
   registrationSettingsSchema,
-  contactSettingsSchema,
+  contactMethodsSettingsSchema,
+  circleTimesSettingsSchema,
   supportGroupsSettingsSchema,
   featureSettingsSchema,
   gateModeSchema,
@@ -363,7 +364,6 @@ export class AdminCurriculumController {
     await this.admin.saveSetting(staff, 'permissions', body);
   }
 
-  /** The platform's phone, WhatsApp and email, shown beside «contact support» in the app, the website and the dashboard. */
   /** The welcome page before signing in. Its pictures are uploaded first, then named here. */
   @Put('settings/landing')
   @Permissions('settings.manage')
@@ -379,11 +379,23 @@ export class AdminCurriculumController {
     return this.admin.uploadLandingImage(staff, file);
   }
 
-  @Put('settings/contact')
+  /** The times circles recite at, which the sign-up form offers. */
+  @Put('settings/circle-times')
   @Permissions('settings.manage')
   @HttpCode(204)
-  async saveContact(@CurrentStaff() staff: StaffActor, @Body({ schema: contactSettingsSchema }) body: z.infer<typeof contactSettingsSchema>) {
-    await this.admin.saveSetting(staff, 'contact', body);
+  async saveCircleTimes(@CurrentStaff() staff: StaffActor, @Body({ schema: circleTimesSettingsSchema }) body: z.infer<typeof circleTimesSettingsSchema>) {
+    await this.admin.saveCircleTimes(staff, body);
+  }
+
+  /** The WhatsApp chats of support and contact, shown beside «contact support» in the app, the website and the dashboard. */
+  @Put('settings/contact-methods')
+  @Permissions('settings.manage')
+  @HttpCode(204)
+  async saveContactMethods(
+    @CurrentStaff() staff: StaffActor,
+    @Body({ schema: contactMethodsSettingsSchema }) body: z.infer<typeof contactMethodsSettingsSchema>,
+  ) {
+    await this.admin.saveSetting(staff, 'contactMethods', body);
   }
 
   /** The WhatsApp and Telegram groups a signed-in student sees: the women's to female students, the men's to male ones. */

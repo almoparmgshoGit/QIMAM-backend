@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { ATTENDANCE_ENDS_AT_PATTERN } from '../common/attendance-window.js';
-import { ageSchema } from '../auth/auth.schemas.js';
+import { ageSchema, circleTimeSchema } from '../auth/auth.schemas.js';
 import { PERMISSION_KEYS } from '../auth/permissions.js';
 import { passwordSchema } from '../auth/staff-auth.schemas.js';
 import { idSchema, pageFields, phoneField, textField } from '../common/staff-api.js';
@@ -111,6 +111,8 @@ export const listStudentsSchema = z.strictObject({
   /** The students in this circle now. */
   circleId: idSchema.optional(),
   section: section.optional(),
+  /** The circle time she asked for at sign-up. */
+  circleTime: circleTimeSchema.optional(),
   status: z.enum(['active', 'awaitingAssignment', 'suspended']).optional(),
 });
 export type ListStudentsDto = z.infer<typeof listStudentsSchema>;
@@ -130,6 +132,7 @@ export const createStudentSchema = z
     city: textField(80).nullable().optional(),
     trackId: idSchema,
     section,
+    circleTime: circleTimeSchema.nullable().optional(),
     admission: z.enum(['ACCEPTED', 'WAITLISTED']).default('ACCEPTED'),
   })
   .refine((dto) => dto.phone || dto.email, { message: 'a phone number or an email', path: ['phone'] });
@@ -185,6 +188,7 @@ export const updateStudentSchema = z
     city: textField(80).nullable().optional(),
     section: z.enum(['WOMEN', 'MEN']).optional(),
     ageBand: ageSchema.nullable().optional(),
+    circleTime: circleTimeSchema.nullable().optional(),
     trackId: idSchema.optional(),
     /** Where the stabilization track begins. Null for the other tracks. */
     trackStart: z.enum(['KAHF', 'FATIHA']).nullable().optional(),

@@ -526,13 +526,13 @@ export class AdminCurriculumService {
   // ---------- Settings ----------
 
   async settingsOverview() {
-    const [features, permissions, pledges, admission, stageExam, contact, supportGroups, pages, packs, enrollment, waitlisted, appUpdates] = await Promise.all([
+    const [features, permissions, pledges, admission, stageExam, contactMethods, supportGroups, pages, packs, enrollment, waitlisted, appUpdates] = await Promise.all([
       this.settings.get('features'),
       this.settings.get('permissions'),
       this.settings.get('pledges'),
       this.settings.get('admission'),
       this.settings.get('stageExam'),
-      this.settings.get('contact'),
+      this.settings.contactMethods(),
       this.settings.get('supportGroups'),
       this.prisma.infoPage.findMany({ orderBy: { slug: 'asc' } }),
       this.prisma.languagePack.findMany({ select: { code: true, updatedAt: true } }),
@@ -540,11 +540,12 @@ export class AdminCurriculumService {
       this.prisma.user.count({ where: { role: 'STUDENT', status: 'ACTIVE', admissionStatus: 'WAITLISTED' } }),
       this.settings.get('appUpdates'),
     ]);
-    const [landing, registration, attendance, liveSessions] = await Promise.all([
+    const [landing, registration, attendance, liveSessions, circleTimes] = await Promise.all([
       this.settings.get('landing'),
       this.settings.get('registration'),
       this.settings.get('attendance'),
       this.settings.get('liveSessions'),
+      this.settings.get('circleTimes'),
     ]);
     return {
       features,
@@ -552,7 +553,7 @@ export class AdminCurriculumService {
       pledges,
       admission,
       stageExam,
-      contact,
+      contactMethods,
       supportGroups,
       pages,
       languagePacks: packs,
@@ -561,6 +562,7 @@ export class AdminCurriculumService {
       appUpdates,
       attendance,
       liveSessions,
+      circleTimes: circleTimes.items,
       landing,
     };
   }
@@ -612,6 +614,16 @@ export class AdminCurriculumService {
   async saveSetting<K extends SettingKey>(admin: StaffActor, key: K, value: SettingValue<K>): Promise<void> {
     await this.settings.set(key, value);
     await this.audit.record(admin, 'settings.update', { type: 'setting', id: key }, { ...(value as object) });
+  }
+
+  /** A time some student chose can't be deleted, or her account would lose it. It can be closed instead. */
+  async saveCircleTimes(admin: StaffActor, value: SettingValue<'circleTimes'>): Promise<void> {
+    const { items } = await this.settings.get('circleTimes');
+    const removed = items.map(({ id }) => id).filter((id) => !value.items.some((item) => item.id === id));
+    if (removed.length > 0 && (await this.prisma.user.count({ where: { circleTime: { in: removed } } })) > 0) {
+      throw new ApiError(409, 'circle_time_in_use');
+    }
+    await this.saveSetting(admin, 'circleTimes', value);
   }
 
   /** The sign-in keys, with Apple's private key replaced by whether one is stored. */

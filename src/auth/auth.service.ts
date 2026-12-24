@@ -203,6 +203,10 @@ export class AuthService {
 
   private async createStudent(identity: Identity, registration: RegistrationDto) {
     await this.assertRegistrationOpen();
+    const { circleTime } = registration;
+    if (circleTime && !(await this.settings.openCircleTimes()).some(({ id }) => id === circleTime)) {
+      throw new ApiError(409, 'circle_time_closed');
+    }
     const select = SIGN_IN_SELECT;
     const who =
       'phone' in identity
@@ -239,6 +243,7 @@ export class AuthService {
             region: registration.region ?? null,
             city: registration.city ?? null,
             ageBand: registration.ageBand,
+            circleTime: registration.circleTime ?? null,
             section,
             trackId: registration.trackId ? toTrackId(registration.trackId) : null,
             trackTemplateId: template?.id ?? null,

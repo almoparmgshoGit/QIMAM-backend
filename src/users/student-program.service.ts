@@ -505,11 +505,15 @@ export class StudentProgramService {
       this.prisma.languagePack.findMany({ select: { code: true, updatedAt: true } }),
       this.prisma.translation.findMany({ where: { status: 'APPROVED' }, select: { id: true, language: true, source: true, updatedAt: true } }),
       this.settings.get('signIn'),
-      this.settings.get('contact'),
+      this.settings.publicContact(),
       this.settings.get('enrollment'),
       this.settings.get('appUpdates'),
     ]);
-    const [registration, admission] = await Promise.all([this.settings.get('registration'), this.settings.get('admission')]);
+    const [registration, admission, circleTimes] = await Promise.all([
+      this.settings.get('registration'),
+      this.settings.get('admission'),
+      this.settings.openCircleTimes(),
+    ]);
     const { google, apple } = signIn;
     return {
       languages: { ar: true, en: features.englishEnabled },
@@ -530,8 +534,10 @@ export class StudentProgramService {
         google: google.enabled && google.webClientId ? { webClientId: google.webClientId, iosClientId: google.iosClientId } : null,
         apple: apple.enabled ? { servicesId: apple.servicesId } : null,
       },
-      /** The platform's phone, WhatsApp and email beside «contact support». Null hides each one. */
+      /** The WhatsApp chats of support and contact, beside «contact support». */
       contact,
+      /** The circle times the sign-up form offers. With none, it doesn't ask. */
+      circleTimes,
       /** Closed, a new sign-up goes on the waitlist: the sign-up screen says so before she starts. */
       enrollment,
       /** Stopped, no new account can be made, so the apps show the administration's word in place of the sign-up form. */

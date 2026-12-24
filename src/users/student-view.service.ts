@@ -153,7 +153,7 @@ export class StudentViewService {
   async landing() {
     const [page, contact, enrollment, tracks] = await Promise.all([
       this.settings.get('landing'),
-      this.settings.get('contact'),
+      this.settings.publicContact(),
       this.settings.get('enrollment'),
       this.publicTracks(),
     ]);

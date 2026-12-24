@@ -22,6 +22,7 @@ const PROFILE_SELECT = {
   region: true,
   city: true,
   ageBand: true,
+  circleTime: true,
   section: true,
   trackTemplate: { select: { code: true } },
   trackStart: true,

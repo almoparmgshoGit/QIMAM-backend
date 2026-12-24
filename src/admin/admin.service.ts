@@ -8,6 +8,7 @@ import { assertStudentsOfSection, assertTrackFitsSection } from '../common/secti
 import { isUniqueViolation, pageArgs } from '../common/staff-api.js';
 import type { StudentSection } from '../generated/prisma/enums.js';
 import { AuditService } from '../prisma/audit.service.js';
+import { SettingsService } from '../program/settings.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { NotificationsService } from '../program/notifications.service.js';
 import { effectiveRecitationMode } from '../program/plan-engine.js';
@@ -76,6 +77,7 @@ export class AdminService {
     private readonly tokens: TokensService,
     private readonly plans: PlanService,
     private readonly notifications: NotificationsService,
+    private readonly settings: SettingsService,
   ) {}
 
   async listStaff(query: ListStaffDto) {
@@ -331,12 +333,14 @@ export class AdminService {
       ...(query.country ? { country: query.country } : {}),
       ...(query.trackId ? { trackTemplateId: query.trackId } : {}),
       ...(query.section ? { section: query.section } : {}),
+      ...(query.circleTime ? { circleTime: query.circleTime } : {}),
       ...(query.status === 'suspended' ? { status: 'SUSPENDED' as const } : {}),
       ...(query.status === 'active' ? { status: 'ACTIVE' as const, memberships: { some: { leftAt: null } } } : {}),
       ...(query.status === 'awaitingAssignment' ? { status: 'ACTIVE' as const, admissionStatus: { in: ['ACCEPTED' as const, 'PENDING' as const] }, memberships: { none: { leftAt: null } } } : {}),
       ...(query.circleId ? { AND: [{ memberships: { some: { circleId: query.circleId, leftAt: null } } }] } : {}),
     };
-    const [total, items] = await Promise.all([
+    const [circleTimeOf, total, items] = await Promise.all([
+      this.settings.circleTimesById(),
       this.prisma.user.count({ where }),
       this.prisma.user.findMany({
         where,
@@ -348,6 +352,7 @@ export class AdminService {
           phone: true,
           country: true,
           ageBand: true,
+          circleTime: true,
           section: true,
           trackTemplate: { select: { id: true, name: true } },
           status: true,
@@ -359,8 +364,9 @@ export class AdminService {
     ]);
     return {
       total,
-      items: items.map(({ fullName, memberships, trackTemplate, status, admissionStatus, ...row }) => ({
+      items: items.map(({ fullName, memberships, trackTemplate, status, admissionStatus, circleTime, ...row }) => ({
         ...row,
+        circleTime: circleTimeOf(circleTime),
         admissionPending: admissionStatus === 'PENDING',
         name: fullName,
         track: trackTemplate,
@@ -375,6 +381,7 @@ export class AdminService {
     const track = await this.prisma.trackTemplate.findFirst({ where: { id: dto.trackId, active: true }, select: { id: true, code: true, recitationMode: true } });
     if (!track) throw new ApiError(409, 'track_closed');
     assertTrackFitsSection(track.recitationMode, dto.section);
+    if (dto.circleTime && !(await this.settings.circleTimesById())(dto.circleTime)) throw new ApiError(409, 'circle_time_closed');
     const original = { advanced: 'ADVANCED', steady: 'STEADY', stabilization: 'STABILIZATION' } as const;
     const email = dto.email?.toLowerCase() ?? null;
     // Her Google or Apple sign-in finds the account by this email, so it must be no one else's.
@@ -393,6 +400,7 @@ export class AdminService {
           region: dto.region ?? null,
           city: dto.city ?? null,
           section: dto.section,
+          circleTime: dto.circleTime ?? null,
           trackTemplateId: track.id,
           trackId: original[track.code as keyof typeof original] ?? null,
         },

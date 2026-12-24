@@ -181,20 +181,59 @@ export const signInSettingsSchema = z.strictObject({
   }),
 });
 
-/**
- * The platform's own contact details, shown beside «contact support» to everyone, signed in or not. Null hides
- * that button. Numbers are stored in international form (+9665…), so the apps can dial and open WhatsApp as-is.
- */
-export const contactSettingsSchema = z.strictObject({
+/** The platform's contact details before they became a list. Only its WhatsApp is still read, until a list is saved. */
+const contactSettingsSchema = z.strictObject({
   phone: phoneField.nullable(),
   whatsapp: phoneField.nullable(),
   email: z.email().max(120).nullable(),
+});
+
+const clockTime = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
+
+/**
+ * The times circles recite at. A student chooses one at sign-up, and her account keeps its id, so a new name or new
+ * hours reach everyone who chose it. One that isn't open stays on those accounts and leaves the sign-up form.
+ */
+export const circleTimesSettingsSchema = z.strictObject({
+  items: z
+    .array(
+      z
+        .strictObject({
+          id: z.string().trim().min(1).max(40),
+          name: z.string().trim().min(1).max(60),
+          /** HH:mm. Null, both of them, for a time with no set hours. */
+          from: clockTime.nullable(),
+          to: clockTime.nullable(),
+          open: z.boolean(),
+        })
+        .refine(({ from, to }) => (from === null) === (to === null), { message: 'both hours or neither', path: ['to'] }),
+    )
+    .max(20)
+    .refine((items) => new Set(items.map(({ id }) => id)).size === items.length, 'repeated id'),
 });
 
 const GROUP_HOSTS: Record<'WHATSAPP' | 'TELEGRAM', readonly string[]> = {
   WHATSAPP: ['chat.whatsapp.com', 'whatsapp.com', 'wa.me'],
   TELEGRAM: ['t.me', 'telegram.me'],
 };
+
+const isWhatsappLink = (value: string): boolean =>
+  URL.canParse(value) &&
+  new URL(value).protocol === 'https:' &&
+  [...GROUP_HOSTS.WHATSAPP, 'api.whatsapp.com'].includes(new URL(value).hostname.toLowerCase().replace(/^www\./, ''));
+
+/** A WhatsApp link, kept as it is, or a number, stored in international form (+9665…). */
+const whatsappTarget = z.union([z.string().trim().max(300).refine(isWhatsappLink, 'not a WhatsApp link'), phoneField]);
+
+const contactMethodsList = z
+  .array(z.strictObject({ id: z.string().trim().min(1).max(40), title: z.string().trim().min(1).max(60), value: whatsappTarget }))
+  .max(20);
+
+/**
+ * The technical support and contact chats shown beside «contact support» to everyone, signed in or not. All of them
+ * are on WhatsApp, each under the name the administration gave it, in this order.
+ */
+export const contactMethodsSettingsSchema = z.strictObject({ items: contactMethodsList });
 
 /** One support group: the invite link of a WhatsApp group or channel, or of a Telegram group or channel. */
 export const supportGroupSchema = z
@@ -251,7 +290,7 @@ const sectionTitle = z.string().trim().min(1).max(80);
 /**
  * The welcome page before signing in, in the app and on the website. Its sections and their order are fixed, so it
  * keeps one look. The administration writes what is in them, chooses the pictures and the buttons, and hides any
- * section. The tracks come from the tracks themselves; the phone, WhatsApp and email from the contact setting.
+ * section. The tracks come from the tracks themselves; the ways to reach the program from the contact methods.
  */
 export const landingSettingsSchema = z.strictObject({
   hero: z.strictObject({
@@ -281,6 +320,9 @@ export const landingSettingsSchema = z.strictObject({
 
 const SCHEMAS = {
   contact: contactSettingsSchema,
+  // Null until the administration first saves the list.
+  contactMethods: z.strictObject({ items: contactMethodsList.nullable() }),
+  circleTimes: circleTimesSettingsSchema,
   supportGroups: supportGroupsSettingsSchema,
   gate: gateSettingsSchema,
   features: featureSettingsSchema,
@@ -303,6 +345,15 @@ export type SettingValue<K extends SettingKey> = z.infer<Schemas[K]>;
 
 const DEFAULTS: { [K in SettingKey]: SettingValue<K> } = {
   contact: { phone: null, whatsapp: null, email: null },
+  contactMethods: { items: null },
+  circleTimes: {
+    items: [
+      { id: 'fajr', name: 'حلقات الفجر', from: null, to: null, open: true },
+      { id: 'dhuhr', name: 'حلقات الظهر', from: '11:00', to: '15:00', open: true },
+      { id: 'asr', name: 'حلقات العصر', from: '16:00', to: '18:00', open: true },
+      { id: 'isha', name: 'حلقات العشاء', from: '19:00', to: '21:00', open: true },
+    ],
+  },
   supportGroups: { women: [], men: [] },
   gate: { tafsir: true, wrap: true, wrapCount: 5, exam: true, passScore: 7, examDelayDays: 14 },
   features: { englishEnabled: true, smartRecitation: true, offlineRecitation: true, encouragementEnabled: true, teacherChat: true },
@@ -366,6 +417,39 @@ export class SettingsService {
     const row = await this.prisma.appSetting.findUnique({ where: { key } });
     const parsed = SCHEMAS[key].safeParse(row?.value);
     return parsed.success ? (parsed.data as SettingValue<K>) : DEFAULTS[key];
+  }
+
+  /** The circle times by id, as staff pages show them beside a student. */
+  async circleTimesById() {
+    const { items } = await this.get('circleTimes');
+    const byId = new Map(items.map(({ id, name, from, to }) => [id, { id, name, from, to }]));
+    return (id: string | null | undefined) => (id ? (byId.get(id) ?? null) : null);
+  }
+
+  /** The times a new student may choose from. */
+  async openCircleTimes() {
+    const { items } = await this.get('circleTimes');
+    return items.filter(({ open }) => open).map(({ id, name, from, to }) => ({ id, name, from, to }));
+  }
+
+  /** The WhatsApp chats of support and contact. Until a list is saved, the one number set before it existed. */
+  async contactMethods() {
+    const { items } = await this.get('contactMethods');
+    if (items) return items;
+    const { whatsapp } = await this.get('contact');
+    return whatsapp ? [{ id: 'whatsapp', title: 'واتساب', value: whatsapp }] : [];
+  }
+
+  /**
+   * The same as the apps read them, each with the link it opens. Copies of the apps from before the list show one
+   * WhatsApp number, so they get the first. They hide the phone and email, which are always null now.
+   */
+  async publicContact() {
+    const methods = (await this.contactMethods()).map((method) => ({
+      ...method,
+      url: method.value.startsWith('https:') ? method.value : `https://wa.me/${method.value.replace(/\D/g, '')}`,
+    }));
+    return { phone: null, whatsapp: methods.find(({ value }) => value.startsWith('+'))?.value ?? null, email: null, methods };
   }
 
   async set<K extends SettingKey>(key: K, value: SettingValue<K>): Promise<void> {

@@ -531,12 +531,30 @@ describe('auth', () => {
       expect((await t.prisma.user.findUniqueOrThrow({ where: { phone } })).role).toBe('STUDENT');
     });
 
+    it('keeps the circle time chosen at sign-up, and asks nothing of older apps', async () => {
+      const signUp = async (extra: object, status: number) => {
+        const phone = newPhone();
+        await t.http().post('/v1/auth/otp/request').send({ phone, purpose: 'register' });
+        const { body } = await t
+          .http()
+          .post('/v1/auth/otp/verify')
+          .send({ phone, code: t.codeFor(phone), registration: { ...REGISTRATION, ...extra } })
+          .expect(status);
+        return body as { accessToken: string };
+      };
+      const chosen = await signUp({ circleTime: 'dhuhr' }, 200);
+      expect((await me(chosen.accessToken).expect(200)).body).toMatchObject({ circleTime: 'dhuhr' });
+      const older = await signUp({}, 200);
+      expect((await me(older.accessToken).expect(200)).body).toMatchObject({ circleTime: null });
+      await signUp({ circleTime: 'gone' }, 409);
+    });
+
     it('exposes only the listed fields', async () => {
       const { accessToken } = await register(t);
       const { body } = await me(accessToken).expect(200);
       expect(Object.keys(body as object).sort()).toEqual(
         [
-          'admission', 'ageBand', 'avatarUrl', 'city', 'country', 'email', 'guideRead', 'hasCircle', 'id', 'name', 'phone',
+          'admission', 'ageBand', 'avatarUrl', 'circleTime', 'city', 'country', 'email', 'guideRead', 'hasCircle', 'id', 'name', 'phone',
           'preferences', 'region', 'section', 'trackId', 'trackStart',
         ].sort(),
       );

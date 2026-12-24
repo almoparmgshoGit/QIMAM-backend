@@ -109,7 +109,8 @@ export class AdmissionService {
 
   /** Waiting students first. The phone number is here because whoever runs the test must reach them. */
   async list(staff: StaffActor) {
-    const [{ scheduling }, rows] = await Promise.all([
+    const [circleTimeOf, { scheduling }, rows] = await Promise.all([
+      this.settings.circleTimesById(),
       this.settings.get('admission'),
       this.prisma.user.findMany({
         // The waitlist shows to the administration only: it holds back students the program has no room for yet.
@@ -122,6 +123,7 @@ export class AdmissionService {
           phone: true,
           country: true,
           ageBand: true,
+          circleTime: true,
           section: true,
           createdAt: true,
           admissionStatus: true,
@@ -141,6 +143,7 @@ export class AdmissionService {
         phone: row.phone,
         country: row.country,
         ageBand: row.ageBand,
+        circleTime: circleTimeOf(row.circleTime),
         section: row.section,
         track: row.trackTemplate?.name ?? null,
         createdAt: row.createdAt,

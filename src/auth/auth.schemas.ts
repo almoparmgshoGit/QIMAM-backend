@@ -12,6 +12,9 @@ export const ageSchema = z
   .refine((value) => /^\d{1,2}$/.test(value) && Number(value) >= MIN_AGE && Number(value) <= MAX_AGE, `age must be ${MIN_AGE} to ${MAX_AGE}`)
   .transform((value) => String(Number(value)));
 
+/** The id of a circle time, from the list in the settings. */
+export const circleTimeSchema = z.string().trim().min(1).max(40);
+
 /** Accepts the international format and stores E.164, so one number can only ever be one account. */
 export const phoneSchema = z
   .string()
@@ -43,6 +46,8 @@ const registrationFields = {
   region: z.string().trim().min(1).max(80).nullable().optional(),
   city: z.string().trim().min(1).max(80).nullable().optional(),
   ageBand: ageSchema,
+  /** Older copies of the app don't ask for it. */
+  circleTime: circleTimeSchema.nullable().optional(),
   /** The men's or the women's section. Circles never mix them, and the app's wording follows it. */
   section: z.enum(['women', 'men']),
   /**

@@ -278,9 +278,44 @@ describe('support conversations', () => {
     });
   });
 
-  it('shows the platform contact details, set from the dashboard, to everyone', async () => {
-    await admin.put('/v1/admin/settings/contact').send({ phone: '0501112222', whatsapp: '+966503334444', email: null }).expect(204);
-    const { body } = await t.http().get('/v1/app-config').expect(200);
-    expect((body as { contact: unknown }).contact).toEqual({ phone: '+966501112222', whatsapp: '+966503334444', email: null });
+  it('offers the circle times the administration sets, and keeps one a student chose', async () => {
+    const save = (items: object[]) => admin.put('/v1/admin/settings/circle-times').send({ items });
+    const offered = async () => ((await t.http().get('/v1/app-config').expect(200)).body as { circleTimes: { id: string }[] }).circleTimes;
+    expect((await offered()).map(({ id }) => id)).toEqual(['fajr', 'dhuhr', 'asr', 'isha']);
+
+    const { phone } = await register(t);
+    await t.prisma.user.update({ where: { phone }, data: { circleTime: 'asr' } });
+    const asr = { id: 'asr', name: 'حلقات العصر', from: '16:30', to: '18:30' };
+    const night = { id: 'night', name: 'حلقات الليل', from: '22:00', to: '00:30' };
+    await save([{ ...night, open: true }]).expect(409);
+    await save([{ ...asr, open: false }, { ...night, open: true }]).expect(204);
+    expect(await offered()).toEqual([night]);
+    // Closed, it still shows beside the student who chose it, with its new hours.
+    const { body } = await admin.get('/v1/admin/students?circleTime=asr').expect(200);
+    expect((body as { items: object[] }).items).toMatchObject([{ circleTime: asr }]);
+    await save([{ ...asr, to: null, open: true }]).expect(400);
+    await save([{ ...asr, from: '25:00', open: true }]).expect(400);
+  });
+
+  it('shows the WhatsApp support and contact chats, set from the dashboard, to everyone', async () => {
+    const save = (items: object[]) => admin.put('/v1/admin/settings/contact-methods').send({ items });
+    const link = 'https://wa.me/message/ABC123';
+    await save([
+      { id: 'a', title: 'الدعم الفني', value: link },
+      { id: 'b', title: 'التواصل', value: '0503334444' },
+    ]).expect(204);
+    const contact = {
+      phone: null,
+      whatsapp: '+966503334444',
+      email: null,
+      methods: [
+        { id: 'a', title: 'الدعم الفني', value: link, url: link },
+        { id: 'b', title: 'التواصل', value: '+966503334444', url: 'https://wa.me/966503334444' },
+      ],
+    };
+    expect((await t.http().get('/v1/app-config').expect(200)).body).toMatchObject({ contact });
+    for (const value of ['https://example.com/chat', 'http://wa.me/966503334444', 'javascript:alert(1)', '12']) {
+      await save([{ id: 'a', title: 'الدعم الفني', value }]).expect(400);
+    }
   });
 });

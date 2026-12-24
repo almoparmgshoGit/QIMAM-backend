@@ -295,7 +295,8 @@ export class SupervisorService {
   }
 
   async distribution(staff: StaffActor) {
-    const [circles, unassigned, transfers] = await Promise.all([
+    const [circleTimeOf, circles, unassigned, transfers] = await Promise.all([
+      this.settings.circleTimesById(),
       this.prisma.circle.findMany({
         where: { ...supervisedCircle(staff.id), archivedAt: null },
         orderBy: [{ position: { sort: 'asc', nulls: 'last' } }, { createdAt: 'asc' }],
@@ -312,7 +313,7 @@ export class SupervisorService {
           },
         },
       }),
-      // Name and track only: enough to place a student, and no contact details. All of them, because the board counts who waits on each track from this list.
+      // Name, track and the circle time she asked for: enough to place a student, and no contact details. All of them, because the board counts who waits on each track from this list.
       this.prisma.user.findMany({
         where: {
           role: 'STUDENT',
@@ -322,7 +323,7 @@ export class SupervisorService {
           memberships: { none: { leftAt: null } },
         },
         orderBy: { createdAt: 'asc' },
-        select: { id: true, fullName: true, admissionStatus: true, trackTemplate: { select: { id: true, name: true } } },
+        select: { id: true, fullName: true, admissionStatus: true, circleTime: true, trackTemplate: { select: { id: true, name: true } } },
       }),
       this.prisma.transferRequest.findMany({
         where: { status: { in: [...OPEN_TRANSFER] }, toCircle: supervisedCircle(staff.id) },
@@ -338,12 +339,13 @@ export class SupervisorService {
       }),
     ]);
 
-    const toStudent = (student: { id: string; fullName: string; admissionStatus?: string; trackTemplate: { id: string; name: string } | null }) => ({
+    const toStudent = (student: { id: string; fullName: string; admissionStatus?: string; circleTime?: string | null; trackTemplate: { id: string; name: string } | null }) => ({
       id: student.id,
       name: student.fullName,
       track: student.trackTemplate?.name ?? null,
       trackId: student.trackTemplate?.id ?? null,
       admissionPending: student.admissionStatus === 'PENDING',
+      circleTime: circleTimeOf(student.circleTime),
     });
 
     return {
