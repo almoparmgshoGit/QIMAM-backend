@@ -474,9 +474,10 @@ describe('dashboard', () => {
       await client.post(`/v1/teacher/sessions/${session.id}/cancel`).expect(404);
     });
 
-    it('shows no phone number or age', async () => {
+    it('shows her phone number, so staff can reach her, and not her age', async () => {
       const { text } = await mine.teacher.client.get(`/v1/teacher/students/${mine.studentId}`).expect(200);
-      expect(text).not.toMatch(/phone|ageBand|\+966/);
+      expect(text).toMatch(/"phone":"\+966/);
+      expect(text).not.toMatch(/ageBand/);
     });
   });
 
@@ -502,13 +503,20 @@ describe('dashboard', () => {
     it.each([
       ['an ayah past the end of the surah', { toAyah: 111 }],
       ['a range running backwards', { fromAyah: 10, toAyah: 5 }],
-      ['a score over the maximum', { score: 11 }],
+      ['a negative score', { score: -1 }],
+      ['a score past what is stored', { score: 100_000 }],
       ['a surah that does not exist', { surah: 115 }],
       ['a score for an absent student', { attendance: 'ABSENT' }],
       ['no score for a present student', { score: null }],
       ['an extra field', { teacherId: 'x' }],
     ])('rejects %s', async (_name, change) => {
       await record({ studentId: w.studentId, ...base, ...change }).expect(400);
+    });
+
+    it('takes a score over ten', async () => {
+      const own = await world();
+      const { body } = await own.teacher.client.post('/v1/teacher/recitations').send({ studentId: own.studentId, ...base, score: 25 }).expect(201);
+      expect(body).toMatchObject({ score: 25 });
     });
 
     it('records an absence with no score', async () => {
@@ -604,6 +612,9 @@ describe('dashboard', () => {
       const scheduledAt = new Date(Date.now() + 60_000).toISOString();
       await w.teacher.client.post('/v1/teacher/sessions').send({ kind: 'RECITATION', title: 'x', scheduledAt }).expect(400);
 
+      // Only a teacher given a correction track holds correction sessions.
+      await w.teacher.client.post('/v1/teacher/sessions').send({ kind: 'CORRECTION', title: 'المدود', scheduledAt }).expect(403);
+      await t.prisma.user.update({ where: { id: w.teacher.id }, data: { correctionTracks: { create: { trackTemplateId: await trackIdOf(t, 'correction') } } } });
       const { id, student } = (await w.teacher.client.post('/v1/teacher/sessions').send({ kind: 'CORRECTION', title: 'المدود', scheduledAt }).expect(201)).body as { id: string; student: null };
       expect(student).toBeNull();
       await w.teacher.client.post(`/v1/teacher/sessions/${id}/notes`).send({ notes: 'مبكر' }).expect(409);

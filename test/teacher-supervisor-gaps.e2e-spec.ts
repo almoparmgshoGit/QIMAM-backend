@@ -112,6 +112,7 @@ describe('teacher and supervisor against the functional map', () => {
 
     const plan = await t.prisma.studentPlan.findUniqueOrThrow({ where: { studentId: room.student.id }, select: { id: true } });
     await t.prisma.wirdLog.create({ data: { planId: plan.id, unitIndex: 0, source: 'STUDENT', doneOn: riyadhDate() } });
+    await t.prisma.studentPlan.update({ where: { id: plan.id }, data: { completedUnits: 1 } });
     expect(await home()).toBe(1);
   });
 

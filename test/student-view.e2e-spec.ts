@@ -41,6 +41,9 @@ describe('the student\'s own app data', () => {
       reviewSegments: string[];
     };
 
+  /** The first portion's first step, which is counted rather than ticked. The track asks for one listen. */
+  const listen = (token: string) => t.http().post('/v1/me/wird/listen').set(bearer(token));
+
   beforeAll(async () => {
     t = await createTestApp();
   });
@@ -57,7 +60,7 @@ describe('the student\'s own app data', () => {
     expect(plan.next.page).toBeGreaterThan(290);
     expect(plan.status).toBe('regular');
     expect(plan.remainingDays).toBeGreaterThan(1000);
-    expect(plan.steps).toHaveLength(6);
+    expect(plan.steps.map(({ index }) => index)).toEqual([0, 1, 2, 3, 6, 4, 5]);
     // The first portion has nothing before it to review.
     expect(plan.steps.filter(({ done }) => done).map(({ index }) => index)).toEqual([0]);
     expect(plan.previous).toBeNull();
@@ -71,7 +74,7 @@ describe('the student\'s own app data', () => {
   it('keeps two students\' work completely apart', async () => {
     const first = await register(t);
     const second = await register(t);
-    await t.http().post('/v1/me/wird/steps/1').set(bearer(first.accessToken)).send({ done: true }).expect(204);
+    await listen(first.accessToken).expect(200);
     await t.http().post('/v1/me/days/REVIEW/complete').set(bearer(first.accessToken)).send({ detail: 'سُبع ق' }).expect(204);
     await t.http().post('/v1/me/reflections/18').set(bearer(first.accessToken)).send({ body: 'خاص بالأولى' }).expect(204);
     await finishWirdSteps(t, first.accessToken);
@@ -88,10 +91,11 @@ describe('the student\'s own app data', () => {
 
   it('remembers the day\'s steps across devices, and starts fresh on the next unit', async () => {
     const { accessToken } = await register(t);
-    await t.http().post('/v1/me/wird/steps/1').set(bearer(accessToken)).send({ done: true }).expect(204);
-    expect((await dashboard(accessToken)).plan.steps.find(({ index }) => index === 1)?.done).toBe(true);
-    await t.http().post('/v1/me/wird/steps/1').set(bearer(accessToken)).send({ done: false }).expect(204);
-    expect((await dashboard(accessToken)).plan.steps.find(({ index }) => index === 1)?.done).toBe(false);
+    await listen(accessToken).expect(200);
+    await t.http().post('/v1/me/wird/steps/2').set(bearer(accessToken)).send({ done: true }).expect(204);
+    expect((await dashboard(accessToken)).plan.steps.filter(({ done }) => done).map(({ index }) => index)).toEqual([0, 1, 2]);
+    await t.http().post('/v1/me/wird/steps/2').set(bearer(accessToken)).send({ done: false }).expect(204);
+    expect((await dashboard(accessToken)).plan.steps.find(({ index }) => index === 2)?.done).toBe(false);
 
     await finishWirdSteps(t, accessToken);
     await t.http().post('/v1/me/wird/complete').set(bearer(accessToken)).expect(204);
@@ -123,11 +127,17 @@ describe('the student\'s own app data', () => {
     expect((await t.http().post('/v1/me/wird/repeat').set(bearer(accessToken)).expect(409)).body).toMatchObject({ code: 'wird_step_locked' });
     expect((await t.http().post('/v1/me/wird/complete').set(bearer(accessToken)).expect(409)).body).toMatchObject({ code: 'wird_steps_incomplete' });
 
-    await step(1).expect(204);
+    // Listening is finished by its counter, never by ticking it.
+    expect((await step(1).expect(400)).body).toMatchObject({ code: 'step_is_counted' });
+    await listen(accessToken).expect(200);
     await step(2).expect(204);
-    await step(1, false).expect(204);
+    await step(3).expect(204);
+    // The session is the teacher's to confirm, and what follows it waits.
+    expect((await step(6).expect(400)).body).toMatchObject({ code: 'step_needs_teacher' });
+    expect((await step(5).expect(409)).body).toMatchObject({ code: 'wird_step_locked' });
+    await step(2, false).expect(204);
     const { steps } = (await dashboard(accessToken)).plan;
-    expect(steps.filter(({ done }) => done).map(({ index }) => index)).toEqual([0]);
+    expect(steps.filter(({ done }) => done).map(({ index }) => index)).toEqual([0, 1]);
   });
 
   it('counts each review of the previous portion, once there is one, up to the target', async () => {
@@ -140,14 +150,14 @@ describe('the student\'s own app data', () => {
     await t.http().post('/v1/me/wird/complete').set(bearer(accessToken)).expect(204);
     await nextWirdDay(t, accessToken);
     // The next step waits for the review, however it's asked for.
-    expect((await t.http().post('/v1/me/wird/steps/1').set(bearer(accessToken)).send({ done: true }).expect(409)).body).toMatchObject({ code: 'wird_step_locked' });
+    expect((await listen(accessToken).expect(409)).body).toMatchObject({ code: 'wird_step_locked' });
 
     const results = await Promise.all(Array.from({ length: 7 }, () => review().expect(200)));
     expect(Math.max(...results.map(({ body }) => (body as { count: number }).count))).toBe(5);
     const { plan } = await dashboard(accessToken);
     expect(plan.review.count).toBe(5);
     expect(plan.steps.find(({ index }) => index === 0)?.done).toBe(true);
-    await t.http().post('/v1/me/wird/steps/1').set(bearer(accessToken)).send({ done: true }).expect(204);
+    await listen(accessToken).expect(200);
   });
 
   it('runs on the steps, targets and words the track sets', async () => {
@@ -198,15 +208,20 @@ describe('the student\'s own app data', () => {
   it('finishes the repeat step only through its counter, and stops at the target', async () => {
     const { accessToken, phone } = await register(t);
     await t.http().post('/v1/me/wird/steps/4').set(bearer(accessToken)).send({ done: true }).expect(400);
-    for (const index of [1, 2, 3]) {
+    await listen(accessToken).expect(200);
+    for (const index of [2, 3]) {
       await t.http().post(`/v1/me/wird/steps/${index}`).set(bearer(accessToken)).send({ done: true }).expect(204);
     }
+    const user = await t.prisma.user.findUniqueOrThrow({ where: { phone }, include: { plan: true } });
+    const progress = { planId_unitIndex: { planId: user.plan!.id, unitIndex: 0 } };
+    // The repeating waits for the session with the teacher, whose verdict finishes that step.
+    expect((await t.http().post('/v1/me/wird/repeat').set(bearer(accessToken)).expect(409)).body).toMatchObject({ code: 'wird_step_locked' });
+    await t.prisma.wirdProgress.update({ where: progress, data: { doneSteps: { push: 6 } } });
 
     await Promise.all(Array.from({ length: 3 }, () => t.http().post('/v1/me/wird/repeat').set(bearer(accessToken))));
     expect((await dashboard(accessToken)).plan.repeat.count).toBe(3);
 
-    const user = await t.prisma.user.findUniqueOrThrow({ where: { phone }, include: { plan: true } });
-    await t.prisma.wirdProgress.update({ where: { planId_unitIndex: { planId: user.plan!.id, unitIndex: 0 } }, data: { repeatCount: 34 } });
+    await t.prisma.wirdProgress.update({ where: progress, data: { repeatCount: 34 } });
     const results = await Promise.all(Array.from({ length: 4 }, () => t.http().post('/v1/me/wird/repeat').set(bearer(accessToken)).expect(200)));
     expect(results.every(({ body }) => (body as { count: number }).count === 35)).toBe(true);
     expect((await dashboard(accessToken)).plan.steps.find(({ index }) => index === 4)?.done).toBe(true);

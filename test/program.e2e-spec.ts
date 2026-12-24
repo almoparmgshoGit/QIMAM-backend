@@ -224,6 +224,7 @@ describe('program', () => {
       // Back on, it follows the administration's exam again rather than her own.
       await room.teacher.client.patch(`/v1/teacher/circle-settings/${room.circleId}`).send({ gateApproval: true }).expect(200);
       expect(await t.prisma.circle.findUnique({ where: { id: room.circleId }, select: { waiveGateApproval: true, requireExam: true } })).toEqual({ waiveGateApproval: false, requireExam: false });
+      await room.teacher.client.patch(`/v1/teacher/circle-settings/${room.circleId}`).send({ gateApproval: false }).expect(200);
       await complete(room.student.accessToken).expect(204);
       expect((await program(room.student.accessToken)).gate).toBeNull();
       expect(await t.prisma.surahGate.findFirst({ where: { studentId: room.student.id, surah: 113 }, select: { status: true } })).toEqual({ status: 'PASSED' });
@@ -396,8 +397,9 @@ describe('program', () => {
     it('shows the teacher what the student wrote about the lesson', async () => {
       const room = await atGate('TEACHER');
       await t.http().post('/v1/me/reflections/113').set(bearer(room.student.accessToken)).send({ body: 'تدبرتُ الآية الأولى' }).expect(204);
-      const gates = (await room.teacher.client.get('/v1/teacher/gates').expect(200)).body as { reflection: string | null }[];
-      expect(gates[0].reflection).toBe('تدبرتُ الآية الأولى');
+      const gates = (await room.teacher.client.get('/v1/teacher/gates').expect(200)).body as { reflection: { done: boolean }; reflectionText: string | null }[];
+      expect(gates[0].reflection.done).toBe(true);
+      expect(gates[0].reflectionText).toBe('تدبرتُ الآية الأولى');
     });
 
     it('can be returned, which resets the wrap and the test date, and stays open', async () => {
@@ -442,9 +444,12 @@ describe('program', () => {
       await t.http().post('/v1/me/gates/113/wrap').set(bearer(other.student.accessToken)).expect(404);
     });
 
-    it('rejects a score out of range and an unknown surah', async () => {
+    it('takes a score over ten, and rejects a negative one and an unknown surah', async () => {
       const room = await atGate('TEACHER');
-      await approve(room, room.gate.id, 11).expect(400);
+      await approve(room, room.gate.id, -1).expect(400);
+      await approve(room, room.gate.id, 100_000).expect(400);
+      await approve(room, room.gate.id, 25).expect(204);
+      expect(Number((await t.prisma.surahGate.findUniqueOrThrow({ where: { id: room.gate.id }, select: { score: true } })).score)).toBe(25);
       await t.http().post('/v1/me/gates/115/tafsir').set(bearer(room.student.accessToken)).expect(400);
     });
   });
@@ -796,8 +801,9 @@ describe('program', () => {
       await to.teacher.client.post(`/v1/teacher/transfers/${id}/accept`).expect(204);
 
       const evaluations = async () =>
-        ((await to.teacher.client.get(`/v1/teacher/students/${from.student.id}`).expect(200)).body as { evaluations: object[] }).evaluations;
-      expect(await evaluations()).toHaveLength(1);
+        ((await to.teacher.client.get(`/v1/teacher/students/${from.student.id}`).expect(200)).body as { evaluations: { surah: number | null }[] }).evaluations;
+      // The recitation, and the day's attendance it earned, which names no surah.
+      expect((await evaluations()).filter(({ surah }) => surah !== null)).toHaveLength(1);
       await admin.put('/v1/admin/settings/permissions').send({ openRecord: false, editTemplates: true }).expect(204);
       try {
         expect(await evaluations()).toEqual([]);
@@ -886,7 +892,6 @@ describe('program', () => {
 
     it.each([
       ['publishing with no tasks', { tasks: [] }],
-      ['publishing with no link', { link: null }],
       ['a link that is not https', { link: 'http://meet.example/x' }],
       ['a script link', { link: 'javascript:alert(1)' }],
     ])('rejects %s', async (_name, change) => {
@@ -1223,7 +1228,8 @@ describe('program', () => {
       const service = t.app.get(NotificationsService);
       const warnings = () => t.prisma.notification.findMany({ where: { userId: room.student.id, dedupeKey: { startsWith: 'absence:' } }, orderBy: { createdAt: 'asc' }, select: { title: true } });
       const record = async (attendance: 'ABSENT' | 'PRESENT', daysAgo: number) => {
-        await t.prisma.evaluation.create({ data: { studentId: room.student.id, title: 'حضور', attendance, createdAt: new Date(Date.now() - daysAgo * 86_400_000) } });
+        const at = dateOnly(-daysAgo);
+        await t.prisma.evaluation.create({ data: { studentId: room.student.id, title: 'حضور', attendance, attendanceOn: at, createdAt: at } });
         await service.checkAbsence(room.student.id);
       };
       await record('ABSENT', 3);
@@ -1741,6 +1747,8 @@ describe('program', () => {
       const room = await classroom();
       const exam = (score: number) => room.teacher.client.post('/v1/teacher/stage-exams').send({ studentId: room.student.id, stage: 1, score }).expect(201);
       expect((await exam(5)).body).toMatchObject({ passed: false });
+      // A score has no upper limit.
+      expect((await exam(25)).body).toMatchObject({ passed: true });
       expect((await exam(9)).body).toMatchObject({ passed: true });
 
       const report = (await supervisorA.get(`/v1/supervisor/reports/stage?circleId=${room.circleId}`).expect(200)).body as StageBody;

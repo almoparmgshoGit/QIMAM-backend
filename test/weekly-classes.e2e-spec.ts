@@ -119,6 +119,11 @@ describe('weekly correction classes', () => {
     const { id: trackId, name } = await newTrack();
     await admin.patch(`/v1/admin/tracks/${trackId}`).send({ weeklyClasses: [{ id: randomId(), title: '', minutes: 60, section: null, teacherId: null, ...riyadh(120) }] }).expect(204);
     expect((await lessons()).some(({ title }) => title === name)).toBe(true);
+    // Several at once too, whose record names them all.
+    const others = await t.prisma.trackTemplate.findMany({ where: { code: { in: ['advanced', 'steady'] } }, select: { id: true } });
+    const trackIds = others.map(({ id }) => id);
+    expect((await admin.put('/v1/admin/tracks/enrollment').send({ open: false, trackIds }).expect(200)).body).toMatchObject({ changed: 2 });
+    await admin.put('/v1/admin/tracks/enrollment').send({ open: true, trackIds }).expect(200);
     await admin.put('/v1/admin/tracks/enrollment').send({ open: false, trackIds: [trackId] }).expect(200);
     expect((await lessons()).some(({ title }) => title === name)).toBe(false);
   });

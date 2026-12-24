@@ -137,7 +137,7 @@ export class AdminCurriculumService {
     if (tracks.length === 0) return { changed: 0, notified: 0 };
     const ids = tracks.map(({ id }) => id);
     await this.prisma.trackTemplate.updateMany({ where: { id: { in: ids } }, data: { enrollmentOpen: open } });
-    await this.audit.record(admin, open ? 'track.enrollment_open' : 'track.enrollment_close', { type: 'track', id: ids.join(',').slice(0, 200) }, { trackIds: ids });
+    await this.audit.record(admin, open ? 'track.enrollment_open' : 'track.enrollment_close', { type: 'track', id: ids.length === 1 ? ids[0] : 'several' }, { trackIds: ids });
     if (!open) return { changed: ids.length, notified: 0 };
 
     const entries = await this.prisma.trackWaitlistEntry.findMany({

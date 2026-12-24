@@ -8,7 +8,7 @@
 // These rules live in the first migration as raw SQL, because Prisma cannot express them:
 //   - users: STUDENT must have a phone; staff must have an email.
 //   - circle_memberships: a student has at most one row where left_at IS NULL.
-//   - evaluations.score: between 0 and max_score, and max_score > 0.
+//   - evaluations.score, surah_gates.score and stage_exams.score: zero or more, with no upper limit. max_score > 0.
 //   - absence_warnings.level: between 1 and 3.
 //   - audit_logs: a trigger rejects every UPDATE and DELETE.
 
