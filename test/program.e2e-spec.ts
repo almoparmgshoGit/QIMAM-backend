@@ -262,6 +262,45 @@ describe('program', () => {
     });
   });
 
+  describe('the session step', () => {
+    it('counts one class for one portion, and not for the next one the evaluation opened', async () => {
+      const room = await classroom();
+      const templateId = await onShortPlan(room.student.id, [108, 112, 113], 'PAUSED');
+      await t.prisma.trackTemplate.update({
+        where: { id: templateId },
+        data: { recitationMode: 'LIVE', wirdSteps: [{ id: 1, kind: 'SESSION', title: 'جلسة', subtitle: '', options: { completion: 'ATTENDED' } }] },
+      });
+      const doneSteps = async () => {
+        const plan = await t.prisma.studentPlan.findUniqueOrThrow({ where: { studentId: room.student.id }, select: { id: true, completedUnits: true } });
+        const row = await t.prisma.wirdProgress.findUnique({ where: { planId_unitIndex: { planId: plan.id, unitIndex: plan.completedUnits } } });
+        return { unit: plan.completedUnits, done: row?.doneSteps ?? [] };
+      };
+      const hold = async (during: () => Promise<unknown>) => {
+        const { id } = (await room.teacher.client
+          .post('/v1/teacher/sessions')
+          .send({ kind: 'ISMA', title: 'حلقة', scheduledAt: new Date().toISOString(), circleId: room.circleId, entryMode: 'GROUP' })
+          .expect(201)).body as { id: string };
+        await room.teacher.client.post(`/v1/teacher/sessions/${id}/start`).expect(200);
+        await t.prisma.ismaTurn.updateMany({ where: { sessionId: id, studentId: room.student.id }, data: { joinedAt: new Date() } });
+        await during();
+        await room.teacher.client.post(`/v1/teacher/sessions/${id}/end`).expect(200);
+      };
+      const evaluate = (surah: number, toAyah: number) =>
+        room.teacher.client.post('/v1/teacher/recitations').send({ studentId: room.student.id, surah, fromAyah: 1, toAyah, ...MASTERED }).expect(201);
+
+      // Attended without an evaluation: the class counts for the portion she is on.
+      await hold(async () => {});
+      expect(await doneSteps()).toEqual({ unit: 0, done: [1] });
+      // Evaluated in class, which finishes the portion: the next one still waits to be recited.
+      await hold(() => evaluate(108, 3));
+      expect(await doneSteps()).toEqual({ unit: 1, done: [] });
+      // Hearing the finished portion again doesn't stand for the next one either.
+      await evaluate(108, 3);
+      expect(await doneSteps()).toEqual({ unit: 1, done: [] });
+      await completeNow(room.student.accessToken).expect(409);
+    });
+  });
+
   describe('gates', () => {
     async function atGate(mode: 'ACTIVE' | 'RELAXED' | 'TEACHER' | 'PAUSED' = 'ACTIVE') {
       const room = await classroom();

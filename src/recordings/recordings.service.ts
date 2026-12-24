@@ -136,7 +136,7 @@ export class RecordingsService {
       throw error;
     }
     // Where the track counts attending, sending the recording finishes the session step without waiting on the teacher.
-    await this.plans.markSessionStep(studentId, { kind: 'SENT' });
+    await this.plans.markSessionStep(studentId, { kind: 'SENT' }, { heard: { surah: dto.surah, fromAyah: dto.fromAyah, toAyah: dto.toAyah } });
     await this.notifications.notifyTeacherOf(studentId, {
       type: 'GENERAL',
       title: 'تسميع مسجّل جديد',

@@ -4,6 +4,7 @@ import {
   canSelfMark,
   firstOpenStep,
   reviewRange,
+  repeatsDonePortion,
   sessionEventFinishes,
   absenceLevel,
   buildSteps,
@@ -386,6 +387,18 @@ describe('the wird steps', () => {
     expect(sessionEventFinishes('EVALUATED', { kind: 'EVALUATED', mastered: false, via: 'SESSION' })).toBe(true);
     expect(sessionEventFinishes('MASTERED', { kind: 'EVALUATED', mastered: false, via: 'SESSION' })).toBe(false);
     expect(sessionEventFinishes('MASTERED', { kind: 'EVALUATED', mastered: true, via: 'SESSION' })).toBe(true);
+  });
+
+  it('tells a recitation of a finished portion from one of the current portion', () => {
+    const unit = (index: number, fromAyah: number, toAyah: number, surah = 31) => ({ index, surah, page: 1, fromAyah, toAyah, pages: 1, lastOfSurah: false });
+    const units = [unit(0, 1, 5, 30), unit(1, 1, 11), unit(2, 12, 19), unit(3, 20, 28), unit(4, 29, 34)];
+    // The day's portion heard an ayah too far says nothing about the next one.
+    expect(repeatsDonePortion(units, 4, { surah: 31, fromAyah: 20, toAyah: 29 })).toBe(true);
+    expect(repeatsDonePortion(units, 3, { surah: 31, fromAyah: 20, toAyah: 29 })).toBe(false);
+    expect(repeatsDonePortion(units, 4, { surah: 31, fromAyah: 1, toAyah: 34 })).toBe(false);
+    expect(repeatsDonePortion(units, 4, { surah: 30, fromAyah: 1, toAyah: 5 })).toBe(true);
+    // Something outside the plan so far is left to the teacher's word, as before.
+    expect(repeatsDonePortion(units, 1, { surah: 2, fromAyah: 1, toAyah: 5 })).toBe(false);
   });
 
   it('finishes a recording track’s session step only by an evaluated recording', () => {

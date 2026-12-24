@@ -20,12 +20,14 @@ import {
   computeProgress,
   convertCompletedUnits,
   type DailyAmount,
+  type HeardRange,
   DAY_MS,
   dailyUnitLabel,
   delayLabel,
   dueUnitsToday,
   firstOpenStep,
   type SessionEvent,
+  repeatsDonePortion,
   sessionEventFinishes,
   sessionsOf,
   stepOptions,
@@ -448,11 +450,27 @@ export class PlanService {
    * what the track asks of it: the voice session ending, or the recitation evaluated (or marked mastered),
    * heard the way the track recites. Nothing changes once today's wird is done, since the next portion hasn't
    * been started yet.
+   *
+   * One recitation finishes the step of one portion. A teacher's evaluation in the session moves the plan on before
+   * the session ends, so an ending session (`startedAt`) leaves the next portion alone when one was finished since
+   * it started, or by a teacher today. A recitation of a portion already done (`heard`) doesn't count for the next.
    */
-  async markSessionStep(studentId: string, event: SessionEvent | { kind: 'EXCUSED' }): Promise<void> {
+  async markSessionStep(
+    studentId: string,
+    event: SessionEvent | { kind: 'EXCUSED' },
+    { startedAt, heard }: { startedAt?: Date | null; heard?: HeardRange } = {},
+  ): Promise<void> {
     const plan = await this.prisma.studentPlan.findUnique({
       where: { studentId },
-      select: { id: true, status: true, completedUnits: true, startOn: true, template: { select: { wirdSteps: true, recitationMode: true, repeatTarget: true, reviewTarget: true, listenTarget: true } } },
+      select: {
+        id: true,
+        status: true,
+        completedUnits: true,
+        startOn: true,
+        surahOrder: true,
+        pageRange: true,
+        template: { select: { wirdSteps: true, recitationMode: true, repeatTarget: true, reviewTarget: true, listenTarget: true, dailyUnit: true, dailyAyahs: true } },
+      },
     });
     if (!plan || plan.status !== 'ACTIVE' || plan.startOn > riyadhDate()) return;
     const config = wirdConfigOf(plan.template, await studentCircleRecitation(this.prisma, studentId));
@@ -464,6 +482,17 @@ export class PlanService {
       sessionEventFinishes(stepOptions(step).completion, event, config.recitationMode) ||
       (event.kind === 'EVALUATED' && event.via === 'RECORDING' && (await hasRecordingExcuse(this.prisma, studentId)));
     if (!finishes) return;
+    if (event.kind === 'ENDED') {
+      const spent = await this.prisma.wirdLog.count({
+        where: {
+          planId: plan.id,
+          OR: [{ source: 'TEACHER', doneOn: riyadhDate() }, ...(startedAt ? [{ source: { not: 'SKIP' as const }, createdAt: { gte: startedAt } }] : [])],
+        },
+      });
+      if (spent > 0) return;
+    }
+    const { dailyUnit, dailyAyahs } = plan.template;
+    if (heard && dailyUnit && repeatsDonePortion(this.unitsOf({ dailyUnit, dailyAyahs }, plan), plan.completedUnits, heard)) return;
     if ((await this.ownWirdToday(plan.id)) !== null) return;
 
     const key = { planId: plan.id, unitIndex: plan.completedUnits };

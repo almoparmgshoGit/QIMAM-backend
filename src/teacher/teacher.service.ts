@@ -626,7 +626,7 @@ export class TeacherService implements OnModuleInit {
       where: { id },
       select: { kind: true, studentId: true, circleId: true, startedAt: true },
     });
-    if (ended.kind === 'RECITATION' && ended.studentId) await this.plans.markSessionStep(ended.studentId, { kind: 'ENDED' });
+    if (ended.kind === 'RECITATION' && ended.studentId) await this.plans.markSessionStep(ended.studentId, { kind: 'ENDED' }, { startedAt: ended.startedAt });
     if (ended.kind === 'CORRECTION') await this.correction.close(id);
     if (ended.kind === 'ISMA' && ended.circleId) {
       const { unmarkedPresent, recited, joined } = await this.isma.close(id);
@@ -636,7 +636,7 @@ export class TeacherService implements OnModuleInit {
       await this.presentUnlessMarked(teacher.id, unmarkedPresent.map((studentId) => ({ studentId, circleId: ended.circleId! })), day, 'حضور');
       await this.prisma.ismaTurn.updateMany({ where: { sessionId: id, studentId: { in: unmarkedPresent } }, data: { attendance: 'PRESENT' } });
       // Where the track counts attending, coming in is enough, recited or not.
-      for (const studentId of new Set([...recited, ...joined])) await this.plans.markSessionStep(studentId, { kind: 'ENDED' });
+      for (const studentId of new Set([...recited, ...joined])) await this.plans.markSessionStep(studentId, { kind: 'ENDED' }, { startedAt: ended.startedAt });
     }
     return session;
   }
@@ -1029,11 +1029,15 @@ export class TeacherService implements OnModuleInit {
     if (attendance) await this.notifications.checkAbsence(studentId);
     // Before the plan can move on, so the step lands on the portion that was recited.
     if (dto.attendance !== 'ABSENT') {
-      await this.plans.markSessionStep(studentId, {
-        kind: 'EVALUATED',
-        mastered: dto.segmentStatus === 'MASTERED',
-        via: fromRecording ? 'RECORDING' : liveSessionId ? 'SESSION' : 'DIRECT',
-      });
+      await this.plans.markSessionStep(
+        studentId,
+        {
+          kind: 'EVALUATED',
+          mastered: dto.segmentStatus === 'MASTERED',
+          via: fromRecording ? 'RECORDING' : liveSessionId ? 'SESSION' : 'DIRECT',
+        },
+        { heard: { surah: dto.surah, fromAyah: dto.fromAyah, toAyah: dto.toAyah } },
+      );
     }
     if (dto.attendance !== 'ABSENT' && dto.segmentStatus === 'MASTERED') {
       await this.plans.advanceFromEvaluation(studentId, dto.surah, dto.fromAyah, dto.toAyah);

@@ -641,6 +641,27 @@ export function sessionEventFinishes(completion: SessionCompletion, event: Sessi
   return completion !== 'MASTERED' || event.mastered;
 }
 
+/** The ayahs a recitation covered. */
+export interface HeardRange {
+  surah: number;
+  fromAyah: number;
+  toAyah: number;
+}
+
+const ayahsShared = (heard: HeardRange, unit: Pick<PlanUnit, 'surah' | 'fromAyah' | 'toAyah'>) =>
+  heard.surah === unit.surah ? Math.max(0, Math.min(heard.toAyah, unit.toAyah) - Math.max(heard.fromAyah, unit.fromAyah) + 1) : 0;
+
+/**
+ * Whether a recitation went over portions the student already finished rather than the one she is on now, so it
+ * can't stand for reciting the current one. Teachers often enter a range an ayah or two past the portion, so
+ * touching the current portion isn't enough: at least half of it has to have been heard.
+ */
+export function repeatsDonePortion(units: PlanUnit[], current: number, heard: HeardRange): boolean {
+  const unit = units[current];
+  if (unit && ayahsShared(heard, unit) * 2 >= unit.toAyah - unit.fromAyah + 1) return false;
+  return units.slice(0, current).some((done) => ayahsShared(heard, done) > 0);
+}
+
 /** Whether the student may tick a step off with its button rather than its counter or the teacher. */
 export function canSelfMark(step: WirdStepDef): boolean {
   const options = stepOptions(step);
