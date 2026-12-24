@@ -919,6 +919,8 @@ model LiveSession {
   trackTemplateId    String?             @map("track_template_id") @db.VarChar(32)
   correctionMode     CorrectionMode?     @map("correction_mode")
   correctionAudience CorrectionAudience? @map("correction_audience")
+  /// The weekly class of its track this session was opened for, at scheduledAt.
+  weeklyClassId      String?             @map("weekly_class_id") @db.VarChar(40)
   createdAt          DateTime            @default(now()) @map("created_at") @db.Timestamptz
 
   circle            Circle?            @relation(fields: [circleId], references: [id], onDelete: SetNull)
@@ -930,6 +932,7 @@ model LiveSession {
   correctionTurns   CorrectionTurn[]
   correctionCircles CorrectionCircle[]
 
+  @@unique([weeklyClassId, scheduledAt])
   @@index([studentId, scheduledAt])
   @@index([teacherId, scheduledAt])
   @@index([status, scheduledAt])
@@ -1304,6 +1307,15 @@ model TrackTemplate {
   /// The tasks of the days off the wird, such as Friday and Saturday, each on the week days it is set for:
   /// [{ id, title, subtitle, days }]. The student ticks them on the review day. Null or empty keeps the review alone.
   restDayTasks      Json?             @map("rest_day_tasks")
+  /// CORRECTION only: the week's classes, [{ id, title, day, from, minutes, section, teacherId }], in Riyadh's time. The
+  /// correction teacher opens each at its time, and everyone with the app sees the next ones.
+  weeklyClasses     Json?             @map("weekly_classes")
+  /// The words of the track's card and page. Null keeps the program's own.
+  page              Json?
+  /// Whether she chooses to begin at Al-Kahf or at Al-Fatiha when she takes the track.
+  startChoice       Boolean           @default(false) @map("start_choice")
+  /// Days until each next review of a recited segment, one step further with each review done.
+  reviewIntervals   Int[]             @default([1, 3, 7, 14, 30, 60]) @map("review_intervals")
   createdAt         DateTime          @default(now()) @map("created_at") @db.Timestamptz
   updatedAt         DateTime          @updatedAt @map("updated_at") @db.Timestamptz
 

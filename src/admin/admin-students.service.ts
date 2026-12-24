@@ -131,10 +131,10 @@ export class AdminStudentsService {
     if (fields.circleTime && !(await this.settings.circleTimesById())(fields.circleTime)) throw new ApiError(409, 'circle_time_closed');
 
     let trackData: { trackTemplateId: string; trackId: (typeof ORIGINAL_TRACK)[keyof typeof ORIGINAL_TRACK] | null } | undefined;
-    let isStabilization = student.trackTemplate?.code === 'stabilization';
+    let choosesStart = student.trackTemplate?.startChoice ?? false;
     const trackChanged = trackId !== undefined && trackId !== student.trackTemplateId;
     if (trackChanged) {
-      const track = await this.prisma.trackTemplate.findFirst({ where: { id: trackId, active: true }, select: { id: true, code: true } });
+      const track = await this.prisma.trackTemplate.findFirst({ where: { id: trackId, active: true }, select: { id: true, code: true, startChoice: true } });
       if (!track) throw new ApiError(409, 'track_closed');
       // A circle holds one track, so the student leaves or moves first.
       const membership = await this.prisma.circleMembership.findFirst({
@@ -143,7 +143,7 @@ export class AdminStudentsService {
       });
       if (membership && membership.circle.trackTemplateId !== track.id) throw new ApiError(409, 'track_mismatch_circle');
       trackData = { trackTemplateId: track.id, trackId: ORIGINAL_TRACK[track.code as keyof typeof ORIGINAL_TRACK] ?? null };
-      isStabilization = track.code === 'stabilization';
+      choosesStart = track.startChoice;
     }
     // A track with online recitation is for the women's section only, so check the track and section as they will be.
     if (trackChanged || (fields.section !== undefined && fields.section !== student.section)) {
@@ -169,7 +169,7 @@ export class AdminStudentsService {
       if (mixed > 0) throw new ApiError(409, 'section_mismatch');
     }
     // Only the stabilization track has a starting point.
-    const nextStart = isStabilization ? (trackStart === undefined ? (student.trackStart ?? 'KAHF') : (trackStart ?? 'KAHF')) : null;
+    const nextStart = choosesStart ? (trackStart === undefined ? (student.trackStart ?? 'KAHF') : (trackStart ?? 'KAHF')) : null;
     const startChanged = nextStart !== student.trackStart;
     const phoneChanged = fields.phone !== undefined && fields.phone !== student.phone;
 
@@ -353,7 +353,7 @@ export class AdminStudentsService {
         section: true,
         trackStart: true,
         trackTemplateId: true,
-        trackTemplate: { select: { code: true } },
+        trackTemplate: { select: { startChoice: true } },
       },
     });
     if (!student) throw notFound();

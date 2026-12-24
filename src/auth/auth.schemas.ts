@@ -59,17 +59,13 @@ const registrationFields = {
   pledgesAccepted: z.literal(true),
 };
 
-const trackStartMatchesTrack = (data: { trackId?: string; trackStart?: string | null }) =>
-  (data.trackId === 'stabilization') === (data.trackStart != null);
-const TRACK_START_ERROR = { message: 'trackStart goes with the stabilization track only', path: ['trackStart'] };
-
-const registrationSchema = z.strictObject(registrationFields).refine(trackStartMatchesTrack, TRACK_START_ERROR);
+// A starting point counts only on a track the administration set to offer it, so the service decides whether to keep it.
+const registrationSchema = z.strictObject(registrationFields);
 export type RegistrationDto = z.infer<typeof registrationSchema>;
 
 // There is no phone field: the number comes from the token, which proves it was verified.
 export const completeRegistrationSchema = z
-  .strictObject({ registrationToken: z.string().max(1024), ...registrationFields })
-  .refine(trackStartMatchesTrack, TRACK_START_ERROR);
+  .strictObject({ registrationToken: z.string().max(1024), ...registrationFields });
 export type CompleteRegistrationDto = z.infer<typeof completeRegistrationSchema>;
 
 export const requestOtpSchema = z.strictObject({
@@ -107,8 +103,7 @@ export type AppleSignInDto = z.infer<typeof appleSignInSchema>;
 
 /** Creates the account of a Google or Apple account that had none, with the sign-up token from the step above. */
 export const socialRegistrationSchema = z
-  .strictObject({ signupToken: z.string().max(2048), authorizationCode, ...registrationFields })
-  .refine(trackStartMatchesTrack, TRACK_START_ERROR);
+  .strictObject({ signupToken: z.string().max(2048), authorizationCode, ...registrationFields });
 export type SocialRegistrationDto = z.infer<typeof socialRegistrationSchema>;
 
 export const refreshTokenSchema = z.strictObject({

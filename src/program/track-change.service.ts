@@ -226,17 +226,16 @@ export class TrackChangeService {
    * uses: the new plan begins at once for a student who had one or is in a circle.
    */
   private async applyTrack(studentId: string, trackId: string, { startNow }: { startNow: boolean | null }): Promise<void> {
-    const track = await this.prisma.trackTemplate.findUniqueOrThrow({ where: { id: trackId }, select: { code: true } });
+    const track = await this.prisma.trackTemplate.findUniqueOrThrow({ where: { id: trackId }, select: { code: true, startChoice: true } });
     const student = await this.prisma.user.findUniqueOrThrow({ where: { id: studentId }, select: { trackStart: true } });
-    const isStabilization = track.code === 'stabilization';
     await this.prisma.$transaction([
       this.prisma.user.update({
         where: { id: studentId },
         data: {
           trackTemplateId: trackId,
           trackId: ORIGINAL_TRACK[track.code as keyof typeof ORIGINAL_TRACK] ?? null,
-          // Only the stabilization track has a starting point.
-          trackStart: isStabilization ? (student.trackStart ?? 'KAHF') : null,
+          // Only a track set to offer it has a starting point.
+          trackStart: track.startChoice ? (student.trackStart ?? 'KAHF') : null,
         },
       }),
       // A transfer was to a circle of the old track.

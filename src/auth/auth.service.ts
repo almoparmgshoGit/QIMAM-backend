@@ -214,12 +214,12 @@ export class AuthService {
         : { ...accountOf(identity.social), contactEmail: identity.social.email, avatarUrl: identity.social.picture };
     const section = toSection(registration.section);
     // A new student has no track until the admission test. An old copy of the app still sends one.
-    let template: { id: string } | null = null;
+    let template: { id: string; startChoice: boolean } | null = null;
     if (registration.trackId) {
       // A stopped track takes no new students, whatever an old copy of the app sends.
       const found = await this.prisma.trackTemplate.findUnique({
         where: { code: registration.trackId },
-        select: { id: true, active: true, enrollmentOpen: true, kind: true, recitationMode: true },
+        select: { id: true, active: true, enrollmentOpen: true, kind: true, recitationMode: true, startChoice: true },
       });
       if (!found?.active || !found.enrollmentOpen || found.kind !== 'MEMORIZATION') throw new ApiError(409, 'track_closed');
       assertTrackFitsSection(found.recitationMode, section);
@@ -247,7 +247,7 @@ export class AuthService {
             section,
             trackId: registration.trackId ? toTrackId(registration.trackId) : null,
             trackTemplateId: template?.id ?? null,
-            trackStart: registration.trackStart ? toStabilizationStart(registration.trackStart) : null,
+            trackStart: template?.startChoice ? toStabilizationStart(registration.trackStart ?? 'kahf') : null,
             admissionStatus,
             consents: { create: CONSENTS.map((type) => ({ type, version: String(version) })) },
             notificationPrefs: { create: DEFAULT_NOTIFICATIONS },

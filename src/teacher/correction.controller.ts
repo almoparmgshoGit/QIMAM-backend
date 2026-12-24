@@ -1,6 +1,7 @@
 import { Body, Controller, Get, HttpCode, Param, Post, Put } from '@nestjs/common';
 import { CurrentStaff, Dashboard, Roles, type StaffActor } from '../auth/staff.decorators.js';
 import { idSchema } from '../common/staff-api.js';
+import { weeklyClassIdSchema } from '../program/weekly-classes.js';
 import { CorrectionService } from './correction.service.js';
 import {
   type AddCorrectionParticipantsDto,
@@ -33,6 +34,23 @@ export class CorrectionController {
   @Post('sessions')
   async create(@CurrentStaff() staff: StaffActor, @Body({ schema: createCorrectionSessionSchema }) body: CreateCorrectionSessionDto) {
     const { id } = await this.correction.createSession(staff, body);
+    return this.teacher.getSession(staff, id);
+  }
+
+  /** The coming week's classes, as the administration set them, that she may open. */
+  @Get('classes')
+  classes(@CurrentStaff() staff: StaffActor) {
+    return this.correction.weekClasses(staff);
+  }
+
+  /** Opens a weekly class at its time: its session starts at once, and everyone in the app may come in. */
+  @Post('classes/:id/open')
+  async openClass(@CurrentStaff() staff: StaffActor, @Param('id', { schema: weeklyClassIdSchema }) classId: string) {
+    const { id, start } = await this.correction.openClass(staff, classId);
+    if (start) {
+      await this.teacher.startSession(staff, id);
+      await this.correction.classOpened(id);
+    }
     return this.teacher.getSession(staff, id);
   }
 

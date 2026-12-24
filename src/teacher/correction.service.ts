@@ -1,12 +1,14 @@
 import { Injectable } from '@nestjs/common';
+import { Cron } from '@nestjs/schedule';
 import type { StaffActor } from '../auth/staff.decorators.js';
 import { ApiError } from '../common/api-error.js';
-import type { Prisma } from '../generated/prisma/client.js';
+import { Prisma } from '../generated/prisma/client.js';
 import type { CorrectionAudience, StudentSection as Section } from '../generated/prisma/enums.js';
 import { AuditService } from '../prisma/audit.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { NotificationsService } from '../program/notifications.service.js';
 import { CircleVoiceService } from '../voice/circle-voice.service.js';
+import { CLASS_OPENS_EARLY_MS, classLessonId, type ClassTeacher, classTimes, openableTime, teacherOfClass, teacherTakesClass, type WeeklyClass, weeklyClassesOf } from '../program/weekly-classes.js';
 import type { AddCorrectionParticipantsDto, CreateCorrectionSessionDto } from './teacher.schemas.js';
 
 /** Up to two minutes in the past, for a clock a little behind. */
@@ -19,6 +21,16 @@ const noQueue = () => new ApiError(409, 'correction_no_queue');
 const PUBLIC_AHEAD_MS = 30 * 24 * 60 * 60 * 1000;
 const PUBLIC_LATE_MS = 3 * 60 * 60 * 1000;
 
+/** Before a weekly class, its teacher and the track's students are reminded once. */
+const CLASS_NOTICE_MS = 60 * 60 * 1000;
+
+interface ClassTrack {
+  id: string;
+  name: string;
+  classes: WeeklyClass[];
+  teachers: ClassTeacher[];
+}
+
 /** The students a correction teacher holds sessions for: accepted, active, of her section and of the track. */
 const trackStudents = (trackId: string | { in: string[] }, section: Section) =>
   ({
@@ -28,6 +40,12 @@ const trackStudents = (trackId: string | { in: string[] }, section: Section) =>
     admissionStatus: 'ACCEPTED',
     trackTemplateId: trackId,
   }) satisfies Prisma.UserWhereInput;
+
+/** When a weekly class's session is due to end. Null for any other lesson, or a class since removed. */
+const classEnd = (tracks: ClassTrack[], classId: string | null, startsAt: Date): Date | null => {
+  const weeklyClass = classId ? tracks.flatMap(({ classes }) => classes).find(({ id }) => id === classId) : undefined;
+  return weeklyClass ? new Date(startsAt.getTime() + weeklyClass.minutes * 60_000) : null;
+};
 
 type Participant = { studentId: string; circleId: string | null };
 
@@ -58,14 +76,200 @@ export class CorrectionService {
       },
       orderBy: [{ status: 'asc' }, { scheduledAt: 'asc' }],
       take: 50,
-      select: { id: true, title: true, scheduledAt: true, status: true, teacher: { select: { fullName: true, section: true } } },
+      select: { id: true, title: true, scheduledAt: true, status: true, weeklyClassId: true, teacher: { select: { fullName: true, section: true } } },
     });
-    return lessons.map(({ teacher, ...lesson }) => ({
+    const tracks = await this.classTracks();
+    const opened = lessons.map(({ teacher, weeklyClassId, ...lesson }) => ({
       ...lesson,
       teacherName: teacher?.fullName ?? null,
       /** Who it is given to: a men's teacher's lesson, or a women's. */
       section: teacher?.section ?? null,
+      /** When it is due to end, for a weekly class. Null for a lesson its teacher scheduled herself. */
+      endsAt: classEnd(tracks, weeklyClassId, lesson.scheduledAt),
+      weekly: weeklyClassId !== null,
     }));
+    const coming = await this.comingClasses(tracks);
+    return [
+      ...opened.filter(({ status }) => status === 'IN_PROGRESS'),
+      ...[...opened.filter(({ status }) => status !== 'IN_PROGRESS'), ...coming].sort((a, b) => a.scheduledAt.getTime() - b.scheduledAt.getTime()),
+    ];
+  }
+
+  // ---------- الحصص الأسبوعية ----------
+
+  /** The correction tracks running now, with their week of classes and the teachers who may give them. */
+  private async classTracks(trackIds?: string[]): Promise<ClassTrack[]> {
+    const tracks = await this.prisma.trackTemplate.findMany({
+      where: { kind: 'CORRECTION', active: true, enrollmentOpen: true, ...(trackIds ? { id: { in: trackIds } } : {}) },
+      select: {
+        id: true,
+        name: true,
+        weeklyClasses: true,
+        correctionTeachers: { where: { teacher: { status: 'ACTIVE' } }, select: { teacher: { select: { id: true, fullName: true, section: true } } } },
+      },
+    });
+    return tracks.flatMap(({ weeklyClasses, correctionTeachers, ...track }) => {
+      const classes = weeklyClassesOf(weeklyClasses);
+      return classes.length > 0 ? [{ ...track, classes, teachers: correctionTeachers.map(({ teacher }) => teacher) }] : [];
+    });
+  }
+
+  /** The sessions opened for these times, by class and time. */
+  private async classSessions(times: { weeklyClass: WeeklyClass; startsAt: Date }[]) {
+    const sessions =
+      times.length === 0
+        ? []
+        : await this.prisma.liveSession.findMany({
+            where: { OR: times.map(({ weeklyClass, startsAt }) => ({ weeklyClassId: weeklyClass.id, scheduledAt: startsAt })) },
+            select: { id: true, weeklyClassId: true, scheduledAt: true, status: true, teacherId: true },
+          });
+    return new Map(sessions.map((session) => [`${session.weeklyClassId}:${session.scheduledAt.getTime()}`, session]));
+  }
+
+  /** The week's classes not opened yet, as public lessons still to come. */
+  private async comingClasses(tracks: ClassTrack[]) {
+    const times = tracks.flatMap((track) => classTimes(track.classes).map((time) => ({ ...time, track })));
+    const sessions = await this.classSessions(times);
+    return times
+      .filter(({ weeklyClass, startsAt }) => !sessions.has(`${weeklyClass.id}:${startsAt.getTime()}`))
+      .map(({ weeklyClass, startsAt, endsAt, track }) => {
+        const teacher = teacherOfClass(weeklyClass, track.teachers);
+        return {
+          id: classLessonId(weeklyClass, startsAt),
+          title: weeklyClass.title || track.name,
+          scheduledAt: startsAt,
+          status: 'SCHEDULED' as const,
+          teacherName: teacher?.fullName ?? null,
+          section: teacher?.section ?? weeklyClass.section,
+          endsAt,
+          weekly: true,
+        };
+      });
+  }
+
+  /** The coming week's classes she may open, each with when it opens and the session already opened for it. */
+  async weekClasses(teacher: StaffActor) {
+    const { section, trackIds } = await this.teacherOrThrow(teacher);
+    const me: ClassTeacher = { id: teacher.id, fullName: '', section };
+    const times = (await this.classTracks(trackIds)).flatMap((track) =>
+      classTimes(track.classes.filter((row) => teacherTakesClass(row, me, track.teachers))).map((time) => ({ ...time, track })),
+    );
+    const sessions = await this.classSessions(times);
+    const now = Date.now();
+    return times
+      .sort((a, b) => a.startsAt.getTime() - b.startsAt.getTime())
+      .map(({ weeklyClass, startsAt, endsAt, track }) => {
+        const session = sessions.get(`${weeklyClass.id}:${startsAt.getTime()}`);
+        const opensAt = new Date(startsAt.getTime() - CLASS_OPENS_EARLY_MS);
+        return {
+          id: weeklyClass.id,
+          title: weeklyClass.title || track.name,
+          track: { id: track.id, name: track.name },
+          section: weeklyClass.section,
+          startsAt,
+          endsAt,
+          opensAt,
+          canOpen: !session && opensAt.getTime() <= now,
+          /** Her own session of this class, once opened. */
+          sessionId: session?.teacherId === teacher.id ? session.id : null,
+          status: session?.status ?? null,
+          /** Another teacher opened it. */
+          taken: session !== undefined && session.teacherId !== teacher.id,
+        };
+      });
+  }
+
+  /**
+   * The session of a weekly class at its time, made as its teacher opens it: a public lesson, one for each time of
+   * the class. Returns whether it still has to start, since opening again returns to the same session.
+   */
+  async openClass(teacher: StaffActor, classId: string): Promise<{ id: string; start: boolean }> {
+    const { section, trackIds } = await this.teacherOrThrow(teacher);
+    const track = (await this.classTracks(trackIds)).find(({ classes }) => classes.some(({ id }) => id === classId));
+    const weeklyClass = track?.classes.find(({ id }) => id === classId);
+    if (!track || !weeklyClass) throw notFound();
+    if (!teacherTakesClass(weeklyClass, { id: teacher.id, fullName: '', section }, track.teachers)) throw new ApiError(403, 'class_not_yours');
+    const time = openableTime(weeklyClass);
+    if (!time) throw new ApiError(409, 'class_not_now');
+
+    const at = { weeklyClassId: classId, scheduledAt: time.startsAt };
+    const existing = await this.prisma.liveSession.findFirst({ where: at, select: { id: true, status: true, teacherId: true } });
+    if (existing) {
+      if (existing.teacherId !== teacher.id) throw new ApiError(409, 'class_already_open');
+      if (existing.status !== 'SCHEDULED' && existing.status !== 'IN_PROGRESS') throw new ApiError(409, 'lesson_over');
+      return { id: existing.id, start: existing.status === 'SCHEDULED' };
+    }
+    try {
+      const { id } = await this.prisma.liveSession.create({
+        data: {
+          ...at,
+          kind: 'CORRECTION',
+          title: weeklyClass.title || track.name,
+          teacherId: teacher.id,
+          trackTemplateId: track.id,
+          correctionMode: 'GROUP',
+          correctionAudience: 'PUBLIC',
+        },
+        select: { id: true },
+      });
+      await this.audit.record(teacher, 'correction.open_class', { type: 'session', id }, { classId });
+      return { id, start: true };
+    } catch (error) {
+      // Two teachers opened it together: the first has it.
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') throw new ApiError(409, 'class_already_open');
+      throw error;
+    }
+  }
+
+  /** The track's own students hear that the class is open. Everyone else sees it in the app. */
+  async classOpened(sessionId: string): Promise<void> {
+    const session = await this.prisma.liveSession.findUniqueOrThrow({
+      where: { id: sessionId },
+      select: { title: true, trackTemplateId: true, teacher: { select: { section: true } } },
+    });
+    if (!session.trackTemplateId || !session.teacher) return;
+    await this.notifications.send(await this.studentsOf(session.trackTemplateId, session.teacher.section), {
+      type: 'GENERAL',
+      title: 'بدأت حصة تصحيح التلاوة',
+      body: `${session.title}. {{ادخل|ادخلي}} الآن من «درس التلاوة».`,
+      dedupeKey: `session-start:${sessionId}`,
+    });
+  }
+
+  private async studentsOf(trackId: string, section: Section | null): Promise<string[]> {
+    const students = await this.prisma.user.findMany({
+      where: { ...trackStudents(trackId, section ?? 'WOMEN'), section: section ?? undefined },
+      select: { id: true },
+    });
+    return students.map(({ id }) => id);
+  }
+
+  /** An hour before each class, once: to its teacher, or to all who may open it, and to the track's students. */
+  @Cron('*/5 * * * *')
+  async remindClasses(): Promise<void> {
+    const now = Date.now();
+    for (const track of await this.classTracks()) {
+      for (const { weeklyClass, startsAt } of classTimes(track.classes)) {
+        const wait = startsAt.getTime() - now;
+        if (wait <= 0 || wait > CLASS_NOTICE_MS) continue;
+        const title = weeklyClass.title || track.name;
+        const dedupeKey = `class-soon:${weeklyClass.id}:${startsAt.getTime()}`;
+        const teachers = track.teachers.filter((teacher) => teacherTakesClass(weeklyClass, teacher, track.teachers));
+        const section = teacherOfClass(weeklyClass, track.teachers)?.section ?? weeklyClass.section;
+        await this.notifications.send(teachers.map(({ id }) => id), {
+          type: 'GENERAL',
+          title: 'تقترب حصة تصحيح التلاوة',
+          body: `خلال ساعة: ${title}. {{افتحها|افتحيها}} في موعدها من «غرفة تصحيح التلاوة».`,
+          dedupeKey,
+        });
+        await this.notifications.send(await this.studentsOf(track.id, section), {
+          type: 'GENERAL',
+          title: 'تقترب حصة تصحيح التلاوة',
+          body: `خلال ساعة: ${title}. يظهر زر الدخول في «درس التلاوة» حين تبدأ.`,
+          dedupeKey,
+        });
+      }
+    }
   }
 
   /** A ticket into a public lesson while it runs, by the name given. Everyone may speak, as in a call. */

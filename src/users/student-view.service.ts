@@ -37,6 +37,8 @@ import {
 } from '../program/plan-engine.js';
 import { scopeLabel } from '../program/scope.js';
 import { currentPause } from '../program/plan-pause.js';
+import { publicTrackPage } from '../program/track-page.js';
+import { classCountLabel, type ClassTeacher, classTimes, teacherOfClass, type WeeklyClass, weeklyClassesOf } from '../program/weekly-classes.js';
 import { restTasksOn } from '../program/rest-tasks.js';
 import { PlanService } from '../program/plan.service.js';
 import { landingImageId, registrationStopped, SettingsService } from '../program/settings.service.js';
@@ -84,6 +86,12 @@ const publicDailyTasks = (config: WirdConfig) =>
   config.steps.map((step) => ({ kind: step.kind, title: step.title, subtitle: stepSubtitleOf(step, config) }));
 
 const DAY_NAMES = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+
+/** The week days a track meets on: its wird days, or its classes'. */
+const classDaysOf = (wirdDays: number[], classes: unknown): string | null => {
+  const days = wirdDays.length > 0 ? wirdDays : [...new Set(weeklyClassesOf(classes).map(({ day }) => day))];
+  return days.length > 0 ? formatDays(days) : null;
+};
 
 const iso = (date: Date) => date.toISOString().slice(0, 10);
 const plusDays = (date: Date, days: number) => new Date(date.getTime() + days * DAY_MS);
@@ -903,6 +911,18 @@ export class StudentViewService {
     };
   }
 
+  /** A correction track's week of classes, and the next one. Empty for every other track. */
+  private classesView(classes: WeeklyClass[], teachers: ClassTeacher[]) {
+    const [next] = classTimes(classes);
+    return {
+      weeklyClasses: classes.map((row) => {
+        const teacher = teacherOfClass(row, teachers);
+        return { id: row.id, title: row.title, day: row.day, from: row.from, minutes: row.minutes, section: teacher?.section ?? row.section, teacherName: teacher?.fullName ?? null };
+      }),
+      nextClass: next ? { startsAt: next.startsAt, endsAt: next.endsAt } : null,
+    };
+  }
+
   async publicTracks() {
     const tracks = await this.prisma.trackTemplate.findMany({
       // A review track is given after the admission test, so students don't see it among the tracks to choose.
@@ -930,23 +950,31 @@ export class StudentViewService {
         id: true,
         planFileAt: true,
         files: TRACK_FILES_SELECT,
+        page: true,
+        startChoice: true,
+        weeklyClasses: true,
+        correctionTeachers: { select: { teacher: { select: { id: true, fullName: true, section: true } } } },
         // A closed track still shows, marked closed, with its waitlist.
         enrollmentOpen: true,
       },
     });
-    return tracks.map(({ memorizationOrder, juzFrom, juzTo, selectedSurahs, startSurah, recitationMode, wirdSteps, repeatTarget, reviewTarget, listenTarget, id, planFileAt, files, ...track }) => ({
+    return tracks.map(({ memorizationOrder, juzFrom, juzTo, selectedSurahs, startSurah, recitationMode, wirdSteps, repeatTarget, reviewTarget, listenTarget, id, planFileAt, files, page, weeklyClasses, correctionTeachers, ...track }) => ({
       ...track,
+      ...this.classesView(weeklyClassesOf(weeklyClasses), correctionTeachers.map(({ teacher }) => teacher)),
+      /** The words of its card and page, as the administration wrote them. */
+      page: publicTrackPage({ ...track, page, recitationMode }),
       /** Every wird day's steps, in the order the administration set them on the track. */
       dailyTasks: publicDailyTasks(wirdConfigOf({ wirdSteps, recitationMode, repeatTarget, reviewTarget, listenTarget })),
       /** The track's other PDFs, such as a tafsir file, each with its title. */
       files: trackFilesOut(files),
       /** The track's plan as a PDF, for anyone choosing a track. Null while the administration hasn't uploaded one. */
       planFileUrl: trackPlanUrl({ id, planFileAt }),
-      /** Online recitation with a teacher, which only the women's section has. */
-      liveRecitation: recitationMode === 'LIVE',
+      /** Online recitation with a teacher, which only the women's section has. A correction track has classes instead. */
+      liveRecitation: track.kind !== 'CORRECTION' && recitationMode === 'LIVE',
       scopeLabel: track.kind !== 'CORRECTION' ? scopeLabel(memorizationOrder, juzFrom, juzTo, selectedSurahs, startSurah) : null,
-      dailyLabel: track.dailyUnit ? dailyUnitLabel(track.dailyUnit, track.dailyAyahs) : null,
-      daysLabel: track.wirdDays.length > 0 ? formatDays(track.wirdDays) : null,
+      // On a correction track these two tell of its classes, so apps from before the classes show them too.
+      dailyLabel: track.dailyUnit ? dailyUnitLabel(track.dailyUnit, track.dailyAyahs) : classCountLabel(weeklyClassesOf(weeklyClasses).length),
+      daysLabel: classDaysOf(track.wirdDays, weeklyClasses),
       reviewLabel: track.wirdDays.length > 0 ? formatDays([0, 1, 2, 3, 4, 5, 6].filter((day) => !track.wirdDays.includes(day))) : null,
     }));
   }
@@ -1035,6 +1063,7 @@ export class StudentViewService {
   /** Each recited segment's next date, from the teacher's latest verdict and the student's reviews since. */
   async reviewSchedule(studentId: string) {
     const today = riyadhDate();
+    const student = await this.prisma.user.findUnique({ where: { id: studentId }, select: { trackTemplate: { select: { reviewIntervals: true } } } });
     const rows = await this.prisma.evaluation.findMany({
       where: { studentId, segmentStatus: { not: null }, surah: { not: null } },
       orderBy: { createdAt: 'desc' },
@@ -1059,6 +1088,7 @@ export class StudentViewService {
         mastered,
         reviews: row.reviews.length,
         since: row.reviews[0]?.doneOn ?? riyadhDate(row.createdAt),
+        intervals: student?.trackTemplate?.reviewIntervals,
       });
       return [
         {

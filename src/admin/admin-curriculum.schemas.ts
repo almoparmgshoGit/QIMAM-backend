@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { scoreSchema } from '../common/score.js';
 import { restDayTasksSchema } from '../program/rest-tasks.js';
+import { trackPageSchema } from '../program/track-page.js';
+import { weeklyClassesSchema } from '../program/weekly-classes.js';
 import { idSchema, pageFields, textField } from '../common/staff-api.js';
 import { admissionSettingsSchema, appUpdatesSettingsSchema, attendanceSettingsSchema, liveSessionsSettingsSchema, enrollmentSettingsSchema, registrationSettingsSchema, landingSettingsSchema, contactMethodsSettingsSchema, circleTimesSettingsSchema, supportGroupsSettingsSchema, featureSettingsSchema, gateSettingsSchema, permissionSettingsSchema, signInSettingsSchema, stageExamSettingsSchema } from '../program/settings.service.js';
 
@@ -14,6 +16,8 @@ const trackBase = {
   active: z.boolean().optional(),
   /** Whether the teachers of its circles may upload a picture of each week's plan. */
   teacherWeekPlans: z.boolean().optional(),
+  /** The words of its card and page. Left out, it has the program's own. */
+  page: trackPageSchema.optional(),
 };
 
 // A new step has no id yet. Each counted kind appears once, because a track has one target for each.
@@ -89,6 +93,13 @@ const recitationMode = z.enum(['LIVE', 'RECORDING', 'BOTH', 'NONE']);
 /** What ends a consolidation day after a surah: the wird day passing, or the student marking it done. */
 const consolidationEnd = z.enum(['DAY', 'STUDENT']);
 
+/** Days until each next review of a recited segment. Each is further out than the one before. */
+const reviewIntervals = z
+  .array(z.number().int().min(1).max(365))
+  .min(1)
+  .max(12)
+  .refine((days) => days.every((value, index) => index === 0 || value > days[index - 1]), 'each review must be further out than the one before');
+
 const reviewEndRule = z.enum(['DURATION', 'SCOPE', 'EITHER']);
 const reviewFinalKinds = z
   .array(z.enum(['RECITATION', 'EXAM']))
@@ -141,6 +152,8 @@ export const createTrackSchema = z.discriminatedUnion('kind', [
     encouragements: encouragements.optional(),
     /** The tasks of the days off the wird, such as Friday and Saturday. */
     restDayTasks: restDayTasksSchema.optional(),
+    startChoice: z.boolean().optional(),
+    reviewIntervals: reviewIntervals.optional(),
   })
     .refine(scopeIsValid, SCOPE_ERROR)
     .refine(dailyAmountIsValid, DAILY_AMOUNT_ERROR),
@@ -167,6 +180,8 @@ export const createTrackSchema = z.discriminatedUnion('kind', [
     encouragements: encouragements.optional(),
     /** The tasks of the days off the wird, such as Friday and Saturday. */
     restDayTasks: restDayTasksSchema.optional(),
+    startChoice: z.boolean().optional(),
+    reviewIntervals: reviewIntervals.optional(),
     ...reviewFields,
   })
     .refine(scopeIsValid, SCOPE_ERROR)
@@ -176,7 +191,9 @@ export const createTrackSchema = z.discriminatedUnion('kind', [
     kind: z.literal('CORRECTION'),
     ...trackBase,
     focus: textField(120),
-    sessionsPerWeek: z.number().int().min(1).max(7),
+    /** Counted from the weekly classes when they are sent. An older dashboard sends the number alone. */
+    sessionsPerWeek: z.number().int().min(1).max(7).optional(),
+    weeklyClasses: weeklyClassesSchema.optional(),
     application: textField(120),
   }),
 ]);
@@ -213,7 +230,12 @@ export const updateTrackSchema = z
     restDayTasks: restDayTasksSchema.optional(),
     focus: textField(120).optional(),
     sessionsPerWeek: z.number().int().min(1).max(7).optional(),
+    weeklyClasses: weeklyClassesSchema.optional(),
     application: textField(120).optional(),
+    startChoice: z.boolean().optional(),
+    reviewIntervals: reviewIntervals.optional(),
+    /** The words of its card and page. Null goes back to the program's own. */
+    page: trackPageSchema.nullable().optional(),
     /** Review tracks only. Checked with the saved track, since each may change alone. */
     reviewEndRule: reviewEndRule.optional(),
     reviewFinalKinds: reviewFinalKinds.optional(),

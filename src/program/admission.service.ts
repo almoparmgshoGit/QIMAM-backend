@@ -255,13 +255,15 @@ export class AdmissionService {
       // A review track is given after the test too, to a student who holds what it reviews. A closed track takes no one.
       where: { active: true, enrollmentOpen: true, kind: { in: ['MEMORIZATION', 'REVIEW'] } },
       orderBy: TRACK_ORDER,
-      select: { id: true, code: true, name: true, kind: true, recitationMode: true },
+      select: { id: true, code: true, name: true, kind: true, recitationMode: true, startChoice: true },
     });
     return rows.map((row) => ({
       id: row.id,
       code: row.code,
       name: row.name,
       kind: row.kind,
+      /** Whether whoever joins it chooses to begin at Al-Kahf or at Al-Fatiha. */
+      startChoice: row.startChoice,
       forMen: trackFitsSection(row.recitationMode, 'MEN'),
       forWomen: trackFitsSection(row.recitationMode, 'WOMEN'),
     }));
@@ -282,16 +284,15 @@ export class AdmissionService {
     if (accepted && trackId) {
       const track = await this.prisma.trackTemplate.findFirst({
         where: { id: trackId, active: true, enrollmentOpen: true, kind: { in: ['MEMORIZATION', 'REVIEW'] } },
-        select: { id: true, code: true, recitationMode: true },
+        select: { id: true, code: true, recitationMode: true, startChoice: true },
       });
       if (!track) throw new ApiError(409, 'track_closed');
       assertTrackFitsSection(track.recitationMode, student.section);
-      const isStabilization = track.code === 'stabilization';
       trackData = {
         trackTemplateId: track.id,
         trackId: ORIGINAL_TRACK[track.code as keyof typeof ORIGINAL_TRACK] ?? null,
-        // Only the stabilization track has a starting point.
-        trackStart: isStabilization ? (trackStart ?? student.trackStart ?? 'KAHF') : null,
+        // Only a track set to offer it has a starting point.
+        trackStart: track.startChoice ? (trackStart ?? student.trackStart ?? 'KAHF') : null,
       };
     }
 

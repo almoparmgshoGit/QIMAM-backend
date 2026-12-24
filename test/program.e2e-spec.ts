@@ -54,7 +54,7 @@ describe('program', () => {
     const { id: _id, code: _code, createdAt: _createdAt, updatedAt: _updatedAt, ...steady } = await t.prisma.trackTemplate.findUniqueOrThrow({ where: { code: 'steady' } });
     const code = `recorded-${randomId().slice(0, 8)}`;
     return t.prisma.trackTemplate.create({
-      data: { ...steady, code, name: `مسار ${code}`, recitationMode: 'RECORDING', wirdSteps: steady.wirdSteps ?? undefined, encouragements: steady.encouragements ?? undefined, restDayTasks: steady.restDayTasks ?? undefined },
+      data: { ...steady, code, name: `مسار ${code}`, recitationMode: 'RECORDING', wirdSteps: steady.wirdSteps ?? undefined, encouragements: steady.encouragements ?? undefined, restDayTasks: steady.restDayTasks ?? undefined, weeklyClasses: undefined, page: steady.page ?? undefined },
       select: { id: true, code: true },
     });
   }

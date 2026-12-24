@@ -461,10 +461,11 @@ export function absenceLevel(recentNewestFirst: string[]): 1 | 2 | 3 | null {
 export const REVIEW_INTERVALS = [1, 3, 7, 14, 30, 60];
 const MASTERED_START = 2;
 
-/** A segment marked for review comes back the next day. A mastered one starts a week out. */
-export function nextSegmentReview({ mastered, reviews, since }: { mastered: boolean; reviews: number; since: Date }): Date {
-  const step = Math.min(reviews + (mastered ? MASTERED_START : 0), REVIEW_INTERVALS.length - 1);
-  return new Date(since.getTime() + REVIEW_INTERVALS[step] * DAY_MS);
+/** A segment marked for review comes back at the track's first interval. A mastered one starts at its third. */
+export function nextSegmentReview({ mastered, reviews, since, intervals }: { mastered: boolean; reviews: number; since: Date; intervals?: number[] }): Date {
+  const days = intervals?.length ? intervals : REVIEW_INTERVALS;
+  const step = Math.min(reviews + (mastered ? MASTERED_START : 0), days.length - 1);
+  return new Date(since.getTime() + days[step] * DAY_MS);
 }
 
 /**

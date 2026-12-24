@@ -52,6 +52,7 @@ export class UsersService {
 
   async updateProfile(userId: string, changes: UpdateProfileDto) {
     let trackTemplateId: string | undefined;
+    let choosesStart = false;
     if (changes.track) {
       // An applicant chooses her track before the admission test, and the tester may change it on accepting her.
       // Until then she has no plan and no circle, so the checks below on them pass.
@@ -62,7 +63,7 @@ export class UsersService {
       if (plan && plan.completedUnits > 0) throw new ApiError(409, 'plan_in_progress');
       const template = await this.prisma.trackTemplate.findUnique({
         where: { code: changes.track.trackId },
-        select: { id: true, active: true, enrollmentOpen: true, kind: true, recitationMode: true },
+        select: { id: true, active: true, enrollmentOpen: true, kind: true, recitationMode: true, startChoice: true },
       });
       if (!template?.active || template.kind !== 'MEMORIZATION') throw new ApiError(409, 'track_closed');
       // A closed track takes no new student. One already on it may choose it again.
@@ -77,6 +78,7 @@ export class UsersService {
         throw new ApiError(409, 'track_set_by_circle');
       }
       trackTemplateId = template.id;
+      choosesStart = template.startChoice;
       if (plan) await this.prisma.studentPlan.delete({ where: { studentId: userId } });
     }
 
@@ -86,7 +88,8 @@ export class UsersService {
         ...(changes.track && {
           trackId: toTrackId(changes.track.trackId),
           trackTemplateId,
-          trackStart: changes.track.trackStart ? toStabilizationStart(changes.track.trackStart) : null,
+          // Only a track set to offer it has a starting point.
+          trackStart: choosesStart ? toStabilizationStart(changes.track.trackStart ?? 'kahf') : null,
         }),
         ...(changes.preferences?.language && { language: toLanguage(changes.preferences.language) }),
         ...(changes.preferences?.timeZone && { timeZone: changes.preferences.timeZone }),

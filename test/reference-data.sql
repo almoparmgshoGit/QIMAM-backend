@@ -16,6 +16,9 @@ INSERT INTO "track_templates"
 VALUES (substr(md5(random()::text), 1, 32), 'correction', 'CORRECTION', 'مسار تصحيح التلاوة', 'غرفة مستقلة عن مسارات الحفظ · لضبط التلاوة',
         'حسب المستوى', true, 'PAUSED', '{}', '{}', 'مخارج وتجويد', 3, 'داخل الغرفة', now());
 
+-- The migration sets this on a real database, whose tracks are there before it.
+UPDATE "track_templates" SET "start_choice" = true WHERE "code" = 'stabilization';
+
 INSERT INTO "encouragement_messages" ("id", "text") VALUES
   (substr(md5('m1'), 1, 32), 'بوركت همتك'),
   (substr(md5('m2'), 1, 32), 'إنجازك جميل'),

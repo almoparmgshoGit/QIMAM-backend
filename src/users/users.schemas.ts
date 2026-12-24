@@ -19,10 +19,6 @@ export const updateProfileSchema = z
   .strictObject({
     track: z
       .strictObject({ trackId: trackSchema, trackStart: trackStartSchema.nullable() })
-      .refine((track) => (track.trackId === 'stabilization') === (track.trackStart !== null), {
-        message: 'trackStart goes with the stabilization track only',
-        path: ['trackStart'],
-      })
       .optional(),
     preferences: z
       .strictObject({

@@ -24,6 +24,9 @@ import { filePaths, StorageService } from '../storage/storage.service.js';
 import { landingImageUrl, MAX_LANDING_IMAGE_BYTES, newLandingImage } from '../program/landing-image.js';
 import { announcementStatus } from '../supervisor/supervisor-program.service.js';
 import { restDayTasksOf } from '../program/rest-tasks.js';
+import { trackPageOf } from '../program/track-page.js';
+import { teacherOfClass, type WeeklyClass, weeklyClassesOf } from '../program/weekly-classes.js';
+import { Prisma } from '../generated/prisma/client.js';
 import {
   dailyAmountIsValid,
   reviewRulesAreValid,
@@ -40,6 +43,8 @@ import {
 } from './admin-curriculum.schemas.js';
 
 const notFound = () => new ApiError(404, 'not_found');
+
+const CLASS_TEACHER_SELECT = { teacher: { select: { id: true, fullName: true, section: true } } } as const;
 
 /** A new step gets an id no earlier step used, so a student's finished steps never attach to it. */
 const withStepIds = (steps: NonNullable<UpdateTrackDto['wirdSteps']>) =>
@@ -81,7 +86,7 @@ export class AdminCurriculumService {
 
   async listTracks() {
     const [tracks, waitlists, enrollment] = await Promise.all([
-      this.prisma.trackTemplate.findMany({ orderBy: TRACK_ORDER, include: { files: TRACK_FILES_SELECT } }),
+      this.prisma.trackTemplate.findMany({ orderBy: TRACK_ORDER, include: { files: TRACK_FILES_SELECT, correctionTeachers: { select: CLASS_TEACHER_SELECT } } }),
       this.prisma.trackWaitlistEntry.groupBy({ by: ['trackTemplateId'], _count: true }),
       this.prisma.user.groupBy({
         by: ['trackTemplateId', 'section'],
@@ -89,7 +94,8 @@ export class AdminCurriculumService {
         _count: true,
       }),
     ]);
-    return tracks.map(({ surahOrder: _order, reviewPassScore, planStartsOn, files, ...track }) => {
+    return tracks.map(({ surahOrder: _order, reviewPassScore, planStartsOn, files, correctionTeachers, ...track }) => {
+      const teachers = correctionTeachers.map(({ teacher }) => teacher);
       const rows = enrollment.filter((row) => row.trackTemplateId === track.id);
       return {
         ...track,
@@ -97,6 +103,13 @@ export class AdminCurriculumService {
         planStartsOn: planStartsOn?.toISOString().slice(0, 10) ?? null,
         wirdSteps: track.wirdSteps ?? DEFAULT_WIRD_STEPS,
         restDayTasks: restDayTasksOf(track.restDayTasks),
+        /** A correction track's week. A class whose teacher no longer corrects the track is nobody's. */
+        weeklyClasses: weeklyClassesOf(track.weeklyClasses).map((row) => ({ ...row, teacherId: teacherOfClass(row, teachers)?.id ?? null })),
+        /** Who may be given one of its classes. */
+        classTeachers: teachers.map(({ id, fullName, section }) => ({ id, name: fullName, section })),
+        /** The words of its card and page: the saved ones, or the program's own. */
+        page: trackPageOf(track),
+        pageEdited: track.page !== null,
         reviewPassScore: reviewPassScore === null ? null : Number(reviewPassScore),
         scopeLabel: track.kind !== 'CORRECTION' ? scopeLabel(track.memorizationOrder, track.juzFrom, track.juzTo, track.selectedSurahs, track.startSurah) : null,
         reviewDays: [0, 1, 2, 3, 4, 5, 6].filter((day) => !track.wirdDays.includes(day)),
@@ -153,11 +166,24 @@ export class AdminCurriculumService {
       data:
         dto.kind !== 'CORRECTION'
           ? { ...dto, wirdSteps: dto.wirdSteps && withStepIds(dto.wirdSteps), restDayTasks: dto.restDayTasks && withTaskIds(dto.restDayTasks), code: randomId(), surahOrder: surahOrderFor(dto.memorizationOrder, dto.selectedSurahs, dto.startSurah), gateMode: 'ACTIVE' }
-          : { ...dto, code: randomId(), surahOrder: [], wirdDays: [], gateMode: 'PAUSED' },
+          : { ...dto, ...(await this.classFields(null, dto.weeklyClasses)), code: randomId(), surahOrder: [], wirdDays: [], gateMode: 'PAUSED' },
       select: { id: true },
     });
     await this.audit.record(admin, 'track.create', { type: 'track', id: track.id });
     return track;
+  }
+
+  /** The classes as saved, and how many there are a week. Each class's teacher must correct the track. */
+  private async classFields(trackId: string | null, classes: WeeklyClass[] | undefined) {
+    if (classes === undefined) return {};
+    const teacherIds = [...new Set(classes.flatMap(({ teacherId }) => teacherId ?? []))];
+    if (teacherIds.length > 0) {
+      const found = trackId
+        ? await this.prisma.teacherCorrectionTrack.count({ where: { trackTemplateId: trackId, teacherId: { in: teacherIds } } })
+        : 0;
+      if (found !== teacherIds.length) throw new ApiError(409, 'class_teacher_invalid');
+    }
+    return { weeklyClasses: classes, sessionsPerWeek: classes.length || null };
   }
 
   /** Every list of tracks, the students' included, follows this order. */
@@ -211,8 +237,8 @@ export class AdminCurriculumService {
       }
     }
 
-    const memorizationOnly = dto.dailyUnit ?? dto.dailyAyahs ?? dto.dailySessions ?? dto.wirdDays ?? dto.consolidationDays ?? dto.consolidationEnd ?? dto.wirdSteps ?? dto.recitationMode ?? dto.repeatTarget ?? dto.reviewTarget ?? dto.listenTarget ?? dto.encouragements ?? dto.restDayTasks ?? dto.memorizationOrder ?? dto.startSurah;
-    const correctionOnly = dto.focus ?? dto.sessionsPerWeek ?? dto.application;
+    const memorizationOnly = dto.dailyUnit ?? dto.dailyAyahs ?? dto.dailySessions ?? dto.wirdDays ?? dto.consolidationDays ?? dto.consolidationEnd ?? dto.wirdSteps ?? dto.recitationMode ?? dto.repeatTarget ?? dto.reviewTarget ?? dto.listenTarget ?? dto.encouragements ?? dto.restDayTasks ?? dto.memorizationOrder ?? dto.startSurah ?? dto.startChoice ?? dto.reviewIntervals;
+    const correctionOnly = dto.focus ?? dto.sessionsPerWeek ?? dto.weeklyClasses ?? dto.application;
     if (track.kind === 'CORRECTION' ? memorizationOnly !== undefined : correctionOnly !== undefined) {
       throw new ApiError(400, 'field_not_for_this_track');
     }
@@ -230,6 +256,8 @@ export class AdminCurriculumService {
       if (men > 0) throw new ApiError(409, 'track_has_men');
     }
 
+    const classFields = await this.classFields(id, dto.weeklyClasses);
+
     // A track's rules apply to everyone on it, including students who have already started.
     const from = track.dailyUnit && { dailyUnit: track.dailyUnit, dailyAyahs: track.dailyAyahs };
     const to = daily.dailyUnit && { dailyUnit: daily.dailyUnit, dailyAyahs: daily.dailyAyahs };
@@ -240,6 +268,8 @@ export class AdminCurriculumService {
           where: { id },
           data: {
             ...dto,
+            ...classFields,
+            page: dto.page === null ? Prisma.DbNull : dto.page,
             ...(track.kind !== 'CORRECTION' ? { dailyAyahs: daily.dailyAyahs } : {}),
             ...(track.kind === 'REVIEW' ? { reviewExtendDays: review.reviewExtendDays } : {}),
             ...(dto.durationMonths === undefined ? {} : { duration: formatDuration(dto.durationMonths) }),
