@@ -43,6 +43,7 @@ const languageCode = z.enum(['ar', 'en']);
 // A step's id, which is any non-negative whole number since a track sets its own steps.
 const stepParam = z.coerce.number().int().min(0).max(2_147_483_647);
 const stepSchema = z.strictObject({ done: z.boolean() });
+const companionSchema = z.strictObject({ name: textField(60) });
 const sessionParam = z.coerce.number().int().min(1).max(4);
 const dayKindParam = z.enum(['REVIEW', 'WRAP', 'CONSOLIDATION']);
 const dayDetailSchema = z.strictObject({
@@ -86,6 +87,13 @@ export class StudentProgramController {
   @Post('wird/session-excuse')
   requestSessionExcuse(@CurrentUserId() id: string) {
     return this.excuses.request(id);
+  }
+
+  /** She recited the portion to a companion instead, where her teacher allows it. */
+  @Post('wird/companion')
+  @HttpCode(204)
+  async recitedToCompanion(@CurrentUserId() id: string, @Body({ schema: companionSchema }) body: z.infer<typeof companionSchema>) {
+    await this.view.recitedToCompanion(id, body.name);
   }
 
   /** One of the day's sessions, numbered from 1, on a track that splits the day. */

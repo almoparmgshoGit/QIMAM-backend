@@ -279,7 +279,7 @@ export class TeacherProgramService {
   async recordOf(studentId: string, circleId: string | null, onlyThatCircle: boolean) {
     const circleLimit = onlyThatCircle && circleId ? { circleId } : {};
 
-    const [plan, days, recitations, exams, attendance, tasks] = await Promise.all([
+    const [plan, days, recitations, exams, attendance, tasks, companions] = await Promise.all([
       this.prisma.studentPlan.findUnique({
         where: { studentId },
         select: {
@@ -319,6 +319,12 @@ export class TeacherProgramService {
           completions: { where: { studentId }, orderBy: { dueOn: 'desc' }, take: 1, select: { dueOn: true } },
         },
       }),
+      this.prisma.companionRecitation.findMany({
+        where: { studentId, ...circleLimit },
+        orderBy: { createdAt: 'desc' },
+        take: 60,
+        select: { id: true, companionName: true, surah: true, fromAyah: true, toAyah: true, doneOn: true },
+      }),
     ]);
 
     const dailyUnit = plan?.template.dailyUnit;
@@ -340,6 +346,8 @@ export class TeacherProgramService {
         maxScore: Number(maxScore),
         note: comment,
       })),
+      /** What she recited to a companion in place of her teacher, on her own word. */
+      companions: companions.map(({ surah, fromAyah, toAyah, ...row }) => ({ ...row, title: `${findSurah(surah)?.name ?? surah} · ${fromAyah}-${toAyah}` })),
       stageExams: exams.map(({ score, ...row }) => ({ ...row, label: examLabel(row.stage, row.finalKind), score: Number(score) })),
       attendance,
       tasks: tasks.map(({ completions, ...task }) => {

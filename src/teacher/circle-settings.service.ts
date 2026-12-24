@@ -24,6 +24,8 @@ export const circleSettingsSchema = z
     recordingStudents: z.array(z.string().min(1).max(32)).max(500).optional(),
     /** «سمّعتُ»: a student confirms the session step herself. */
     selfConfirm: z.boolean().optional(),
+    /** «سمّعتُ مع رفيقة»: a student finishes the session step by reciting to a companion she names. */
+    companion: z.boolean().optional(),
     /**
      * An exam with her after each surah before moving to the next. True puts one in her circle where the
      * administration set none; false waives it whatever the administration set.
@@ -43,6 +45,7 @@ const circleSelect = () =>
   hasRecitation: true,
   recitationMode: true,
   selfConfirm: true,
+  companionRecitation: true,
   waiveGateApproval: true,
   requireExam: true,
   attendanceEndsAt: true,
@@ -65,6 +68,7 @@ type CircleRow = {
   hasRecitation: boolean;
   recitationMode: RecitationMode | null;
   selfConfirm: boolean | null;
+  companionRecitation: boolean;
   waiveGateApproval: boolean;
   requireExam: boolean;
   attendanceEndsAt: string;
@@ -76,7 +80,7 @@ type CircleRow = {
 
 /**
  * The teacher's own settings for each of her circles: how she hears her students (voice sessions, recordings, and
- * «سمّعتُ»). With none of the three, the wird has no session step at all.
+ * «سمّعتُ», alone or with a companion). With none of them, the wird has no session step at all.
  */
 @Injectable()
 export class CircleSettingsService {
@@ -104,7 +108,7 @@ export class CircleSettingsService {
     const examForAll = (await this.settings.get('gate')).exam;
     const current = this.describe(circle, examForAll);
 
-    const data: { hasRecitation?: boolean; recitationMode?: RecitationMode; selfConfirm?: boolean; waiveGateApproval?: boolean; requireExam?: boolean; attendanceEndsAt?: string } = {};
+    const data: { hasRecitation?: boolean; recitationMode?: RecitationMode; selfConfirm?: boolean; companionRecitation?: boolean; waiveGateApproval?: boolean; requireExam?: boolean; attendanceEndsAt?: string } = {};
     if (dto.live !== undefined || dto.recording !== undefined) {
       const live = dto.live ?? current.live;
       const recording = dto.recording ?? current.recording;
@@ -118,6 +122,7 @@ export class CircleSettingsService {
     }
     // Kept as the circle's own from now on, so it stays what she saw whatever the track does later.
     data.selfConfirm = dto.selfConfirm ?? current.selfConfirm;
+    if (dto.companion !== undefined) data.companionRecitation = dto.companion;
     if (dto.gateApproval !== undefined) {
       if (dto.gateApproval && !current.examAllowed) throw new ApiError(409, 'exam_not_for_circle');
       data.waiveGateApproval = !dto.gateApproval;
@@ -177,6 +182,7 @@ export class CircleSettingsService {
       students: circle.memberships.map(({ recordingOpen, student }) => ({ id: student.id, name: student.fullName, recordingOpen })),
       // A circle without isma had no session step, so «سمّعتُ» was off there unless the teacher turned it on.
       selfConfirm: circle.selfConfirm ?? (circle.hasRecitation && trackSelfConfirm),
+      companion: circle.companionRecitation,
       /**
        * An exam with her after each surah, before moving to the next: the administration's, or her own. Off, a gate
        * passes by itself once its conditions are met.

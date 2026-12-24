@@ -512,6 +512,8 @@ export type RecitationMode = 'LIVE' | 'RECORDING' | 'BOTH' | 'NONE';
 export interface WirdConfig {
   steps: WirdStepDef[];
   recitationMode: RecitationMode;
+  /** She may finish the session step by reciting to a companion she names. */
+  companion?: boolean;
   repeatTarget: number;
   reviewTarget: number;
   listenTarget: number;
@@ -553,6 +555,11 @@ export interface CircleRecitation {
    * setting. Null or left out follows the track. True keeps the step in a circle without isma, with this button alone.
    */
   selfConfirm?: boolean | null;
+  /**
+   * «سمّعتُ مع رفيقة»: the student may finish the session step by reciting to a companion she names. Like «سمّعتُ», it
+   * keeps the step in a circle without isma.
+   */
+  companionRecitation?: boolean;
 }
 
 /**
@@ -587,6 +594,7 @@ export function wirdConfigOf(
 ): WirdConfig {
   const recitationMode = effectiveRecitationMode(template.recitationMode, circle, section);
   const ownSelfConfirm = circle?.selfConfirm ?? null;
+  const companion = circle?.companionRecitation ?? false;
   const trackSteps = (template.wirdSteps as WirdStepDef[] | null) ?? DEFAULT_WIRD_STEPS;
   const steps =
     ownSelfConfirm === null
@@ -594,9 +602,10 @@ export function wirdConfigOf(
       : trackSteps.map((step) => (step.kind === 'SESSION' ? { ...step, options: { ...step.options, selfConfirm: ownSelfConfirm } } : step));
   return {
     // The step stays in the track, so switching back to a mode with recitation brings it back as it was. Without
-    // recitation it stays only where the teacher lets the student confirm it herself.
-    steps: recitationMode === 'NONE' && ownSelfConfirm !== true ? steps.filter(({ kind }) => kind !== 'SESSION') : steps,
+    // recitation it stays only where the teacher lets the student confirm it herself, or recite to a companion.
+    steps: recitationMode === 'NONE' && ownSelfConfirm !== true && !companion ? steps.filter(({ kind }) => kind !== 'SESSION') : steps,
     recitationMode,
+    companion,
     repeatTarget: template.repeatTarget,
     reviewTarget: template.reviewTarget,
     listenTarget: template.listenTarget,

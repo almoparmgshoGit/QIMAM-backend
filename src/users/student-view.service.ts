@@ -40,6 +40,7 @@ import { currentPause } from '../program/plan-pause.js';
 import { publicTrackPage } from '../program/track-page.js';
 import { classCountLabel, type ClassTeacher, classTimes, teacherOfClass, type WeeklyClass, weeklyClassesOf } from '../program/weekly-classes.js';
 import { restTasksOn } from '../program/rest-tasks.js';
+import { NotificationsService } from '../program/notifications.service.js';
 import { PlanService } from '../program/plan.service.js';
 import { landingImageId, registrationStopped, SettingsService } from '../program/settings.service.js';
 import { LANDING_IMAGE_TYPES, landingImageUrl } from '../program/landing-image.js';
@@ -122,6 +123,7 @@ export class StudentViewService {
     private readonly settings: SettingsService,
     private readonly badgeService: BadgesService,
     private readonly storage: StorageService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   /** A track's plan as a PDF, with the track's name for the file's name. Only the plan uploaded now is served. */
@@ -308,6 +310,10 @@ export class StudentViewService {
       sessionStep && takesVoiceSessions(config.recitationMode) && next && doneToday === null
         ? await sessionStepState(this.prisma, await this.settings.get('attendance'), studentId, membership?.circleId ?? null)
         : null;
+    const lastCompanion =
+      sessionStep && config.companion
+        ? await this.prisma.companionRecitation.findFirst({ where: { studentId }, orderBy: { createdAt: 'desc' }, select: { companionName: true } })
+        : null;
     const stepSubtitle = (step: (typeof config.steps)[number]) =>
       step.kind === 'REVIEW' && !previous ? 'لا يوجد نصيب سابق بعد' : stepSubtitleOf(step, config);
 
@@ -401,6 +407,8 @@ export class StudentViewService {
             allowPeek: options.allowPeek,
             selfConfirm: step.kind === 'SESSION' && options.selfConfirm,
             completion: step.kind === 'SESSION' ? options.completion : null,
+            /** «سمّعتُ مع رفيقة» (POST /me/wird/companion). */
+            companion: step.kind === 'SESSION' && (config.companion ?? false),
           },
         };
       }),
@@ -417,6 +425,8 @@ export class StudentViewService {
        * Null without voice sessions, or once today's wird is done.
        */
       sessionToday: sessionState && { ended: sessionState.ended, attended: sessionState.attended, excuse: sessionState.excuse },
+      /** The companion she last recited to, offered again. Null without one, or where her circle doesn't allow it. */
+      lastCompanion: lastCompanion?.companionName ?? null,
       /**
        * The day's portion split into the track's sessions, such as morning and evening, each marked done on its own.
        * Empty when the track keeps the day whole. The wird completes once every session is done.
@@ -633,6 +643,51 @@ export class StudentViewService {
       where: { planId_unitIndex: { planId, unitIndex } },
       create: { planId, unitIndex, doneSteps },
       update: { doneSteps },
+    });
+  }
+
+  /**
+   * «سمّعتُ مع رفيقة»: finishes the session step on her word that she recited the portion to a companion, whose name
+   * her teacher sees. It waits on no voice session, and counts for this portion alone.
+   */
+  async recitedToCompanion(studentId: string, companionName: string): Promise<void> {
+    const { planId, unitIndex, config } = await this.currentWird(studentId);
+    const step = config.steps.find(({ kind }) => kind === 'SESSION');
+    if (!step || !config.companion) throw new ApiError(409, 'companion_not_allowed');
+    const key = { planId_unitIndex: { planId, unitIndex } };
+    const row = await this.prisma.wirdProgress.findUnique({ where: key });
+    const counts = wirdCountsOf(row);
+    // A second tap, or her teacher heard her meanwhile.
+    if (counts.doneSteps.includes(step.id)) return;
+    if (firstOpenStep(counts, config, unitIndex > 0)?.id !== step.id) throw new ApiError(409, 'wird_step_locked');
+
+    const [plan, membership, student] = await Promise.all([
+      this.prisma.studentPlan.findUniqueOrThrow({
+        where: { id: planId },
+        select: { surahOrder: true, pageRange: true, template: { select: { dailyUnit: true, dailyAyahs: true } } },
+      }),
+      this.prisma.circleMembership.findFirst({ where: { studentId, leftAt: null }, select: { circleId: true } }),
+      this.prisma.user.findUniqueOrThrow({ where: { id: studentId }, select: { fullName: true } }),
+    ]);
+    const { dailyUnit, dailyAyahs } = plan.template;
+    const unit = dailyUnit && buildUnits(dailyUnit, plan.surahOrder, plan.pageRange, dailyAyahs)[unitIndex];
+    if (!unit) throw new ApiError(404, 'no_plan');
+
+    const { surah, fromAyah, toAyah } = unit;
+    const doneOn = riyadhDate();
+    await this.prisma.$transaction([
+      this.prisma.wirdProgress.upsert({ where: key, create: { planId, unitIndex, doneSteps: [step.id] }, update: { doneSteps: { push: step.id } } }),
+      this.prisma.companionRecitation.upsert({
+        where: { studentId_doneOn_surah_fromAyah: { studentId, doneOn, surah, fromAyah } },
+        create: { studentId, circleId: membership?.circleId ?? null, companionName, surah, fromAyah, toAyah, doneOn },
+        update: { companionName, toAyah },
+      }),
+    ]);
+    await this.notifications.notifyTeacherOf(studentId, {
+      type: 'GENERAL',
+      title: `${student.fullName ?? ''} {{سمّع مع رفيق|سمّعت مع رفيقة}}`,
+      body: `${findSurah(surah)?.name ?? surah} · ${fromAyah}-${toAyah}، مع ${companionName}.`,
+      dedupeKey: `companion:${studentId}:${doneOn.toISOString().slice(0, 10)}:${surah}:${fromAyah}`,
     });
   }
 

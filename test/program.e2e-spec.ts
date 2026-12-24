@@ -263,6 +263,31 @@ describe('program', () => {
   });
 
   describe('the session step', () => {
+    it('takes a recitation to a companion only where the teacher allows it, and shows her who heard it', async () => {
+      const room = await classroom();
+      const templateId = await onShortPlan(room.student.id, [108, 112, 113], 'PAUSED');
+      await t.prisma.trackTemplate.update({
+        where: { id: templateId },
+        data: { recitationMode: 'LIVE', wirdSteps: [{ id: 1, kind: 'SESSION', title: 'جلسة', subtitle: '', options: { completion: 'ATTENDED' } }] },
+      });
+      const recite = (name: string) => t.http().post('/v1/me/wird/companion').set(bearer(room.student.accessToken)).send({ name });
+      await recite('سارة').expect(409);
+      const { body } = await room.teacher.client.patch(`/v1/teacher/circle-settings/${room.circleId}`).send({ companion: true }).expect(200);
+      expect(body).toMatchObject({ companion: true, live: true });
+      await recite('  ').expect(400);
+      await completeNow(room.student.accessToken).expect(409);
+      await recite('سارة').expect(204);
+      // A second tap changes nothing.
+      await recite('منى').expect(204);
+      const record = (await room.teacher.client.get(`/v1/teacher/students/${room.student.id}/record`).expect(200)).body as { companions: object[] };
+      expect(record.companions).toMatchObject([{ companionName: 'سارة', title: 'الكوثر · 1-3' }]);
+      const { plan } = (await t.http().get('/v1/me/dashboard').set(bearer(room.student.accessToken)).expect(200)).body as { plan: { lastCompanion: string; steps: { done: boolean; options: object }[] } };
+      expect(plan.lastCompanion).toBe('سارة');
+      expect(plan.steps[0]).toMatchObject({ done: true, options: { companion: true, selfConfirm: false } });
+      expect(await t.prisma.notification.count({ where: { userId: room.teacher.id, title: { contains: 'رفيقة' } } })).toBe(1);
+      await completeNow(room.student.accessToken).expect((response) => expect(response.status).toBeLessThan(300));
+    });
+
     it('counts one class for one portion, and not for the next one the evaluation opened', async () => {
       const room = await classroom();
       const templateId = await onShortPlan(room.student.id, [108, 112, 113], 'PAUSED');

@@ -509,6 +509,7 @@ model User {
   teacherChatsAsTeacher   TeacherChat[]              @relation("TeacherChatTeacher")
   teacherChatMessages     TeacherChatMessage[]       @relation("TeacherChatMessageAuthor")
   sessionExcuses          SessionExcuse[]            @relation("SessionExcuseStudent")
+  companionRecitations    CompanionRecitation[]
   sessionExcusesDecided   SessionExcuse[]            @relation("SessionExcuseDecider")
   planPausesCreated       PlanPause[]                @relation("PlanPauseCreator")
   weekPlansUploaded       WeekPlanImage[]            @relation("WeekPlanUploader")
@@ -658,64 +659,68 @@ model PushDevice {
 
 /// A supervisor's area, such as a region. It groups a supervisor's teachers and circles.
 model Circle {
-  id                String          @id @default(nanoid(32)) @db.VarChar(32)
-  name              String          @db.VarChar(80)
-  capacity          Int             @default(25) @db.SmallInt
+  id                  String          @id @default(nanoid(32)) @db.VarChar(32)
+  name                String          @db.VarChar(80)
+  capacity            Int             @default(25) @db.SmallInt
   /// The track this circle presents. Null means no track is set.
-  trackTemplateId   String?         @map("track_template_id") @db.VarChar(32)
+  trackTemplateId     String?         @map("track_template_id") @db.VarChar(32)
   /// The month this circle was last honored, as YYYY-MM.
-  honoredMonth      String?         @map("honored_month") @db.VarChar(7)
+  honoredMonth        String?         @map("honored_month") @db.VarChar(7)
   /// Where the supervisor placed this circle on the distribution board. Null sorts last, oldest first.
-  position          Int?
+  position            Int?
   /// حلقة إسماع: false leaves the session step out of its students' wird, as a track without recitation does,
   /// and the circle then takes no isma sessions, voice sessions or recordings.
-  hasRecitation     Boolean         @default(true) @map("has_recitation")
+  hasRecitation       Boolean         @default(true) @map("has_recitation")
   /// How its students recite, in place of their track's: LIVE, RECORDING or BOTH, never NONE, which hasRecitation
   /// false gives. Null follows the track. Only a circle with isma reads it.
-  recitationMode    RecitationMode? @map("recitation_mode")
+  recitationMode      RecitationMode? @map("recitation_mode")
   /// The circle's own consolidation days after each surah, in place of its track's. Null follows the track; 0 has none.
-  consolidationDays Int?            @map("consolidation_days") @db.SmallInt
+  consolidationDays   Int?            @map("consolidation_days") @db.SmallInt
   /// The day its students' plans begin, in place of its track's. A student's own date comes before it. Null follows the track.
-  planStartsOn      DateTime?       @map("plan_starts_on") @db.Date
+  planStartsOn        DateTime?       @map("plan_starts_on") @db.Date
   /// «سمّعتُ»: the student may confirm the session step herself. Null follows her track's session step. With true and
   /// neither voice sessions nor recordings (hasRecitation false), the step stays in the wird with this button alone.
-  selfConfirm       Boolean?        @map("self_confirm")
+  selfConfirm         Boolean?        @map("self_confirm")
+  /// «سمّعتُ مع رفيقة»: the student may finish the session step by reciting to a companion, naming her, whether or not
+  /// there is a voice session that day. It keeps the step in the wird of a circle with neither sessions nor recordings.
+  companionRecitation Boolean         @default(false) @map("companion_recitation")
   /// اعتماد السورة: the teacher approves each gate. Off, a gate passes by itself once its conditions are met, with no exam.
-  gateApproval      Boolean         @default(false) @map("gate_approval")
+  gateApproval        Boolean         @default(false) @map("gate_approval")
   /// The teacher waives approval for moving to the next surah: no exam, whatever the administration set, and a
   /// tadabbur lesson counts once the student says she attended. The gate passes by itself once its conditions are met.
-  waiveGateApproval Boolean         @default(false) @map("waive_gate_approval")
+  waiveGateApproval   Boolean         @default(false) @map("waive_gate_approval")
   /// The teacher puts an exam after each surah in her circle, where the administration set none for it.
-  requireExam       Boolean         @default(false) @map("require_exam")
+  requireExam         Boolean         @default(false) @map("require_exam")
   /// Until when, after midnight (HH:MM, Riyadh time), a day's attendance runs in this circle: the wird finished before then
   /// makes her present for the day before, and what is still unrecorded then is an absence.
-  attendanceEndsAt  String          @default("01:00") @map("attendance_ends_at") @db.VarChar(5)
+  attendanceEndsAt    String          @default("01:00") @map("attendance_ends_at") @db.VarChar(5)
   /// RESTRICT: a teacher's circles must be reassigned before the account can be deleted.
-  teacherId         String?         @map("teacher_id") @db.VarChar(32)
-  archivedAt        DateTime?       @map("archived_at") @db.Timestamptz
-  createdAt         DateTime        @default(now()) @map("created_at") @db.Timestamptz
-  updatedAt         DateTime        @updatedAt @map("updated_at") @db.Timestamptz
+  teacherId           String?         @map("teacher_id") @db.VarChar(32)
+  archivedAt          DateTime?       @map("archived_at") @db.Timestamptz
+  createdAt           DateTime        @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt           DateTime        @updatedAt @map("updated_at") @db.Timestamptz
 
-  teacher           User?                 @relation("CircleTeacher", fields: [teacherId], references: [id], onDelete: Restrict)
-  trackTemplate     TrackTemplate?        @relation(fields: [trackTemplateId], references: [id], onDelete: SetNull)
-  stageExams        StageExam[]
-  stageSessions     StageExamSession[]
-  memberships       CircleMembership[]
-  tasks             Task[]
-  sessions          LiveSession[]
-  announcements     Announcement[]
-  evaluations       Evaluation[]
-  certificates      IssuedCertificate[]
-  transfersFrom     TransferRequest[]     @relation("TransferFrom")
-  transfersTo       TransferRequest[]     @relation("TransferTo")
-  trackChanges      TrackChangeRequest[]
-  recordings        RecitationRecording[]
-  weekPlans         WeekPlanImage[]
-  gateExceptions    GateException[]
-  planPauses        PlanPause[]
-  correctionTurns   CorrectionTurn[]
-  correctionCircles CorrectionCircle[]
-  sessionExcuses    SessionExcuse[]
+  teacher              User?                 @relation("CircleTeacher", fields: [teacherId], references: [id], onDelete: Restrict)
+  trackTemplate        TrackTemplate?        @relation(fields: [trackTemplateId], references: [id], onDelete: SetNull)
+  stageExams           StageExam[]
+  stageSessions        StageExamSession[]
+  memberships          CircleMembership[]
+  tasks                Task[]
+  sessions             LiveSession[]
+  announcements        Announcement[]
+  evaluations          Evaluation[]
+  certificates         IssuedCertificate[]
+  transfersFrom        TransferRequest[]     @relation("TransferFrom")
+  transfersTo          TransferRequest[]     @relation("TransferTo")
+  trackChanges         TrackChangeRequest[]
+  recordings           RecitationRecording[]
+  weekPlans            WeekPlanImage[]
+  gateExceptions       GateException[]
+  planPauses           PlanPause[]
+  correctionTurns      CorrectionTurn[]
+  correctionCircles    CorrectionCircle[]
+  sessionExcuses       SessionExcuse[]
+  companionRecitations CompanionRecitation[]
 
   @@index([teacherId])
   @@map("circles")
@@ -723,15 +728,15 @@ model Circle {
 
 /// Keeps history. The current circle is the row where leftAt is null.
 model CircleMembership {
-  id        String    @id @default(nanoid(32)) @db.VarChar(32)
-  studentId String    @map("student_id") @db.VarChar(32)
-  circleId  String    @map("circle_id") @db.VarChar(32)
-  joinedAt  DateTime  @default(now()) @map("joined_at") @db.Timestamptz
-  leftAt    DateTime? @map("left_at") @db.Timestamptz
+  id            String    @id @default(nanoid(32)) @db.VarChar(32)
+  studentId     String    @map("student_id") @db.VarChar(32)
+  circleId      String    @map("circle_id") @db.VarChar(32)
+  joinedAt      DateTime  @default(now()) @map("joined_at") @db.Timestamptz
+  leftAt        DateTime? @map("left_at") @db.Timestamptz
   /// Where the supervisor placed this student in the circle. Null sorts last, earliest joined first.
-  position  Int?
+  position      Int?
   /// The teacher opened recorded recitation for this student alone, beside however the circle recites.
-  recordingOpen Boolean @default(false) @map("recording_open")
+  recordingOpen Boolean   @default(false) @map("recording_open")
 
   student User   @relation(fields: [studentId], references: [id], onDelete: Cascade)
   circle  Circle @relation(fields: [circleId], references: [id], onDelete: Cascade)
@@ -958,6 +963,25 @@ model SessionExcuse {
   @@unique([studentId, day])
   @@index([circleId, status])
   @@map("session_excuses")
+}
+
+/// A portion the student recited to a companion in place of her teacher, on her own word. It carries no score.
+model CompanionRecitation {
+  id            String   @id @default(nanoid(32)) @db.VarChar(32)
+  studentId     String   @map("student_id") @db.VarChar(32)
+  circleId      String?  @map("circle_id") @db.VarChar(32)
+  companionName String   @map("companion_name") @db.VarChar(60)
+  surah         Int      @db.SmallInt
+  fromAyah      Int      @map("from_ayah") @db.SmallInt
+  toAyah        Int      @map("to_ayah") @db.SmallInt
+  doneOn        DateTime @map("done_on") @db.Date
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  student User    @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  circle  Circle? @relation(fields: [circleId], references: [id], onDelete: SetNull)
+
+  @@unique([studentId, doneOn, surah, fromAyah])
+  @@map("companion_recitations")
 }
 
 /// One student's place in an isma session's queue. The queue is taken from the circle when the session starts.

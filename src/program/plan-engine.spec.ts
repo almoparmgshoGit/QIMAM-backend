@@ -456,6 +456,14 @@ describe('the wird steps', () => {
     expect(session(wirdConfigOf(template, { hasRecitation: false, recitationMode: null, selfConfirm: null }))).toBeUndefined();
   });
 
+  it('keeps the session step for a companion alone, without letting her tick it as «سمّعتُ»', () => {
+    const template = { wirdSteps: null, recitationMode: 'LIVE' as const, repeatTarget: 3, reviewTarget: 2, listenTarget: 2 };
+    const config = wirdConfigOf(template, { hasRecitation: false, recitationMode: null, selfConfirm: false, companionRecitation: true });
+    const step = config.steps.find(({ kind }) => kind === 'SESSION');
+    expect(config.companion).toBe(true);
+    expect(canSelfMark(step!)).toBe(false);
+  });
+
   it("takes a circle's own recitation in place of its track's", () => {
     const template = { wirdSteps: null, recitationMode: 'LIVE' as const, repeatTarget: 3, reviewTarget: 2, listenTarget: 2 };
     const recordingsOnly = wirdConfigOf(template, { hasRecitation: true, recitationMode: 'RECORDING' });
