@@ -534,7 +534,7 @@ export class StudentProgramService {
         google: google.enabled && google.webClientId ? { webClientId: google.webClientId, iosClientId: google.iosClientId } : null,
         apple: apple.enabled ? { servicesId: apple.servicesId } : null,
       },
-      /** The WhatsApp chats of support and contact, beside «contact support». */
+      /** The WhatsApp and Telegram chats of support and contact, beside «contact support». */
       contact,
       /** The circle times the sign-up form offers. With none, it doesn't ask. */
       circleTimes,

@@ -217,21 +217,30 @@ const GROUP_HOSTS: Record<'WHATSAPP' | 'TELEGRAM', readonly string[]> = {
   TELEGRAM: ['t.me', 'telegram.me'],
 };
 
-const isWhatsappLink = (value: string): boolean =>
-  URL.canParse(value) &&
-  new URL(value).protocol === 'https:' &&
-  [...GROUP_HOSTS.WHATSAPP, 'api.whatsapp.com'].includes(new URL(value).hostname.toLowerCase().replace(/^www\./, ''));
+/** An address on the web, without a sign-in part, which is what an email address typed here turns into. */
+const isWebLink = (value: string): boolean => {
+  if (!URL.canParse(value)) return false;
+  const { protocol, hostname, username } = new URL(value);
+  return protocol === 'https:' && hostname.includes('.') && !username;
+};
 
-/** A WhatsApp link, kept as it is, or a number, stored in international form (+9665…). */
-const whatsappTarget = z.union([z.string().trim().max(300).refine(isWhatsappLink, 'not a WhatsApp link'), phoneField]);
+/**
+ * Where a contact button leads: any link, kept as it is; a Telegram username (@name), stored as its link; or a
+ * WhatsApp number, stored in international form (+9665…).
+ */
+const contactTarget = z.union([
+  z.string().trim().max(300).refine(isWebLink, 'not a link'),
+  z.string().trim().regex(/^@[a-z]\w{3,31}$/i).transform((value) => `https://t.me/${value.slice(1)}`),
+  phoneField,
+]);
 
 const contactMethodsList = z
-  .array(z.strictObject({ id: z.string().trim().min(1).max(40), title: z.string().trim().min(1).max(60), value: whatsappTarget }))
+  .array(z.strictObject({ id: z.string().trim().min(1).max(40), title: z.string().trim().min(1).max(60), value: contactTarget }))
   .max(20);
 
 /**
  * The technical support and contact chats shown beside «contact support» to everyone, signed in or not. All of them
- * are on WhatsApp, each under the name the administration gave it, in this order.
+ * open WhatsApp, Telegram or any other link, each under the name the administration gave it, in this order.
  */
 export const contactMethodsSettingsSchema = z.strictObject({ items: contactMethodsList });
 
@@ -432,7 +441,7 @@ export class SettingsService {
     return items.filter(({ open }) => open).map(({ id, name, from, to }) => ({ id, name, from, to }));
   }
 
-  /** The WhatsApp chats of support and contact. Until a list is saved, the one number set before it existed. */
+  /** The WhatsApp and Telegram chats of support and contact. Until a list is saved, the one number set before it existed. */
   async contactMethods() {
     const { items } = await this.get('contactMethods');
     if (items) return items;

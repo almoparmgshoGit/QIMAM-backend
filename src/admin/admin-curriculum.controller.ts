@@ -387,7 +387,7 @@ export class AdminCurriculumController {
     await this.admin.saveCircleTimes(staff, body);
   }
 
-  /** The WhatsApp chats of support and contact, shown beside «contact support» in the app, the website and the dashboard. */
+  /** The WhatsApp and Telegram chats of support and contact, shown beside «contact support» in the app, the website and the dashboard. */
   @Put('settings/contact-methods')
   @Permissions('settings.manage')
   @HttpCode(204)

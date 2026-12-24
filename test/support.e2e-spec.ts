@@ -297,12 +297,15 @@ describe('support conversations', () => {
     await save([{ ...asr, from: '25:00', open: true }]).expect(400);
   });
 
-  it('shows the WhatsApp support and contact chats, set from the dashboard, to everyone', async () => {
+  it('shows the WhatsApp and Telegram support and contact chats, set from the dashboard, to everyone', async () => {
     const save = (items: object[]) => admin.put('/v1/admin/settings/contact-methods').send({ items });
     const link = 'https://wa.me/message/ABC123';
     await save([
       { id: 'a', title: 'الدعم الفني', value: link },
       { id: 'b', title: 'التواصل', value: '0503334444' },
+      { id: 'c', title: 'تليجرام', value: '@track_lead' },
+      { id: 'd', title: 'قناة', value: 'https://t.me/+AbC123' },
+      { id: 'e', title: 'إنستجرام', value: 'https://www.instagram.com/example' },
     ]).expect(204);
     const contact = {
       phone: null,
@@ -311,10 +314,13 @@ describe('support conversations', () => {
       methods: [
         { id: 'a', title: 'الدعم الفني', value: link, url: link },
         { id: 'b', title: 'التواصل', value: '+966503334444', url: 'https://wa.me/966503334444' },
+        { id: 'c', title: 'تليجرام', value: 'https://t.me/track_lead', url: 'https://t.me/track_lead' },
+        { id: 'd', title: 'قناة', value: 'https://t.me/+AbC123', url: 'https://t.me/+AbC123' },
+        { id: 'e', title: 'إنستجرام', value: 'https://www.instagram.com/example', url: 'https://www.instagram.com/example' },
       ],
     };
     expect((await t.http().get('/v1/app-config').expect(200)).body).toMatchObject({ contact });
-    for (const value of ['https://example.com/chat', 'http://wa.me/966503334444', 'javascript:alert(1)', '12']) {
+    for (const value of ['http://wa.me/966503334444', 'javascript:alert(1)', '12', 'support@example.com', '@ab']) {
       await save([{ id: 'a', title: 'الدعم الفني', value }]).expect(400);
     }
   });
