@@ -7,6 +7,9 @@ export const supportNewKey = (ticketId: string) => `support-new:${ticketId}`;
 
 export const isSupportKey = (key: string | null | undefined): key is string => Boolean(key?.startsWith('support-'));
 
+/** For those who answer support, not the person who asked. */
+export const isNewSupportKey = (key: string | null | undefined): boolean => Boolean(key?.startsWith('support-new:'));
+
 /** The conversation a support notification is about, or null for any other notification. */
 export const supportTicketOf = (key: string | null | undefined): string | null => (isSupportKey(key) ? (key.split(':')[1] ?? null) : null);
 

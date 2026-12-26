@@ -1,5 +1,5 @@
 import type { Role } from '../generated/prisma/enums.js';
-import { isSupportKey, supportTicketOf, teacherChatOf } from './support-keys.js';
+import { isNewSupportKey, isSupportKey, supportTicketOf, teacherChatOf } from './support-keys.js';
 
 /** A dashboard page a notice is about, under the role's own path. */
 export type StaffPage = 'tasks' | 'attendance' | 'approvals' | 'certificates' | 'stage-exams' | 'support' | 'messages';
@@ -30,5 +30,7 @@ export function staffUrlOf(role: Exclude<Role, 'STUDENT'>, key: string | null | 
   const page = staffPageOf(key);
   if (!page) return BASE_PATH[role];
   const ticketId = page === 'support' ? supportTicketOf(key) : null;
-  return `${BASE_PATH[role]}/${page}${ticketId ? `?ticket=${encodeURIComponent(ticketId)}` : ''}`;
+  // A supervisor who answers support through her rank does it in the administration's dashboard.
+  const basePath = isNewSupportKey(key) ? BASE_PATH.ADMIN : BASE_PATH[role];
+  return `${basePath}/${page}${ticketId ? `?ticket=${encodeURIComponent(ticketId)}` : ''}`;
 }

@@ -4,7 +4,7 @@ import { ConfigService } from '@nestjs/config';
 import { decodeProtectedHeader, type JWTPayload, jwtVerify, SignJWT } from 'jose';
 import { ApiError } from '../common/api-error.js';
 import { randomId } from '../common/ids.js';
-import type { TokenAudience } from '../generated/prisma/enums.js';
+import type { Role, TokenAudience } from '../generated/prisma/enums.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 
 const ALGORITHM = 'ES256';
@@ -61,6 +61,13 @@ export interface ImpersonationClaims {
   familyId: string;
 }
 
+/** A live dashboard session. */
+export interface DashboardSession {
+  userId: string;
+  /** For a supervisor with a rank: the role she chose, or null while she has yet to. */
+  actingRole: Role | null;
+}
+
 export interface TokenPair {
   accessToken: string;
   refreshToken: string;
@@ -97,11 +104,12 @@ export class TokensService {
    * A dashboard access token names its session, so ending the session ends the token at once: a password reset,
    * a role change or signing out leaves nothing usable for the rest of its 15 minutes.
    */
-  async verifyDashboardAccessToken(token: string): Promise<string> {
+  async verifyDashboardAccessToken(token: string): Promise<DashboardSession> {
     const payload = await this.verifyPayload(token, JWT_AUDIENCE.DASHBOARD, ACCESS_TOKEN_TYPE, 'invalid_token');
     const userId = payload.sub as string;
-    if (typeof payload.fam !== 'string' || !(await this.isFamilyLive(payload.fam, userId))) throw new ApiError(401, 'invalid_token');
-    return userId;
+    const session = typeof payload.fam === 'string' ? await this.liveSession(payload.fam, userId) : null;
+    if (!session) throw new ApiError(401, 'invalid_token');
+    return session;
   }
 
   /** Proof that the holder received a code on this number. It has its own audience and type, so it opens nothing else. */
@@ -206,17 +214,21 @@ export class TokensService {
     return { userId: current.userId, familyId: current.familyId };
   }
 
-  /** Whether the session has not been signed out, revoked or expired. */
-  async isFamilyLive(familyId: string, userId: string): Promise<boolean> {
-    const live = await this.prisma.refreshToken.findFirst({
+  /** The session, or null once it is signed out, revoked or expired. */
+  async liveSession(familyId: string, userId: string): Promise<DashboardSession | null> {
+    return this.prisma.refreshToken.findFirst({
       where: { familyId, userId, audience: 'DASHBOARD', revokedAt: null, replacedById: null, expiresAt: { gt: new Date() } },
-      select: { id: true },
+      select: { userId: true, actingRole: true },
     });
-    return live !== null;
+  }
+
+  /** Keeps the role chosen for a session, until it ends or she chooses again. */
+  async setActingRole(familyId: string, userId: string, actingRole: Role): Promise<void> {
+    await this.prisma.refreshToken.updateMany({ where: { familyId, userId, audience: 'DASHBOARD', revokedAt: null }, data: { actingRole } });
   }
 
   /** Starts a new token family, one per signed-in device. */
-  async issuePair(userId: string, audience: TokenAudience = 'MOBILE'): Promise<TokenPair> {
+  async issuePair(userId: string, audience: TokenAudience = 'MOBILE', actingRole: Role | null = null): Promise<TokenPair> {
     const refreshToken = randomBytes(32).toString('base64url');
     const familyId = randomId();
     await this.prisma.refreshToken.create({
@@ -224,6 +236,7 @@ export class TokensService {
         userId,
         familyId,
         audience,
+        actingRole,
         tokenHash: hashToken(refreshToken),
         expiresAt: new Date(Date.now() + REFRESH_TOKEN_MS[audience]),
       },
@@ -255,6 +268,7 @@ export class TokensService {
           userId: current.userId,
           familyId: current.familyId,
           audience,
+          actingRole: current.actingRole,
           tokenHash: hashToken(nextToken),
           expiresAt: audience === 'DASHBOARD' ? current.expiresAt : new Date(Date.now() + REFRESH_TOKEN_MS[audience]),
         },

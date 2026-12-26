@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ACTING_ROLES } from './staff.decorators.js';
 
 export const passwordSchema = z.string().min(12).max(128);
 const jwtToken = z.string().max(1024);
@@ -9,6 +10,9 @@ export const staffLoginSchema = z.strictObject({
   password: z.string().min(1).max(128),
 });
 export type StaffLoginDto = z.infer<typeof staffLoginSchema>;
+
+export const chooseRoleSchema = z.strictObject({ role: z.enum(ACTING_ROLES) });
+export type ChooseRoleDto = z.infer<typeof chooseRoleSchema>;
 
 export const impersonationTicketSchema = z.strictObject({ ticket: jwtToken });
 export type ImpersonationTicketDto = z.infer<typeof impersonationTicketSchema>;

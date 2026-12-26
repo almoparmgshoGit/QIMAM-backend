@@ -33,7 +33,7 @@ export const createStaffSchema = z
     supervisorId: idSchema.optional(),
     /** A free circle for a new teacher to take. */
     circleId: idSchema.optional(),
-    /** An employee's rank. */
+    /** An employee's rank, or one that lets a supervisor work in the administration too. */
     rankId: idSchema.optional(),
     /** A correction teacher's tracks. Any at all make her one, and open غرفة تصحيح التلاوة to her. */
     correctionTrackIds: correctionTracks.optional(),
@@ -41,8 +41,8 @@ export const createStaffSchema = z
     password: passwordSchema.optional(),
   })
   .refine((value) => !value.supervisorId || value.role === 'TEACHER', { message: 'only a teacher has a supervisor', path: ['supervisorId'] })
-  .refine((value) => (value.role === 'EMPLOYEE') === (value.rankId !== undefined), {
-    message: 'an employee needs a rank, and no one else has one',
+  .refine((value) => (value.rankId === undefined ? value.role !== 'EMPLOYEE' : value.role === 'EMPLOYEE' || value.role === 'SUPERVISOR'), {
+    message: 'an employee needs a rank, and only a supervisor may have one besides',
     path: ['rankId'],
   })
   .refine((value) => Boolean(value.email ?? value.phone), { message: 'an email or a phone number is required', path: ['email'] })
@@ -67,8 +67,8 @@ export const updateStaffSchema = z
     role: z.enum(['TEACHER', 'SUPERVISOR']).optional(),
     section: section.optional(),
     status: accountStatus.optional(),
-    /** An employee's rank. Only an administrator changes it. */
-    rankId: idSchema.optional(),
+    /** An employee's or a supervisor's rank. Only an administrator changes it. Null takes a supervisor's away. */
+    rankId: idSchema.nullable().optional(),
     /** A teacher's correction tracks, all of them. Empty makes her no longer a correction teacher. */
     correctionTrackIds: correctionTracks.optional(),
   })

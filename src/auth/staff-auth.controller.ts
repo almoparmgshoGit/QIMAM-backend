@@ -8,6 +8,8 @@ import { clearStaffCookies, setStaffCookies, STAFF_REFRESH_COOKIE } from './staf
 import {
   type ChangePasswordDto,
   changePasswordSchema,
+  type ChooseRoleDto,
+  chooseRoleSchema,
   type ForgotPasswordDto,
   forgotPasswordSchema,
   type ImpersonationTicketDto,
@@ -18,7 +20,7 @@ import {
   staffLoginSchema,
 } from './staff-auth.schemas.js';
 import { StaffAuthService } from './staff-auth.service.js';
-import { CurrentStaff, Dashboard, Roles, type StaffActor } from './staff.decorators.js';
+import { BeforeRoleChoice, CurrentStaff, Dashboard, Roles, type StaffActor } from './staff.decorators.js';
 import { REFRESH_TOKEN_PATTERN, TokensService } from './tokens.service.js';
 
 const MINUTE_MS = 60_000;
@@ -98,7 +100,7 @@ export class StaffAuthController {
   ) {
     // The password is the account owner's own, so an admin inside the account can't change it.
     if (staff.impersonatorId) throw new ApiError(403, 'forbidden');
-    setStaffCookies(response, await this.auth.changePassword(staff.id, body));
+    setStaffCookies(response, await this.auth.changePassword(staff, body));
   }
 
   /**
@@ -122,10 +124,24 @@ export class StaffAuthController {
     return this.auth.redeemImpersonation(body.ticket);
   }
 
+  /**
+   * For a supervisor who also holds an administration rank: which of the two this session works as. Asked after each
+   * sign-in. Under this path so the refresh cookie, which names the session, comes with it.
+   */
+  @Roles('SUPERVISOR', 'ADMIN', 'EMPLOYEE')
+  @BeforeRoleChoice()
+  @Throttle({ default: { limit: 30, ttl: MINUTE_MS } })
+  @Post('role')
+  @HttpCode(204)
+  async chooseRole(@CurrentStaff() staff: StaffActor, @Body({ schema: chooseRoleSchema }) body: ChooseRoleDto, @Req() request: Request) {
+    await this.auth.chooseRole(staff, body.role, readRefreshCookie(request));
+  }
+
   @Roles('TEACHER', 'SUPERVISOR', 'ADMIN', 'EMPLOYEE')
+  @BeforeRoleChoice()
   @Get('me')
   async me(@CurrentStaff() staff: StaffActor) {
-    const profile = await this.auth.profile(staff.id);
+    const profile = await this.auth.profile(staff);
     return { ...profile, impersonatedBy: staff.impersonatorId ? await this.auth.impersonator(staff.impersonatorId) : null };
   }
 }

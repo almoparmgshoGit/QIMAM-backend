@@ -6,7 +6,18 @@ import type { AuthenticatedRequest } from './current-user.decorator.js';
 import { IS_PUBLIC_KEY } from './public.decorator.js';
 import { STAFF_ACCESS_COOKIE } from './staff-cookies.js';
 import { ANY_EMPLOYEE, type Permission, PERMISSION_KEYS, PERMISSIONS } from './permissions.js';
-import { actsAsAdmin, ADMIN_LEVEL_SELECT, PERMISSIONS_KEY, ROLES_KEY, type StaffRole } from './staff.decorators.js';
+import {
+  type ActingRole,
+  actsAsAdmin,
+  actsAsAdminIn,
+  ADMIN_LEVEL_SELECT,
+  BEFORE_ROLE_CHOICE_KEY,
+  holdsTwoRoles,
+  PERMISSIONS_KEY,
+  roleInSession,
+  ROLES_KEY,
+  type StaffRole,
+} from './staff.decorators.js';
 import { TokensService } from './tokens.service.js';
 
 const BEARER = /^Bearer ([A-Za-z0-9_.-]+)$/;
@@ -36,7 +47,8 @@ export class AccessTokenGuard implements CanActivate {
     const roles = this.reflector.getAllAndOverride<StaffRole[] | undefined>(ROLES_KEY, targets);
     if (roles) {
       const permissions = this.reflector.getAllAndOverride<RoutePermission[] | undefined>(PERMISSIONS_KEY, targets) ?? [];
-      await this.authorizeStaff(request, roles, permissions);
+      const beforeChoice = this.reflector.getAllAndOverride<boolean | undefined>(BEFORE_ROLE_CHOICE_KEY, targets) ?? false;
+      await this.authorizeStaff(request, roles, permissions, beforeChoice);
     } else {
       await this.authorizeStudent(request);
     }
@@ -55,7 +67,12 @@ export class AccessTokenGuard implements CanActivate {
     request.userId = userId;
   }
 
-  private async authorizeStaff(request: AuthenticatedRequest, roles: StaffRole[], routePermissions: RoutePermission[]): Promise<void> {
+  private async authorizeStaff(
+    request: AuthenticatedRequest,
+    roles: StaffRole[],
+    routePermissions: RoutePermission[],
+    beforeChoice: boolean,
+  ): Promise<void> {
     // Only an admin's window opened on another account sends a bearer header to the dashboard routes.
     const bearer = BEARER.exec(request.headers.authorization ?? '')?.[1];
     if (bearer) {
@@ -67,10 +84,10 @@ export class AccessTokenGuard implements CanActivate {
     if (!token) throw new ApiError(401, 'invalid_token');
 
     // Also checks the session is live, so a reset, a role change or signing out ends it at once.
-    const userId = await this.tokens.verifyDashboardAccessToken(token);
+    const session = await this.tokens.verifyDashboardAccessToken(token);
     // The role comes from the database, so a change takes effect at once and no token can claim more.
     const user = await this.prisma.user.findUnique({
-      where: { id: userId },
+      where: { id: session.userId },
       select: {
         id: true,
         role: true,
@@ -80,21 +97,30 @@ export class AccessTokenGuard implements CanActivate {
     });
     if (user?.status !== 'ACTIVE' || user.role === 'STUDENT') throw new ApiError(401, 'invalid_token');
 
+    // A supervisor with a rank works as the one role she chose for this session, with nothing of the other's.
+    const role = roleInSession(user, session.actingRole) as StaffRole | null;
+    const choice = holdsTwoRoles(user) ? { actingRole: role as ActingRole | null } : {};
+    if (role === null) {
+      if (!beforeChoice) throw new ApiError(403, 'role_choice_required');
+      request.staff = { id: user.id, role: 'SUPERVISOR', permissions: [], ...choice };
+      return;
+    }
+
     // A rank with full access makes its employee an administrator for this request, so every route and check
     // treats them as one. Read on every request, so taking it away takes effect at once.
-    if (user.role === 'EMPLOYEE' && actsAsAdmin(user)) {
+    if (role === 'EMPLOYEE' && actsAsAdmin({ ...user, role })) {
       if (!roles.includes('ADMIN')) throw new ApiError(403, 'forbidden');
-      request.staff = { id: user.id, role: 'ADMIN', permissions: [...PERMISSION_KEYS] };
+      request.staff = { id: user.id, role: 'ADMIN', permissions: [...PERMISSION_KEYS], ...choice };
       return;
     }
 
     // Read with the user on every request, so a change to a rank takes effect at once.
-    const granted = user.role === 'EMPLOYEE' ? grantedPermissions(user.rank?.permissions ?? []) : [];
-    if (!roles.includes(user.role) && !(user.role === 'EMPLOYEE' && employeeMayPass(granted, routePermissions))) {
+    const granted = role === 'EMPLOYEE' ? grantedPermissions(user.rank?.permissions ?? []) : [];
+    if (!roles.includes(role) && !(role === 'EMPLOYEE' && employeeMayPass(granted, routePermissions))) {
       throw new ApiError(403, 'forbidden');
     }
 
-    request.staff = { id: user.id, role: user.role, permissions: granted };
+    request.staff = { id: user.id, role, permissions: granted, ...choice };
   }
 
   /**
@@ -103,12 +129,12 @@ export class AccessTokenGuard implements CanActivate {
    */
   private async authorizeImpersonation(request: AuthenticatedRequest, roles: StaffRole[], token: string): Promise<void> {
     const claims = await this.tokens.verifyImpersonationToken(token);
-    const [user, actor, sessionLive] = await Promise.all([
+    const [user, actor, session] = await Promise.all([
       this.prisma.user.findUnique({ where: { id: claims.userId }, select: { id: true, role: true, status: true } }),
       this.prisma.user.findUnique({ where: { id: claims.actorId }, select: ADMIN_LEVEL_SELECT }),
-      this.tokens.isFamilyLive(claims.familyId, claims.actorId),
+      this.tokens.liveSession(claims.familyId, claims.actorId),
     ]);
-    if (actor?.status !== 'ACTIVE' || !actsAsAdmin(actor) || !sessionLive) {
+    if (actor?.status !== 'ACTIVE' || !session || !actsAsAdminIn(actor, session)) {
       throw new ApiError(401, 'invalid_token');
     }
     if (user?.status !== 'ACTIVE' || (user.role !== 'TEACHER' && user.role !== 'SUPERVISOR')) {

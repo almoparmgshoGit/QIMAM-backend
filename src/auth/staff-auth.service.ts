@@ -11,7 +11,7 @@ import { PasswordService } from './password.service.js';
 import { PERMISSION_KEYS, PERMISSIONS } from './permissions.js';
 import { StaffMailer } from './staff-mailer.js';
 import type { ChangePasswordDto, SetPasswordDto, StaffLoginDto } from './staff-auth.schemas.js';
-import { actsAsAdmin, ADMIN_LEVEL_SELECT, type StaffActor } from './staff.decorators.js';
+import { type ActingRole, actsAsAdminIn, ADMIN_LEVEL_SELECT, type StaffActor } from './staff.decorators.js';
 import { IMPERSONATION_TICKET_SECONDS, IMPERSONATION_TOKEN_SECONDS, type TokenPair, TokensService } from './tokens.service.js';
 
 const MAX_FAILURES = 5;
@@ -159,13 +159,13 @@ export class StaffAuthService {
   /** Run in the private window: spends the link and starts the session, checking both accounts again. */
   async redeemImpersonation(ticket: string) {
     const claims = await this.tokens.redeemImpersonationTicket(ticket);
-    const [target, admin, sessionLive] = await Promise.all([
+    const [target, admin, session] = await Promise.all([
       this.prisma.user.findUnique({ where: { id: claims.userId }, select: { role: true, status: true } }),
       this.prisma.user.findUnique({ where: { id: claims.actorId }, select: ADMIN_LEVEL_SELECT }),
-      this.tokens.isFamilyLive(claims.familyId, claims.actorId),
+      this.tokens.liveSession(claims.familyId, claims.actorId),
     ]);
     const targetFits = target?.status === 'ACTIVE' && (target.role === 'TEACHER' || target.role === 'SUPERVISOR');
-    if (!targetFits || admin?.status !== 'ACTIVE' || !actsAsAdmin(admin) || !sessionLive) throw new ApiError(401, 'invalid_ticket');
+    if (!targetFits || admin?.status !== 'ACTIVE' || !session || !actsAsAdminIn(admin, session)) throw new ApiError(401, 'invalid_ticket');
 
     const token = await this.tokens.issueImpersonationToken(claims);
     return { token, expiresAt: new Date(Date.now() + IMPERSONATION_TOKEN_SECONDS * 1000).toISOString() };
@@ -177,7 +177,17 @@ export class StaffAuthService {
     return admin ? { id: admin.id, name: admin.fullName } : null;
   }
 
-  async changePassword(userId: string, { currentPassword, newPassword }: ChangePasswordDto): Promise<TokenPair> {
+  /** Only a supervisor with a rank has a choice. Her session then works as that role alone. */
+  async chooseRole(staff: StaffActor, role: ActingRole, refreshToken: string | undefined): Promise<void> {
+    // Undefined for an account with one role, and in a window an admin opened on hers, which is always the supervisor's.
+    if (staff.actingRole === undefined) throw new ApiError(403, 'forbidden');
+    const session = refreshToken ? await this.tokens.liveFamilyOf(refreshToken) : null;
+    if (session?.userId !== staff.id) throw new ApiError(401, 'invalid_token');
+    await this.tokens.setActingRole(session.familyId, staff.id, role);
+    await this.auditLog.record({ ...staff, role }, 'staff.role_chosen', { type: 'user', id: staff.id });
+  }
+
+  async changePassword({ id: userId, actingRole }: StaffActor, { currentPassword, newPassword }: ChangePasswordDto): Promise<TokenPair> {
     const user = await this.prisma.user.findUniqueOrThrow({ where: { id: userId }, include: { staffCredential: true } });
     const credential = user.staffCredential;
     if (!(await this.passwords.verify(credential?.passwordHash, currentPassword)) || !credential?.passwordHash) {
@@ -193,10 +203,10 @@ export class StaffAuthService {
     // Every other device signs out. This one gets a new session.
     await this.tokens.revokeAllForUser(userId);
     await this.audit(userId, 'staff.password_changed');
-    return this.tokens.issuePair(userId, 'DASHBOARD');
+    return this.tokens.issuePair(userId, 'DASHBOARD', actingRole ?? null);
   }
 
-  async profile(userId: string) {
+  async profile({ id: userId, actingRole }: StaffActor) {
     const user = await this.prisma.user.findUniqueOrThrow({
       where: { id: userId },
       select: {
@@ -211,11 +221,16 @@ export class StaffAuthService {
         rank: { select: { id: true, name: true, permissions: true, fullAccess: true } },
       },
     });
+    // The rank opens nothing while she works as a supervisor.
+    const rank = user.role === 'EMPLOYEE' || actingRole === 'EMPLOYEE' ? user.rank : null;
     return {
       id: user.id,
       name: user.fullName,
       email: user.email,
-      role: user.role,
+      // For a supervisor with a rank, the role she chose for this session.
+      role: actingRole ?? user.role,
+      /** Only for a supervisor with a rank. `chosen` is null until she picks a role, and nothing else opens before. */
+      roleChoice: actingRole !== undefined && user.rank ? { chosen: actingRole, rankName: user.rank.name } : null,
       section: user.section,
       // A teacher's supervisor. Null for everyone else.
       supervisor: user.supervisor && { id: user.supervisor.id, name: user.supervisor.fullName },
@@ -223,12 +238,12 @@ export class StaffAuthService {
       // A correction teacher's tracks, which open غرفة تصحيح التلاوة to her. Empty for everyone else.
       correctionTracks: user.correctionTracks.map(({ trackTemplate }) => trackTemplate),
       // The dashboard shows an employee only the sections their rank opens. The API checks each request itself.
-      rank: user.rank
+      rank: rank
         ? {
-            id: user.rank.id,
-            name: user.rank.name,
-            fullAccess: user.rank.fullAccess,
-            permissions: user.rank.fullAccess ? [...PERMISSION_KEYS] : user.rank.permissions.filter((key) => Object.hasOwn(PERMISSIONS, key)),
+            id: rank.id,
+            name: rank.name,
+            fullAccess: rank.fullAccess,
+            permissions: rank.fullAccess ? [...PERMISSION_KEYS] : rank.permissions.filter((key) => Object.hasOwn(PERMISSIONS, key)),
           }
         : null,
     };

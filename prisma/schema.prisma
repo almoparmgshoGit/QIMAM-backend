@@ -427,7 +427,8 @@ model User {
   language           Language            @default(AR)
   /// The supervisor a teacher is assigned to. She sees this teacher, her circles and their students.
   supervisorId       String?             @map("supervisor_id") @db.VarChar(32)
-  /// An employee's rank, which says what they may do. Every employee has one, and no one else does.
+  /// An administration rank, which says what its holder may do there. Every employee has one. A supervisor may have
+  /// one too: she then chooses at each sign-in whether she works as a supervisor or in the administration.
   rankId             String?             @map("rank_id") @db.VarChar(32)
   section            StudentSection      @default(WOMEN)
   /// The track a student is on. trackId stays as the app's short name for the original tracks.
@@ -614,6 +615,9 @@ model RefreshToken {
   tokenHash    String        @unique @map("token_hash")
   audience     TokenAudience
   replacedById String?       @unique @map("replaced_by_id") @db.VarChar(32)
+  /// For a supervisor with a rank: which of her two roles this session works as. Null until she chooses, and for
+  /// everyone else.
+  actingRole   Role?         @map("acting_role")
   expiresAt    DateTime      @map("expires_at") @db.Timestamptz
   revokedAt    DateTime?     @map("revoked_at") @db.Timestamptz
   createdAt    DateTime      @default(now()) @map("created_at") @db.Timestamptz

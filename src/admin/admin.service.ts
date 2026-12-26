@@ -140,7 +140,7 @@ export class AdminService {
    */
   async createStaff(admin: StaffActor, { password, correctionTrackIds, ...dto }: CreateStaffDto) {
     // Only an administrator makes administration accounts, so no employee can make one above their own rank.
-    if (admin.role !== 'ADMIN' && isAdministrationRole(dto.role)) throw new ApiError(403, 'forbidden');
+    if (admin.role !== 'ADMIN' && (isAdministrationRole(dto.role) || dto.rankId)) throw new ApiError(403, 'forbidden');
     if (dto.rankId) await this.assertRank(dto.rankId);
     if (dto.supervisorId) await this.assertSupervisor(dto.supervisorId, dto.section);
     if (correctionTrackIds?.length) await this.assertTracks(correctionTrackIds);
@@ -197,7 +197,7 @@ export class AdminService {
 
   async updateStaff(admin: StaffActor, staffId: string, { correctionTrackIds, ...dto }: UpdateStaffDto) {
     // Stops an administrator from locking out the last way in by accident.
-    if (staffId === admin.id && (dto.status || dto.role || dto.rankId)) throw new ApiError(409, 'cannot_change_own_account');
+    if (staffId === admin.id && (dto.status || dto.role || dto.rankId !== undefined)) throw new ApiError(409, 'cannot_change_own_account');
     const staff = await this.staffOrThrow(staffId, admin);
     const roleChanged = dto.role !== undefined && dto.role !== staff.role;
 
@@ -209,8 +209,11 @@ export class AdminService {
       }
     }
     if (dto.rankId !== undefined) {
-      if (staff.role !== 'EMPLOYEE') throw new ApiError(400, 'only_employees_have_rank');
-      await this.assertRank(dto.rankId);
+      if (admin.role !== 'ADMIN') throw new ApiError(403, 'forbidden');
+      const isEmployee = staff.role === 'EMPLOYEE';
+      // An employee always has one. A supervisor may have one, to work in the administration too.
+      if (dto.rankId ? !isEmployee && (dto.role ?? staff.role) !== 'SUPERVISOR' : isEmployee) throw new ApiError(400, 'only_employees_have_rank');
+      if (dto.rankId) await this.assertRank(dto.rankId);
     }
     if (roleChanged) {
       if (isAdministrationRole(staff.role)) throw new ApiError(409, 'admin_role_fixed');
@@ -243,9 +246,15 @@ export class AdminService {
     // A teacher who moves to the other section leaves her supervisor, who serves the section she left.
     const leavesSupervisor = staff.role === 'TEACHER' && staff.supervisorId !== null && dto.section !== undefined && dto.section !== staff.section;
 
+    // A supervisor who becomes a teacher leaves the administration.
+    const rankId = roleChanged && dto.role === 'TEACHER' ? null : dto.rankId;
+    const rankChanged = rankId !== undefined && rankId !== staff.rankId;
+    // Gaining or losing the second role, not moving between ranks.
+    const secondRoleChanged = staff.role !== 'EMPLOYEE' && rankChanged && (rankId === null || staff.rankId === null);
+
     try {
       // A supervisor has no supervisor of her own.
-      const data = (roleChanged && dto.role === 'SUPERVISOR') || leavesSupervisor ? { ...dto, supervisorId: null } : dto;
+      const data = { ...dto, rankId, ...((roleChanged && dto.role === 'SUPERVISOR') || leavesSupervisor ? { supervisorId: null } : {}) };
       // A teacher who becomes a supervisor corrects no longer. Otherwise the tracks sent replace hers.
       const tracks = roleChanged && dto.role === 'SUPERVISOR' ? [] : correctionTrackIds;
       const updated = await this.prisma.user.update({
@@ -258,8 +267,8 @@ export class AdminService {
         },
         select: STAFF_SELECT,
       });
-      // A new role signs in again, so a new supervisor meets the two-step check her role requires.
-      if (dto.status === 'SUSPENDED' || roleChanged) await this.tokens.revokeAllForUser(staffId);
+      // A new role signs in again, and so does a supervisor given a second role or left with one.
+      if (dto.status === 'SUSPENDED' || roleChanged || secondRoleChanged) await this.tokens.revokeAllForUser(staffId);
       // Which contact details changed, not their values.
       await this.audit.record(
         admin,
@@ -269,7 +278,8 @@ export class AdminService {
           status: dto.status ?? null,
           role: roleChanged ? dto.role : null,
           section: dto.section ?? null,
-          rankId: dto.rankId !== undefined && dto.rankId !== staff.rankId ? dto.rankId : null,
+          rankId: rankChanged ? rankId : null,
+          ...(rankChanged && rankId === null ? { rankRemoved: true } : {}),
           correctionTracks: correctionTrackIds?.length ?? null,
           emailChanged: dto.email !== undefined,
           phoneChanged: dto.phone !== undefined,
@@ -525,7 +535,8 @@ export class AdminService {
 
   /**
    * The account an action is on. An employee manages teachers and supervisors only: never an administrator's
-   * account or another employee's, which would let them raise their own rank or reach past it.
+   * account, another employee's, or that of a supervisor with a rank, which would let them raise their own rank or
+   * reach past it, such as by resetting her password.
    */
   private async staffOrThrow(staffId: string, actor: StaffActor) {
     const staff = await this.prisma.user.findFirst({
@@ -533,7 +544,7 @@ export class AdminService {
       select: { id: true, fullName: true, role: true, supervisorId: true, section: true, email: true, phone: true, rankId: true },
     });
     if (!staff) throw notFound();
-    if (actor.role !== 'ADMIN' && isAdministrationRole(staff.role)) throw new ApiError(403, 'forbidden');
+    if (actor.role !== 'ADMIN' && (isAdministrationRole(staff.role) || staff.rankId)) throw new ApiError(403, 'forbidden');
     return staff;
   }
 
