@@ -282,22 +282,27 @@ describe('support conversations', () => {
     const save = (items: object[]) => admin.put('/v1/admin/settings/circle-times').send({ items });
     const offered = async () => ((await t.http().get('/v1/app-config').expect(200)).body as { circleTimes: { id: string }[] }).circleTimes;
     expect((await offered()).map(({ id }) => id)).toEqual(['fajr', 'dhuhr', 'asr', 'isha']);
+    const { circleTimes: before } = (await admin.get('/v1/admin/settings').expect(200)).body as { circleTimes: { id: string; open: boolean }[] };
 
     const { phone } = await register(t);
-    await t.prisma.user.update({ where: { phone }, data: { circleTime: 'asr' } });
+    const fullName = `طالبة العصر ${randomId().slice(0, 8)}`;
+    await t.prisma.user.update({ where: { phone }, data: { circleTime: 'asr', fullName } });
     const asr = { id: 'asr', name: 'حلقات العصر', from: '16:30', to: '18:30' };
-    // Those who signed up in this file chose it, so it can be closed but not removed.
-    const isha = { id: 'isha', name: 'حلقات العشاء', from: '19:00', to: '21:00' };
+    // Students of the other test files share the database and chose some of these, so they can be closed but not removed.
+    const others = before.filter(({ id }) => id !== 'asr');
+    const closed = others.map((time) => ({ ...time, open: false }));
     const night = { id: 'night', name: 'حلقات الليل', from: '22:00', to: '00:30' };
     await save([{ ...night, open: true }]).expect(409);
-    await save([{ ...asr, open: false }, { ...isha, open: false }, { ...night, open: true }]).expect(204);
+    await save([...closed, { ...asr, open: false }, { ...night, open: true }]).expect(204);
     expect(await offered()).toEqual([night]);
     // Closed, it still shows beside the student who chose it, with its new hours.
-    const { body } = await admin.get('/v1/admin/students?circleTime=asr').expect(200);
+    const { body } = await admin.get(`/v1/admin/students?circleTime=asr&search=${encodeURIComponent(fullName)}`).expect(200);
     expect((body as { items: object[] }).items).toMatchObject([{ circleTime: asr }]);
     await save([{ ...asr, to: null, open: true }]).expect(400);
     await save([{ ...asr, from: '25:00', open: true }]).expect(400);
-    await save([{ ...asr, open: true }, { ...isha, open: true }]).expect(204);
+    // Back as they were, for the files that run after this one.
+    await save(before).expect(204);
+    expect((await offered()).map(({ id }) => id)).toEqual(['fajr', 'dhuhr', 'asr', 'isha']);
   });
 
   it('shows the WhatsApp and Telegram support and contact chats, set from the dashboard, to everyone', async () => {
