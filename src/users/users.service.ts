@@ -4,6 +4,7 @@ import { assertTrackFitsSection } from '../common/sections.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { AppleIdentity } from '../auth/apple-identity.js';
 import { PlanService } from '../program/plan.service.js';
+import { SettingsService } from '../program/settings.service.js';
 import {
   toLanguage,
   toProfile,
@@ -42,6 +43,7 @@ export class UsersService {
     private readonly prisma: PrismaService,
     private readonly plans: PlanService,
     private readonly apple: AppleIdentity,
+    private readonly settings: SettingsService,
   ) {}
 
   async getProfile(userId: string) {
@@ -53,6 +55,15 @@ export class UsersService {
   async updateProfile(userId: string, changes: UpdateProfileDto) {
     let trackTemplateId: string | undefined;
     let choosesStart = false;
+    if (changes.circleTime) {
+      if (!(await this.settings.openCircleTimes()).some(({ id }) => id === changes.circleTime)) throw new ApiError(409, 'circle_time_closed');
+      // Only where there is none yet: circles are assigned by it, so a later change is the administration's.
+      const { count } = await this.prisma.user.updateMany({
+        where: { id: userId, OR: [{ circleTime: null }, { circleTime: changes.circleTime }] },
+        data: { circleTime: changes.circleTime },
+      });
+      if (count === 0) throw new ApiError(409, 'circle_time_set');
+    }
     if (changes.track) {
       // An applicant chooses her track before the admission test, and the tester may change it on accepting her.
       // Until then she has no plan and no circle, so the checks below on them pass.

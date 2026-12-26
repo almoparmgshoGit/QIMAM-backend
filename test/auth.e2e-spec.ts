@@ -548,6 +548,17 @@ describe('auth', () => {
       expect((await signUp({ circleTime: 'gone' }, 409)).code).toBe('circle_time_closed');
     });
 
+    it('takes the circle time of a student who signed up without one, once', async () => {
+      const { accessToken, phone } = await register(t);
+      await t.prisma.user.update({ where: { phone }, data: { circleTime: null } });
+      expect(((await patch(accessToken, { circleTime: 'gone' }).expect(409)).body as { code: string }).code).toBe('circle_time_closed');
+      expect((await patch(accessToken, { circleTime: 'asr' }).expect(200)).body).toMatchObject({ circleTime: 'asr' });
+      // A second tap changes nothing; another time is the administration's to set.
+      await patch(accessToken, { circleTime: 'asr' }).expect(200);
+      expect(((await patch(accessToken, { circleTime: 'fajr' }).expect(409)).body as { code: string }).code).toBe('circle_time_set');
+      expect((await me(accessToken).expect(200)).body).toMatchObject({ circleTime: 'asr' });
+    });
+
     it('exposes only the listed fields', async () => {
       const { accessToken } = await register(t);
       const { body } = await me(accessToken).expect(200);
