@@ -205,8 +205,9 @@ export class AuthService {
     await this.assertRegistrationOpen();
     const { circleTime } = registration;
     const openTimes = await this.settings.openCircleTimes();
-    // Every new student chooses one, unless the administration offers none.
-    if (!circleTime && openTimes.length > 0) throw new ApiError(409, 'circle_time_required');
+    // Every new student chooses one, unless the administration offers none. A copy of the app from before the question
+    // leaves it out, and the first launch after installing is always such a copy: she signs up, and the waiting screen asks her.
+    if (circleTime === null && openTimes.length > 0) throw new ApiError(409, 'circle_time_required');
     if (circleTime && !openTimes.some(({ id }) => id === circleTime)) throw new ApiError(409, 'circle_time_closed');
     const select = SIGN_IN_SELECT;
     const who =

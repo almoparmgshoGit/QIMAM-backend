@@ -530,7 +530,7 @@ describe('auth', () => {
       expect((await t.prisma.user.findUniqueOrThrow({ where: { phone } })).role).toBe('STUDENT');
     });
 
-    it('keeps the circle time chosen at sign-up, and refuses a sign-up without one', async () => {
+    it('keeps the circle time chosen at sign-up, refuses an empty one, and lets an older app that never asks through', async () => {
       const signUp = async (extra: object, status: number) => {
         const phone = newPhone();
         await t.http().post('/v1/auth/otp/request').send({ phone, purpose: 'register' });
@@ -543,7 +543,9 @@ describe('auth', () => {
       };
       const chosen = await signUp({ circleTime: 'dhuhr' }, 200);
       expect((await me(chosen.accessToken).expect(200)).body).toMatchObject({ circleTime: 'dhuhr' });
-      expect((await signUp({ circleTime: undefined }, 409)).code).toBe('circle_time_required');
+      // The app as it is first installed doesn't know the question, so its sign-up goes through without one.
+      const old = await signUp({ circleTime: undefined }, 200);
+      expect((await me(old.accessToken).expect(200)).body).toMatchObject({ circleTime: null });
       expect((await signUp({ circleTime: null }, 409)).code).toBe('circle_time_required');
       expect((await signUp({ circleTime: 'gone' }, 409)).code).toBe('circle_time_closed');
     });
