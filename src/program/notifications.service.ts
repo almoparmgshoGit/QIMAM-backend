@@ -347,6 +347,8 @@ export class NotificationsService {
     const pauses = await pausesFor(this.prisma, plans.map(({ studentId }) => studentId));
     const due = new Map<string, string[]>();
     for (const plan of plans) {
+      // The student is read after the plan, so an account deleted in between leaves its plan without one.
+      if (!(plan.student as typeof plan.student | null)) continue;
       const clock = programClock(plan.student.timeZone, now);
       if (clock.minutes < minutesAfterDayStart(plan.student.reminderMinutes) || !plan.template.wirdDays.includes(clock.weekday)) continue;
       if (pauseOn(pauses.get(plan.studentId), new Date(`${clock.date}T00:00:00Z`))) continue;
@@ -380,6 +382,8 @@ export class NotificationsService {
     });
     const due = new Map<string, string[]>();
     for (const plan of plans) {
+      // The student is read after the plan, so an account deleted in between leaves its plan without one.
+      if (!(plan.student as typeof plan.student | null)) continue;
       const clock = programClock(plan.student.timeZone, now);
       if (clock.minutes < minutesAfterDayStart(plan.student.reminderMinutes) || plan.template.wirdDays.includes(clock.weekday)) continue;
       if (plan.student.dayCompletions.some(({ createdAt }) => createdAt >= clock.dayStart)) continue;
