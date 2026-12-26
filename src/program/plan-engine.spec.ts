@@ -464,6 +464,24 @@ describe('the wird steps', () => {
     expect(canSelfMark(step!)).toBe(false);
   });
 
+  it("words the one session step by the ways the circle's teacher opened, and keeps the track's words otherwise", () => {
+    const template = { wirdSteps: null, recitationMode: 'LIVE' as const, repeatTarget: 3, reviewTarget: 2, listenTarget: 2 };
+    const words = (circle: Parameters<typeof wirdConfigOf>[1], section: 'MEN' | 'WOMEN' | null = null) => {
+      const { title, subtitle } = wirdConfigOf(template, circle, section).steps.find(({ kind }) => kind === 'SESSION')!;
+      return `${title}: ${subtitle}`;
+    };
+    const track = 'جلسة تسميع صوتية مع المعلمة: تسميع النصاب قبل تكراره غيبًا';
+    expect(words(null)).toBe(track);
+    expect(words({ hasRecitation: true, recitationMode: 'LIVE', selfConfirm: true })).toBe(track);
+    expect(words({ hasRecitation: true, recitationMode: 'BOTH', companionRecitation: true })).toBe(
+      'تسميع النصاب: في الجلسة الصوتية مع المعلمة، أو بتسجيل ترسلينه للمعلمة، أو لرفيقة تُحسن التصويب',
+    );
+    expect(words({ hasRecitation: true, recitationMode: null, companionRecitation: true })).toBe('تسميع النصاب: في الجلسة الصوتية مع المعلمة، أو لرفيقة تُحسن التصويب');
+    expect(words({ hasRecitation: true, recitationMode: 'RECORDING' })).toBe('تسميع النصاب: بتسجيل ترسلينه للمعلمة');
+    expect(words({ hasRecitation: false, recitationMode: null, companionRecitation: true }, 'MEN')).toBe('تسميع النصاب: لرفيق يُحسن التصويب');
+    expect(words({ hasRecitation: false, recitationMode: null, selfConfirm: true })).toBe('تسميع النصاب: سمّعي النصاب ثم أكّدي بزر «سمّعتُ»');
+  });
+
   it("takes a circle's own recitation in place of its track's", () => {
     const template = { wirdSteps: null, recitationMode: 'LIVE' as const, repeatTarget: 3, reviewTarget: 2, listenTarget: 2 };
     const recordingsOnly = wirdConfigOf(template, { hasRecitation: true, recitationMode: 'RECORDING' });

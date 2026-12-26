@@ -1,4 +1,5 @@
 import { SURAH_PAGES } from '../common/mushaf.js';
+import { forSection } from '../common/sections.js';
 import { SURAHS } from '../common/surahs.js';
 import type { DailyUnit } from '../generated/prisma/enums.js';
 
@@ -578,6 +579,23 @@ export function effectiveRecitationMode(
 }
 
 /**
+ * What the session step says where the circle recites otherwise than its track: the ways its teacher opened, all in
+ * the one step, so the track needs no step of its own for any of them.
+ */
+function sessionWords(mode: RecitationMode, companion: boolean, section: 'MEN' | 'WOMEN' | null): Pick<WirdStepDef, 'title' | 'subtitle'> {
+  const live = mode === 'LIVE' || mode === 'BOTH';
+  const recording = mode === 'RECORDING' || mode === 'BOTH';
+  const ways = [
+    live && 'في الجلسة الصوتية مع {{المعلم|المعلمة}}',
+    recording && 'بتسجيل {{ترسله للمعلم|ترسلينه للمعلمة}}',
+    companion && '{{لرفيق يُحسن|لرفيقة تُحسن}} التصويب',
+  ].filter((way) => way !== false);
+  // With no way but «سمّعتُ», she recites to whoever she can and confirms it.
+  const subtitle = ways.length > 0 ? ways.join('، أو ') : '{{سمّع النصاب ثم أكّد|سمّعي النصاب ثم أكّدي}} بزر «سمّعتُ»';
+  return { title: 'تسميع النصاب', subtitle: forSection(subtitle, section ?? 'WOMEN') };
+}
+
+/**
  * The wird a track gives a student of `circle`, which may set its own recitation: see effectiveRecitationMode.
  * A circle without isma takes the track as one without recitation, whatever its own mode.
  */
@@ -596,10 +614,16 @@ export function wirdConfigOf(
   const ownSelfConfirm = circle?.selfConfirm ?? null;
   const companion = circle?.companionRecitation ?? false;
   const trackSteps = (template.wirdSteps as WirdStepDef[] | null) ?? DEFAULT_WIRD_STEPS;
+  // The track's own words stay where the circle recites just as the track does.
+  const ownWords = circle && (companion || recitationMode !== effectiveRecitationMode(template.recitationMode, null, section)) ? sessionWords(recitationMode, companion, section) : null;
   const steps =
-    ownSelfConfirm === null
+    ownSelfConfirm === null && !ownWords
       ? trackSteps
-      : trackSteps.map((step) => (step.kind === 'SESSION' ? { ...step, options: { ...step.options, selfConfirm: ownSelfConfirm } } : step));
+      : trackSteps.map((step) =>
+          step.kind === 'SESSION'
+            ? { ...step, ...ownWords, options: { ...step.options, ...(ownSelfConfirm !== null && { selfConfirm: ownSelfConfirm }) } }
+            : step,
+        );
   return {
     // The step stays in the track, so switching back to a mode with recitation brings it back as it was. Without
     // recitation it stays only where the teacher lets the student confirm it herself, or recite to a companion.

@@ -603,7 +603,8 @@ export class StudentViewService {
     for (const week of weeks) if (week.from <= todayKey && todayKey <= week.to) week.current = true;
 
     const finish = finishOf(units, rules, plan.completedUnits, today, hold, plan.startOn);
-    const config = wirdConfigOf(plan.template, await studentCircleRecitation(this.prisma, studentId));
+    const recitation = await studentRecitation(this.prisma, studentId);
+    const config = wirdConfigOf(plan.template, recitation.circle, recitation.section);
     return {
       trackName: plan.template.name,
       rule: `${dailyUnitLabel(rules.dailyUnit, rules.dailyAyahs)} · ${formatDays(rules.wirdDays)}`,
