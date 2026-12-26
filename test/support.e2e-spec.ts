@@ -286,15 +286,18 @@ describe('support conversations', () => {
     const { phone } = await register(t);
     await t.prisma.user.update({ where: { phone }, data: { circleTime: 'asr' } });
     const asr = { id: 'asr', name: 'حلقات العصر', from: '16:30', to: '18:30' };
+    // Those who signed up in this file chose it, so it can be closed but not removed.
+    const isha = { id: 'isha', name: 'حلقات العشاء', from: '19:00', to: '21:00' };
     const night = { id: 'night', name: 'حلقات الليل', from: '22:00', to: '00:30' };
     await save([{ ...night, open: true }]).expect(409);
-    await save([{ ...asr, open: false }, { ...night, open: true }]).expect(204);
+    await save([{ ...asr, open: false }, { ...isha, open: false }, { ...night, open: true }]).expect(204);
     expect(await offered()).toEqual([night]);
     // Closed, it still shows beside the student who chose it, with its new hours.
     const { body } = await admin.get('/v1/admin/students?circleTime=asr').expect(200);
     expect((body as { items: object[] }).items).toMatchObject([{ circleTime: asr }]);
     await save([{ ...asr, to: null, open: true }]).expect(400);
     await save([{ ...asr, from: '25:00', open: true }]).expect(400);
+    await save([{ ...asr, open: true }, { ...isha, open: true }]).expect(204);
   });
 
   it('shows the WhatsApp and Telegram support and contact chats, set from the dashboard, to everyone', async () => {

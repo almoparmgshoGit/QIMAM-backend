@@ -131,7 +131,7 @@ describe('program', () => {
       const { body } = await t
         .http()
         .post('/v1/auth/otp/verify')
-        .send({ phone, code: t.codeFor(phone), registration: { fullName: 'سارة علي أحمد', country: 'مصر', ageBand: '20', section: 'women', trackId: 'stabilization', trackStart: 'fatiha', pledgesAccepted: true } })
+        .send({ phone, code: t.codeFor(phone), registration: { fullName: 'سارة علي أحمد', country: 'مصر', ageBand: '20', circleTime: 'isha', section: 'women', trackId: 'stabilization', trackStart: 'fatiha', pledgesAccepted: true } })
         .expect(200);
       const { accessToken } = body as { accessToken: string };
       expect((await program(accessToken)).summary.nextLabel).toContain('الفاتحة');
@@ -727,7 +727,7 @@ describe('program', () => {
         return t
           .http()
           .post('/v1/auth/otp/verify')
-          .send({ phone, code: t.codeFor(phone), registration: { fullName: 'نورة علي أحمد', country: 'مصر', ageBand: '20', section: 'women', trackId, trackStart: null, pledgesAccepted: true } });
+          .send({ phone, code: t.codeFor(phone), registration: { fullName: 'نورة علي أحمد', country: 'مصر', ageBand: '20', circleTime: 'isha', section: 'women', trackId, trackStart: null, pledgesAccepted: true } });
       };
 
       const registered = await register(code);
@@ -749,7 +749,7 @@ describe('program', () => {
         const { body } = await t
           .http()
           .post('/v1/auth/otp/verify')
-          .send({ phone, code: t.codeFor(phone), registration: { fullName: 'نورة علي أحمد', country: 'مصر', ageBand: '20', section: 'women', trackId: 'advanced', trackStart: null, pledgesAccepted: true } })
+          .send({ phone, code: t.codeFor(phone), registration: { fullName: 'نورة علي أحمد', country: 'مصر', ageBand: '20', circleTime: 'isha', section: 'women', trackId: 'advanced', trackStart: null, pledgesAccepted: true } })
           .expect(409);
         expect(body).toMatchObject({ code: 'track_closed' });
       } finally {
@@ -1080,7 +1080,7 @@ describe('program', () => {
           const { body } = await t
             .http()
             .post('/v1/auth/otp/verify')
-            .send({ phone, code: t.codeFor(phone), registration: { fullName: 'هند علي أحمد', country: 'مصر', ageBand: '20', section, pledgesAccepted: true } })
+            .send({ phone, code: t.codeFor(phone), registration: { fullName: 'هند علي أحمد', country: 'مصر', ageBand: '20', circleTime: 'isha', section, pledgesAccepted: true } })
             .expect(200);
           const token = (body as { accessToken: string }).accessToken;
           const { id } = (await t.http().get('/v1/me').set(bearer(token)).expect(200)).body as { id: string };
@@ -1413,7 +1413,7 @@ describe('program', () => {
       const man = await newStudent('men');
       const me = (await t.http().get('/v1/me').set(bearer(man.accessToken)).expect(200)).body as { section: string; trackId: string | null };
       expect(me).toMatchObject({ section: 'men', trackId: null });
-      await t.http().post('/v1/auth/otp/verify').send({ phone: newPhone(), code: '000000', registration: { fullName: 'سعد علي أحمد', country: 'مصر', ageBand: '20', trackId: 'steady', trackStart: null, pledgesAccepted: true } }).expect(400);
+      await t.http().post('/v1/auth/otp/verify').send({ phone: newPhone(), code: '000000', registration: { fullName: 'سعد علي أحمد', country: 'مصر', ageBand: '20', circleTime: 'isha', trackId: 'steady', trackStart: null, pledgesAccepted: true } }).expect(400);
 
       // Online recitation is for the women's section only: a track that uses it is closed to men, and hidden from them.
       const recorded = await recordedTrack();

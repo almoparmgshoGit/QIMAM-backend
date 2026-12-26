@@ -530,7 +530,7 @@ describe('auth', () => {
       expect((await t.prisma.user.findUniqueOrThrow({ where: { phone } })).role).toBe('STUDENT');
     });
 
-    it('keeps the circle time chosen at sign-up, and asks nothing of older apps', async () => {
+    it('keeps the circle time chosen at sign-up, and refuses a sign-up without one', async () => {
       const signUp = async (extra: object, status: number) => {
         const phone = newPhone();
         await t.http().post('/v1/auth/otp/request').send({ phone, purpose: 'register' });
@@ -539,13 +539,13 @@ describe('auth', () => {
           .post('/v1/auth/otp/verify')
           .send({ phone, code: t.codeFor(phone), registration: { ...REGISTRATION, ...extra } })
           .expect(status);
-        return body as { accessToken: string };
+        return body as { accessToken: string; code?: string };
       };
       const chosen = await signUp({ circleTime: 'dhuhr' }, 200);
       expect((await me(chosen.accessToken).expect(200)).body).toMatchObject({ circleTime: 'dhuhr' });
-      const older = await signUp({}, 200);
-      expect((await me(older.accessToken).expect(200)).body).toMatchObject({ circleTime: null });
-      await signUp({ circleTime: 'gone' }, 409);
+      expect((await signUp({ circleTime: undefined }, 409)).code).toBe('circle_time_required');
+      expect((await signUp({ circleTime: null }, 409)).code).toBe('circle_time_required');
+      expect((await signUp({ circleTime: 'gone' }, 409)).code).toBe('circle_time_closed');
     });
 
     it('exposes only the listed fields', async () => {

@@ -204,9 +204,10 @@ export class AuthService {
   private async createStudent(identity: Identity, registration: RegistrationDto) {
     await this.assertRegistrationOpen();
     const { circleTime } = registration;
-    if (circleTime && !(await this.settings.openCircleTimes()).some(({ id }) => id === circleTime)) {
-      throw new ApiError(409, 'circle_time_closed');
-    }
+    const openTimes = await this.settings.openCircleTimes();
+    // Every new student chooses one, unless the administration offers none.
+    if (!circleTime && openTimes.length > 0) throw new ApiError(409, 'circle_time_required');
+    if (circleTime && !openTimes.some(({ id }) => id === circleTime)) throw new ApiError(409, 'circle_time_closed');
     const select = SIGN_IN_SELECT;
     const who =
       'phone' in identity

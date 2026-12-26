@@ -122,6 +122,7 @@ export const REGISTRATION = {
   fullName: 'نورة محمد العتيبي',
   country: 'السعودية',
   ageBand: '19',
+  circleTime: 'isha',
   section: 'women',
   trackId: 'steady',
   trackStart: null,

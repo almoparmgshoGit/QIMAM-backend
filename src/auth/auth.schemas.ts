@@ -46,7 +46,7 @@ const registrationFields = {
   region: z.string().trim().min(1).max(80).nullable().optional(),
   city: z.string().trim().min(1).max(80).nullable().optional(),
   ageBand: ageSchema,
-  /** Older copies of the app don't ask for it. */
+  /** Required while any time is open, which the service checks: with none open, the form doesn't ask. */
   circleTime: circleTimeSchema.nullable().optional(),
   /** The men's or the women's section. Circles never mix them, and the app's wording follows it. */
   section: z.enum(['women', 'men']),
