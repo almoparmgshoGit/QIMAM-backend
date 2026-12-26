@@ -127,6 +127,9 @@ const groupStartOf = (student: StartDates): Date | null =>
 /** The day set for the plan to begin: the student's own date, else her circle's, else her track's. */
 const startDateOf = (student: StartDates): Date | null => student.planStartsOn ?? groupStartOf(student);
 
+/** What a student has memorized of a surah, and whether the portion after it is today's wird or tomorrow's. */
+export type PositionRange = { surah: number; fromAyah: number; toAyah: number; startsOn: 'today' | 'tomorrow' };
+
 @Injectable()
 export class PlanService {
   private readonly unitCache = new Map<string, PlanUnit[]>();
@@ -1029,19 +1032,8 @@ export class PlanService {
    * Sets where her wird begins: she memorized `fromAyah` to `toAyah` of `surah`, and goes on after it. With
    * `startsOn` 'today' the portion after it is today's wird; with 'tomorrow' today is free and it is tomorrow's.
    */
-  async setOwnPosition(studentId: string, surah: number, fromAyah: number, toAyah: number, startsOn: 'today' | 'tomorrow' = 'today') {
-    if (fromAyah > toAyah) throw new ApiError(400, 'invalid_range');
-    const options = await this.ownPositionOptions(studentId);
-    if (!options) throw new ApiError(404, 'no_plan');
-    if (!options.allowed) throw new ApiError(409, 'plan_started');
-    const range = options.surahs.find((item) => item.surah === surah);
-    if (!range || fromAyah < range.fromAyah || toAyah > range.toAyah) throw new ApiError(400, 'position_outside_plan');
-
-    const { plan, units, index } = await this.ownResume(studentId, surah, toAyah);
-    // Work she recorded from the new place on is undone. A finished plan is checked again in the update itself.
-    const today = programDate();
-    const from = startsOn === 'tomorrow' ? plusDays(today, 1) : today;
-    await this.moveTo(plan, units, index, { status: { not: 'COMPLETED' } }, { selfPositionedAt: new Date() }, from);
+  async setOwnPosition(studentId: string, { surah, fromAyah, toAyah, startsOn }: PositionRange) {
+    const index = await this.resumeAfterRange(studentId, { surah, fromAyah, toAyah, startsOn }, { selfPositionedAt: new Date() });
     await this.prisma.auditLog.create({
       data: {
         actorId: studentId,
@@ -1053,6 +1045,39 @@ export class PlanService {
       },
     });
     return this.previewOwnPosition(studentId, surah, toAyah);
+  }
+
+  /** The same change made for the student by her teacher, under the teacher's name. Whose student she is is checked by the caller. */
+  async setPositionByTeacher(teacher: StaffActor, studentId: string, { surah, fromAyah, toAyah, startsOn }: PositionRange) {
+    const index = await this.resumeAfterRange(studentId, { surah, fromAyah, toAyah, startsOn });
+    await this.audit.record(
+      teacher,
+      'plan.teacher_position',
+      { type: 'student', id: studentId },
+      { surah, fromAyah, toAyah, to: index, startsOn },
+    );
+    return this.previewOwnPosition(studentId, surah, toAyah);
+  }
+
+  /** Moves the plan to the portion after the memorized range, and returns that portion's index. */
+  private async resumeAfterRange(
+    studentId: string,
+    { surah, fromAyah, toAyah, startsOn }: PositionRange,
+    extra: Prisma.StudentPlanUpdateManyMutationInput = {},
+  ): Promise<number> {
+    if (fromAyah > toAyah) throw new ApiError(400, 'invalid_range');
+    const options = await this.ownPositionOptions(studentId);
+    if (!options) throw new ApiError(404, 'no_plan');
+    if (!options.allowed) throw new ApiError(409, 'plan_started');
+    const range = options.surahs.find((item) => item.surah === surah);
+    if (!range || fromAyah < range.fromAyah || toAyah > range.toAyah) throw new ApiError(400, 'position_outside_plan');
+
+    const { plan, units, index } = await this.ownResume(studentId, surah, toAyah);
+    // Work she recorded from the new place on is undone. A finished plan is checked again in the update itself.
+    const today = programDate();
+    const from = startsOn === 'tomorrow' ? plusDays(today, 1) : today;
+    await this.moveTo(plan, units, index, { status: { not: 'COMPLETED' } }, extra, from);
+    return index;
   }
 
   private async ownResume(studentId: string, surah: number, toAyah: number) {

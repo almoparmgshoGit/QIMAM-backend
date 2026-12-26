@@ -216,6 +216,50 @@ describe('teacher and supervisor against the functional map', () => {
     expect(rewound).toMatchObject({ completedUnits: 0, baseUnits: 0 });
   });
 
+  it('lets the teacher change the wird of a student of hers, for today or from tomorrow', async () => {
+    const room = await classroom();
+    const url = `/v1/teacher/students/${room.student.id}/plan-position`;
+    type Portion = { surah: number; fromAyah: number; toAyah: number };
+    type Options = { plan: { allowed: boolean; surahs: Portion[]; current: { surah: number; ayah: number } } };
+    const options = async () => ((await room.teacher.client.get(url).expect(200)).body as Options).plan;
+    const saved = () => t.prisma.studentPlan.findUniqueOrThrow({ where: { studentId: room.student.id } });
+
+    const before = await options();
+    expect(before.allowed).toBe(true);
+    const target = before.surahs[2];
+    const range = { surah: target.surah, fromAyah: target.fromAyah, toAyah: target.toAyah };
+
+    // Only the teacher of the student's circle may, and only within the track.
+    const other = await classroom();
+    await other.teacher.client.get(url).expect(404);
+    await other.teacher.client.get(`${url}/preview?surah=${range.surah}&toAyah=${range.toAyah}`).expect(404);
+    await other.teacher.client.post(url).send(range).expect(404);
+    await room.teacher.client.post(url).send({ ...range, fromAyah: range.toAyah, toAyah: range.fromAyah }).expect(400);
+    await room.teacher.client.post(url).send({ ...range, toAyah: 286 }).expect(400);
+    expect((await options()).current).toEqual(before.current);
+
+    const preview = (await room.teacher.client.get(`${url}/preview?surah=${range.surah}&toAyah=${range.toAyah}`).expect(200)).body as Portion;
+    const set = (await room.teacher.client.post(url).send({ ...range, startsOn: 'today' }).expect(201)).body as Portion;
+    expect(set).toEqual(preview);
+    expect(set.surah).toBe(before.surahs[3].surah);
+    expect((await options()).current).toEqual({ surah: set.surah, ayah: set.fromAyah });
+    const today = await saved();
+    expect(today.startOn).toEqual(programDate());
+    // It isn't recorded as the student's own choice.
+    expect(today.selfPositionedAt).toBeNull();
+
+    await room.teacher.client.post(url).send({ ...range, startsOn: 'tomorrow' }).expect(201);
+    expect((await saved()).startOn).toEqual(new Date(programDate().getTime() + 86_400_000));
+
+    const log = await t.prisma.auditLog.findMany({ where: { action: 'plan.teacher_position', targetId: room.student.id } });
+    expect(log.map(({ actorId }) => actorId)).toEqual([room.teacher.id, room.teacher.id]);
+    expect(await t.prisma.notification.count({ where: { userId: room.student.id, title: { contains: 'وردك' } } })).toBe(2);
+
+    // A finished track has its certificate, so it is left to the administration.
+    await t.prisma.studentPlan.update({ where: { studentId: room.student.id }, data: { status: 'COMPLETED' } });
+    await room.teacher.client.post(url).send(range).expect(409);
+  });
+
   it('opens a student\'s file and record to the supervisor of the circle, and filters the gate report by period', async () => {
     const room = await classroom();
     await recite(room);

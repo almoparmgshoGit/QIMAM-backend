@@ -7,7 +7,7 @@ import { isUniqueViolation, riyadhDate } from '../common/staff-api.js';
 import { findSurah } from '../common/surahs.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { NotificationsService } from '../program/notifications.service.js';
-import { PlanService } from '../program/plan.service.js';
+import { PlanService, type PositionRange } from '../program/plan.service.js';
 import { registrationStopped, SettingsService } from '../program/settings.service.js';
 import { ismaStateOf } from '../teacher/isma.service.js';
 import { isSupportKey, supportTicketOf, teacherChatOf } from '../common/support-keys.js';
@@ -70,8 +70,8 @@ export class StudentProgramService {
     return this.plans.previewOwnPosition(studentId, surah, toAyah);
   }
 
-  setPlanPosition(studentId: string, body: { surah: number; fromAyah: number; toAyah: number; startsOn: 'today' | 'tomorrow' }) {
-    return this.plans.setOwnPosition(studentId, body.surah, body.fromAyah, body.toAyah, body.startsOn);
+  setPlanPosition(studentId: string, body: PositionRange) {
+    return this.plans.setOwnPosition(studentId, body);
   }
 
   async markTafsirRead(studentId: string, surah: number): Promise<void> {

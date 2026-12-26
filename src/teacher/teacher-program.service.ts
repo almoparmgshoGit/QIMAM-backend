@@ -10,7 +10,7 @@ import { AuditService } from '../prisma/audit.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { NotificationsService } from '../program/notifications.service.js';
 import { buildUnits, DAY_MS, unitLabel } from '../program/plan-engine.js';
-import { PlanService } from '../program/plan.service.js';
+import { PlanService, type PositionRange } from '../program/plan.service.js';
 import { SettingsService } from '../program/settings.service.js';
 import { StageExamService } from '../program/stage-exam.service.js';
 import { examLabel } from '../program/review-rules.js';
@@ -179,6 +179,28 @@ export class TeacherProgramService {
       title: '{{أعادك معلمك|أعادتك معلمتك}} إلى سورة سابقة',
       body: `{{ابدأ|ابدئي}} من جديد من سورة ${findSurah(surah)?.name ?? surah} حتى تتقنها.`,
     });
+  }
+
+  async planPosition(teacher: StaffActor, studentId: string) {
+    await this.memberOrThrow(teacher.id, studentId);
+    return this.plans.ownPositionOptions(studentId);
+  }
+
+  async previewPlanPosition(teacher: StaffActor, studentId: string, surah: number, toAyah: number) {
+    await this.memberOrThrow(teacher.id, studentId);
+    return this.plans.previewOwnPosition(studentId, surah, toAyah);
+  }
+
+  /** Changes the student's wird as she can herself, and tells her where it now begins. */
+  async setPlanPosition(teacher: StaffActor, studentId: string, range: PositionRange) {
+    await this.memberOrThrow(teacher.id, studentId);
+    const next = await this.plans.setPositionByTeacher(teacher, studentId, range);
+    await this.notifications.send([studentId], {
+      type: 'EVALUATION',
+      title: '{{غيّر معلمك وردك|غيّرت معلمتك وردكِ}}',
+      body: `${range.startsOn === 'today' ? 'وردك اليوم' : 'يبدأ وردك الجديد غدًا'}: سورة ${next.surahName}، الآيات ${next.fromAyah}-${next.toAyah}.`,
+    });
+    return next;
   }
 
   async recordStageExam(teacher: StaffActor, dto: { studentId: string; stage: number; score: number }) {

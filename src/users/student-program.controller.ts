@@ -9,6 +9,7 @@ import { PushService } from '../program/push.service.js';
 import { appVersion, landingImageId } from '../program/settings.service.js';
 import { pushDeviceSchema } from './users.schemas.js';
 import { idSchema, textField } from '../common/staff-api.js';
+import { positionPreviewQuery, positionSchema } from '../program/plan-position.schemas.js';
 import { CircleVoiceService } from '../voice/circle-voice.service.js';
 import { VoiceService } from '../voice/voice.service.js';
 import { TrackChangeService } from '../program/track-change.service.js';
@@ -24,16 +25,6 @@ const skipRequestSchema = z.strictObject({
   surah: z.number().int().min(1).max(114).optional(),
   request: textField(200),
   reason: textField(500),
-});
-
-const ayahNumber = z.coerce.number().int().min(1).max(286);
-const positionPreviewQuery = z.strictObject({ surah: surahParam, toAyah: ayahNumber });
-const positionSchema = z.strictObject({
-  surah: z.number().int().min(1).max(114),
-  fromAyah: z.number().int().min(1).max(286),
-  toAyah: z.number().int().min(1).max(286),
-  /** Whether the portion after it is today's wird or tomorrow's. */
-  startsOn: z.enum(['today', 'tomorrow']).default('today'),
 });
 
 const trackChangeSchema = z.strictObject({ trackCode: textField(40), reason: textField(500) });

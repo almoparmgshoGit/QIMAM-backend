@@ -1,8 +1,10 @@
-import { Body, Controller, Get, HttpCode, Param, Post } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, Post, Query } from '@nestjs/common';
 import { z } from 'zod';
 import { scoreSchema } from '../common/score.js';
 import { CurrentStaff, Dashboard, Roles, type StaffActor } from '../auth/staff.decorators.js';
 import { idSchema } from '../common/staff-api.js';
+import { positionPreviewQuery, positionSchema } from '../program/plan-position.schemas.js';
+import type { PositionRange } from '../program/plan.service.js';
 import { TrackChangeService } from '../program/track-change.service.js';
 import { TeacherProgramService } from './teacher-program.service.js';
 
@@ -98,6 +100,30 @@ export class TeacherProgramController {
     @Body({ schema: rewindSchema }) body: { surah: number },
   ) {
     await this.program.rewind(staff, id, body.surah);
+  }
+
+  /** Changing the student's wird for her: the surah and ayahs she has memorized, and whether what follows is today's or tomorrow's. */
+  @Get('students/:id/plan-position')
+  async planPosition(@CurrentStaff() staff: StaffActor, @Param('id', { schema: idSchema }) id: string) {
+    return { plan: await this.program.planPosition(staff, id) };
+  }
+
+  @Get('students/:id/plan-position/preview')
+  previewPlanPosition(
+    @CurrentStaff() staff: StaffActor,
+    @Param('id', { schema: idSchema }) id: string,
+    @Query({ schema: positionPreviewQuery }) query: { surah: number; toAyah: number },
+  ) {
+    return this.program.previewPlanPosition(staff, id, query.surah, query.toAyah);
+  }
+
+  @Post('students/:id/plan-position')
+  setPlanPosition(
+    @CurrentStaff() staff: StaffActor,
+    @Param('id', { schema: idSchema }) id: string,
+    @Body({ schema: positionSchema }) body: PositionRange,
+  ) {
+    return this.program.setPlanPosition(staff, id, body);
   }
 
   @Get('track-changes')
