@@ -116,6 +116,9 @@ function finishOf(
   return finish && { finishOn: finish.finishOn, remainingDays: Math.round((finish.finishOn.getTime() - today.getTime()) / DAY_MS) };
 }
 
+/** How long a teacher's task or evaluation stays on the student's home screen after it is sent. */
+const HOME_NEWS_MS = 24 * 60 * 60 * 1000;
+
 @Injectable()
 export class StudentViewService {
   constructor(
@@ -1036,6 +1039,10 @@ export class StudentViewService {
     }));
   }
 
+  /**
+   * Her circle on the home screen, with a task or evaluation only for its first day, so a new one is noticed. The
+   * circle page keeps them.
+   */
   private async circleSummary(studentId: string) {
     const membership = await this.prisma.circleMembership.findFirst({
       where: { studentId, leftAt: null },
@@ -1045,14 +1052,15 @@ export class StudentViewService {
       },
     });
     if (!membership) return null;
+    const since = new Date(Date.now() - HOME_NEWS_MS);
     const [task, evaluation] = await Promise.all([
       this.prisma.task.findFirst({
-        where: { circleId: membership.circleId, archivedAt: null, OR: [{ studentId: null }, { studentId }] },
+        where: { circleId: membership.circleId, archivedAt: null, createdAt: { gte: since }, OR: [{ studentId: null }, { studentId }] },
         orderBy: { createdAt: 'desc' },
         select: { id: true, title: true, recurrence: true, dueAt: true },
       }),
       this.prisma.evaluation.findFirst({
-        where: { studentId, score: { not: null } },
+        where: { studentId, score: { not: null }, createdAt: { gte: since } },
         orderBy: { createdAt: 'desc' },
         select: { title: true, score: true, maxScore: true, comment: true },
       }),

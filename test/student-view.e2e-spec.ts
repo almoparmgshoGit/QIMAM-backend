@@ -329,6 +329,17 @@ describe('the student\'s own app data', () => {
     expect(home.reviewSegments).toEqual(['الملك · 1-12']);
     expect(home.announcement?.title).toBe('لهذه الحلقة');
 
+    // A day after they were sent, the task and evaluation leave the home screen and stay on the circle page.
+    const dayAgo = new Date(Date.now() - 25 * 60 * 60 * 1000);
+    await t.prisma.task.updateMany({ where: { circleId }, data: { createdAt: dayAgo } });
+    await t.prisma.evaluation.updateMany({ where: { studentId: myId }, data: { createdAt: dayAgo } });
+    const later = await dashboard(mine.accessToken);
+    expect(later.circle).toMatchObject({ name: 'حلقة التجربة', latestTask: null, latestEvaluation: null });
+    expect(later.announcement?.title).toBe('لهذه الحلقة');
+    const page = (await t.http().get('/v1/me/circle').set(bearer(mine.accessToken)).expect(200)).body as { tasks: { title: string }[]; evaluations: { score: number | null }[] };
+    expect(page.tasks.map(({ title }) => title)).toEqual(['مهمة حقيقية']);
+    expect(page.evaluations.map(({ score }) => score)).toContain(8);
+
     const other = await dashboard(outsider.accessToken);
     expect(other.circle).toBeNull();
     expect(other.reviewSegments).toEqual([]);
