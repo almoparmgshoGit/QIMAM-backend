@@ -1,5 +1,5 @@
 import { ApiError } from '../common/api-error.js';
-import { riyadhDate } from '../common/staff-api.js';
+import { programDate } from '../common/program-day.js';
 
 /** A photo of a written plan. Phones take larger ones, so the dashboard asks for less and the API allows this. */
 export const MAX_WEEK_PLAN_BYTES = 10 * 1024 * 1024;
@@ -8,7 +8,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** The Sunday the week holding this day begins on, Riyadh time, as the weekly plan counts its weeks. */
 export const weekStartOf = (now = new Date()): Date => {
-  const today = riyadhDate(now);
+  const today = programDate(now);
   return new Date(today.getTime() - today.getUTCDay() * DAY_MS);
 };
 

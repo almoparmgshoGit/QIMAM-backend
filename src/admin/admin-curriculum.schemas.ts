@@ -4,7 +4,7 @@ import { restDayTasksSchema } from '../program/rest-tasks.js';
 import { trackPageSchema } from '../program/track-page.js';
 import { weeklyClassesSchema } from '../program/weekly-classes.js';
 import { idSchema, pageFields, textField } from '../common/staff-api.js';
-import { admissionSettingsSchema, appUpdatesSettingsSchema, attendanceSettingsSchema, liveSessionsSettingsSchema, enrollmentSettingsSchema, registrationSettingsSchema, landingSettingsSchema, contactMethodsSettingsSchema, circleTimesSettingsSchema, supportGroupsSettingsSchema, featureSettingsSchema, gateSettingsSchema, permissionSettingsSchema, signInSettingsSchema, stageExamSettingsSchema } from '../program/settings.service.js';
+import { admissionSettingsSchema, appUpdatesSettingsSchema, attendanceSettingsSchema, liveSessionsSettingsSchema, programDaySettingsSchema, enrollmentSettingsSchema, registrationSettingsSchema, landingSettingsSchema, contactMethodsSettingsSchema, circleTimesSettingsSchema, supportGroupsSettingsSchema, featureSettingsSchema, gateSettingsSchema, permissionSettingsSchema, signInSettingsSchema, stageExamSettingsSchema } from '../program/settings.service.js';
 
 const weekDays = z.array(z.number().int().min(0).max(6)).min(1).max(7).refine((days) => new Set(days).size === days.length, 'days must not repeat');
 
@@ -260,7 +260,7 @@ export type UpdateTrackDto = z.infer<typeof updateTrackSchema>;
 export const gateModeSchema = z.strictObject({ mode: z.enum(['ACTIVE', 'RELAXED', 'TEACHER', 'PAUSED']) });
 export const stageExamModeSchema = z.strictObject({ mode: z.enum(['OFF', 'REQUIRED', 'BLOCKING']) });
 
-export { admissionSettingsSchema, appUpdatesSettingsSchema, attendanceSettingsSchema, liveSessionsSettingsSchema, enrollmentSettingsSchema, registrationSettingsSchema, landingSettingsSchema, contactMethodsSettingsSchema, circleTimesSettingsSchema, supportGroupsSettingsSchema, featureSettingsSchema, gateSettingsSchema, permissionSettingsSchema, stageExamSettingsSchema };
+export { admissionSettingsSchema, programDaySettingsSchema, appUpdatesSettingsSchema, attendanceSettingsSchema, liveSessionsSettingsSchema, enrollmentSettingsSchema, registrationSettingsSchema, landingSettingsSchema, contactMethodsSettingsSchema, circleTimesSettingsSchema, supportGroupsSettingsSchema, featureSettingsSchema, gateSettingsSchema, permissionSettingsSchema, stageExamSettingsSchema };
 
 /**
  * An exception covers one student, or every student in each of the chosen circles: a student, or circles, never

@@ -4,7 +4,8 @@ import { BadgesService } from '../badges/badges.service.js';
 import { ApiError } from '../common/api-error.js';
 import { studentCircleRecitation, studentRecitation } from '../common/circle-recitation.js';
 import { sessionStepState, takesVoiceSessions } from '../program/session-step.js';
-import { ATTENDANCE_DAY, riyadhDate } from '../common/staff-api.js';
+import { programDate } from '../common/program-day.js';
+import { ATTENDANCE_DAY } from '../common/staff-api.js';
 import { seventhLabel, seventhOf } from '../common/sevenths.js';
 import { findSurah } from '../common/surahs.js';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -243,7 +244,7 @@ export class StudentViewService {
         logs: { orderBy: { doneOn: 'desc' }, take: 800, select: { doneOn: true, unitIndex: true } },
       },
     });
-    const today = riyadhDate();
+    const today = programDate();
     const resolved = plan && (await this.plans.rulesAndHold(plan, plan.template, today));
     if (!plan || !resolved) return null;
     const { rules, hold } = resolved;
@@ -502,7 +503,7 @@ export class StudentViewService {
         logs: { orderBy: { doneOn: 'asc' }, select: { doneOn: true, unitIndex: true } },
       },
     });
-    const today = riyadhDate();
+    const today = programDate();
     const resolved = plan && (await this.plans.rulesAndHold(plan, plan.template, today));
     if (!plan || !resolved) return null;
     const { rules, hold } = resolved;
@@ -674,7 +675,7 @@ export class StudentViewService {
     if (!unit) throw new ApiError(404, 'no_plan');
 
     const { surah, fromAyah, toAyah } = unit;
-    const doneOn = riyadhDate();
+    const doneOn = programDate();
     await this.prisma.$transaction([
       this.prisma.wirdProgress.upsert({ where: key, create: { planId, unitIndex, doneSteps: [step.id] }, update: { doneSteps: { push: step.id } } }),
       this.prisma.companionRecitation.upsert({
@@ -726,7 +727,7 @@ export class StudentViewService {
 
   /** One of today's rest-day tasks, ticked on its own. Once the day's review is recorded, it is kept there. */
   async setRestTask(studentId: string, taskId: number, done: boolean): Promise<void> {
-    const today = riyadhDate();
+    const today = programDate();
     if (!(await this.todaysRestTaskIds(studentId, today)).has(taskId)) throw new ApiError(404, 'not_found');
     const key = { studentId, doneOn: today, taskId };
     if (done) await this.prisma.restTaskTick.createMany({ data: [key], skipDuplicates: true });
@@ -741,7 +742,7 @@ export class StudentViewService {
 
   async completeDay(studentId: string, kind: 'REVIEW' | 'WRAP' | 'CONSOLIDATION', detail?: string, taskIds: number[] = []): Promise<void> {
     if (kind === 'REVIEW' && !detail) throw new ApiError(400, 'review_detail_required');
-    const today = riyadhDate();
+    const today = programDate();
     let ticked: number[] = [];
     if (kind === 'REVIEW') {
       // Only today's tasks of her own track are kept, with those she ticked on their own before.
@@ -774,7 +775,7 @@ export class StudentViewService {
   }
 
   async achievements(studentId: string, period: 'week' | 'month') {
-    const today = riyadhDate();
+    const today = programDate();
     const days = period === 'week' ? 7 : 28;
     const since = plusDays(today, -(days - 1));
     const plan = await this.prisma.studentPlan.findUnique({
@@ -811,7 +812,7 @@ export class StudentViewService {
             const key = iso(date);
             return {
               label: DAY_NAMES[date.getUTCDay()].replace('ال', '').charAt(0),
-              value: average(scores.filter(({ createdAt }) => iso(riyadhDate(createdAt)) === key)) ?? 0,
+              value: average(scores.filter(({ createdAt }) => iso(programDate(createdAt)) === key)) ?? 0,
             };
           })
         : Array.from({ length: 4 }, (_, offset) => {
@@ -842,7 +843,7 @@ export class StudentViewService {
   }
 
   async badgeBoard(studentId: string) {
-    const today = riyadhDate();
+    const today = programDate();
     const weekStart = plusDays(today, -today.getUTCDay());
     const [badges, plan, gates, messages] = await Promise.all([
       this.badgeService.forStudent(studentId),
@@ -895,7 +896,7 @@ export class StudentViewService {
 
   /** The student's history: units done, recitations, gates and review days, newest first. */
   async log(studentId: string, period: 'week' | 'month' | 'all') {
-    const today = riyadhDate();
+    const today = programDate();
     const since = period === 'all' ? undefined : plusDays(today, period === 'week' ? -6 : -29);
     const plan = await this.prisma.studentPlan.findUnique({
       where: { studentId },
@@ -1117,7 +1118,7 @@ export class StudentViewService {
 
   /** Each recited segment's next date, from the teacher's latest verdict and the student's reviews since. */
   async reviewSchedule(studentId: string) {
-    const today = riyadhDate();
+    const today = programDate();
     const student = await this.prisma.user.findUnique({ where: { id: studentId }, select: { trackTemplate: { select: { reviewIntervals: true } } } });
     const rows = await this.prisma.evaluation.findMany({
       where: { studentId, segmentStatus: { not: null }, surah: { not: null } },
@@ -1142,7 +1143,7 @@ export class StudentViewService {
       const dueOn = nextSegmentReview({
         mastered,
         reviews: row.reviews.length,
-        since: row.reviews[0]?.doneOn ?? riyadhDate(row.createdAt),
+        since: row.reviews[0]?.doneOn ?? programDate(row.createdAt),
         intervals: student?.trackTemplate?.reviewIntervals,
       });
       return [
@@ -1173,7 +1174,7 @@ export class StudentViewService {
   async markSegmentReviewed(studentId: string, evaluationId: string): Promise<void> {
     const row = await this.prisma.evaluation.findFirst({ where: { id: evaluationId, studentId, segmentStatus: { not: null } }, select: { id: true } });
     if (!row) throw new ApiError(404, 'not_found');
-    await this.prisma.segmentReview.createMany({ data: [{ evaluationId, doneOn: riyadhDate() }], skipDuplicates: true });
+    await this.prisma.segmentReview.createMany({ data: [{ evaluationId, doneOn: programDate() }], skipDuplicates: true });
   }
 
   /**

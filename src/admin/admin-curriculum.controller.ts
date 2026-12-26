@@ -26,6 +26,7 @@ import {
   appUpdatesSettingsSchema,
   attendanceSettingsSchema,
   liveSessionsSettingsSchema,
+  programDaySettingsSchema,
   landingSettingsSchema,
   enrollmentSettingsSchema,
   registrationSettingsSchema,
@@ -324,6 +325,14 @@ export class AdminCurriculumController {
   @HttpCode(204)
   async saveAttendance(@CurrentStaff() staff: StaffActor, @Body({ schema: attendanceSettingsSchema }) body: z.infer<typeof attendanceSettingsSchema>) {
     await this.admin.saveSetting(staff, 'attendance', body);
+  }
+
+  /** When the program's day begins: the hour the new wird opens and the day before closes. */
+  @Put('settings/program-day')
+  @Permissions('settings.manage')
+  @HttpCode(204)
+  async saveProgramDay(@CurrentStaff() staff: StaffActor, @Body({ schema: programDaySettingsSchema }) body: z.infer<typeof programDaySettingsSchema>) {
+    await this.admin.saveSetting(staff, 'programDay', body);
   }
 
   /** Whether circles that recite by recording, by their track or their own mode, are closed to isma and voice sessions. */

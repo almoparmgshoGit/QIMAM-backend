@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
+import { minutesAfterDayStart, programDayStartMinutes, toProgramDay } from '../common/program-day.js';
 import { attendanceWindow } from '../common/attendance-window.js';
 import { supervisedCircle } from '../common/supervision.js';
 import { forSection, hasAlternatives } from '../common/sections.js';
@@ -92,6 +93,15 @@ export function localClock(timeZone: string | null, now: Date): LocalClock {
     minutes: Math.floor(seconds / 60),
     dayStart: new Date(now.getTime() - seconds * 1000),
   };
+}
+
+/**
+ * The student's clock in the program's day, whose `minutes` and `dayStart` count from the hour the day begins: at 02:00
+ * with the day beginning at 04:00, it is still the day before, late in it.
+ */
+export function programClock(timeZone: string | null, now: Date): LocalClock {
+  const clock = localClock(timeZone, toProgramDay(now));
+  return { ...clock, dayStart: new Date(clock.dayStart.getTime() + programDayStartMinutes() * 60_000) };
 }
 
 @Injectable()
@@ -337,8 +347,8 @@ export class NotificationsService {
     const pauses = await pausesFor(this.prisma, plans.map(({ studentId }) => studentId));
     const due = new Map<string, string[]>();
     for (const plan of plans) {
-      const clock = localClock(plan.student.timeZone, now);
-      if (clock.minutes < plan.student.reminderMinutes || !plan.template.wirdDays.includes(clock.weekday)) continue;
+      const clock = programClock(plan.student.timeZone, now);
+      if (clock.minutes < minutesAfterDayStart(plan.student.reminderMinutes) || !plan.template.wirdDays.includes(clock.weekday)) continue;
       if (pauseOn(pauses.get(plan.studentId), new Date(`${clock.date}T00:00:00Z`))) continue;
       if (plan.logs.some(({ createdAt }) => createdAt >= clock.dayStart)) continue;
       due.set(clock.date, [...(due.get(clock.date) ?? []), plan.studentId]);
@@ -370,8 +380,8 @@ export class NotificationsService {
     });
     const due = new Map<string, string[]>();
     for (const plan of plans) {
-      const clock = localClock(plan.student.timeZone, now);
-      if (clock.minutes < plan.student.reminderMinutes || plan.template.wirdDays.includes(clock.weekday)) continue;
+      const clock = programClock(plan.student.timeZone, now);
+      if (clock.minutes < minutesAfterDayStart(plan.student.reminderMinutes) || plan.template.wirdDays.includes(clock.weekday)) continue;
       if (plan.student.dayCompletions.some(({ createdAt }) => createdAt >= clock.dayStart)) continue;
       due.set(clock.date, [...(due.get(clock.date) ?? []), plan.studentId]);
     }

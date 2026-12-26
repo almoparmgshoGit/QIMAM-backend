@@ -1,7 +1,7 @@
 import argon2 from 'argon2';
 import request from 'supertest';
 import { randomId } from '../src/common/ids.js';
-import { riyadhDate } from '../src/common/staff-api.js';
+import { programDate } from '../src/common/program-day.js';
 import { createTestApp, keepStaffSignedIn, register, type TestApp, trackIdOf } from './helpers.js';
 
 const ORIGIN = 'http://localhost:3000';
@@ -111,7 +111,7 @@ describe('teacher and supervisor against the functional map', () => {
     expect(await home()).toBe(0);
 
     const plan = await t.prisma.studentPlan.findUniqueOrThrow({ where: { studentId: room.student.id }, select: { id: true } });
-    await t.prisma.wirdLog.create({ data: { planId: plan.id, unitIndex: 0, source: 'STUDENT', doneOn: riyadhDate() } });
+    await t.prisma.wirdLog.create({ data: { planId: plan.id, unitIndex: 0, source: 'STUDENT', doneOn: programDate() } });
     await t.prisma.studentPlan.update({ where: { id: plan.id }, data: { completedUnits: 1 } });
     expect(await home()).toBe(1);
   });

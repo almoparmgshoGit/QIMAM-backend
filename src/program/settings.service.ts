@@ -1,5 +1,6 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, type OnModuleInit } from '@nestjs/common';
 import { z } from 'zod';
+import { PROGRAM_DAY_STARTS_AT_PATTERN, setProgramDayStart } from '../common/program-day.js';
 import { scoreSchema } from '../common/score.js';
 import { phoneField } from '../common/staff-api.js';
 import type { Prisma } from '../generated/prisma/client.js';
@@ -80,6 +81,14 @@ export const attendanceSettingsSchema = z.strictObject({
   enabled: z.boolean(),
   opensAt: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'not a time such as 06:00'),
   hours: z.number().int().min(1).max(24),
+});
+
+/**
+ * When the program's day begins, Riyadh time: the new wird opens and the day before closes, its wird, review,
+ * consolidation, daily tasks and automatic attendance. Class, lesson and exam times stay on the calendar.
+ */
+export const programDaySettingsSchema = z.strictObject({
+  startsAt: z.string().regex(PROGRAM_DAY_STARTS_AT_PATTERN, 'not a time from 00:00 to 11:59'),
 });
 
 /**
@@ -342,6 +351,7 @@ const SCHEMAS = {
   registration: registrationSettingsSchema,
   appUpdates: appUpdatesSettingsSchema,
   attendance: attendanceSettingsSchema,
+  programDay: programDaySettingsSchema,
   liveSessions: liveSessionsSettingsSchema,
   stageExam: stageExamSettingsSchema,
   signIn: signInSettingsSchema,
@@ -379,6 +389,7 @@ const DEFAULTS: { [K in SettingKey]: SettingValue<K> } = {
     otaNotice: OTA_NOTICE_DEFAULT,
   },
   attendance: { enabled: false, opensAt: '06:00', hours: 20 },
+  programDay: { startsAt: '04:00' },
   liveSessions: { blockRecordingCircles: false },
   stageExam: {
     division: 'SURAHS',
@@ -418,8 +429,13 @@ const DEFAULTS: { [K in SettingKey]: SettingValue<K> } = {
 };
 
 @Injectable()
-export class SettingsService {
+export class SettingsService implements OnModuleInit {
   constructor(private readonly prisma: PrismaService) {}
+
+  /** Before any request is served, so no wird is ever dated by the wrong day. */
+  async onModuleInit(): Promise<void> {
+    setProgramDayStart((await this.get('programDay')).startsAt);
+  }
 
   /** A stored value that no longer fits its shape falls back to the default, rather than breaking every request. */
   async get<K extends SettingKey>(key: K): Promise<SettingValue<K>> {
@@ -464,5 +480,6 @@ export class SettingsService {
   async set<K extends SettingKey>(key: K, value: SettingValue<K>): Promise<void> {
     const json = value as Prisma.InputJsonValue;
     await this.prisma.appSetting.upsert({ where: { key }, create: { key, value: json }, update: { value: json } });
+    if (key === 'programDay') setProgramDayStart((value as SettingValue<'programDay'>).startsAt);
   }
 }

@@ -4,7 +4,8 @@ import { ApiError } from '../common/api-error.js';
 import { presentFromWork, WIRD_DONE_TITLE } from '../common/attendance-present.js';
 import { attendanceWindow } from '../common/attendance-window.js';
 import { CIRCLE_LIVE_SELECT, circleTakesLiveRecitation, studentRecitation, studentTakesLiveRecitation } from '../common/circle-recitation.js';
-import { ATTENDANCE_DAY, attendanceRate, isUniqueViolation, pageArgs, riyadhDate, riyadhDayStart } from '../common/staff-api.js';
+import { minutesIntoProgramDate, programDate } from '../common/program-day.js';
+import { ATTENDANCE_DAY, attendanceRate, isUniqueViolation, pageArgs } from '../common/staff-api.js';
 import { findSurah, SURAHS } from '../common/surahs.js';
 import type { AttendanceStatus } from '../generated/prisma/enums.js';
 import { AuditService } from '../prisma/audit.service.js';
@@ -346,11 +347,13 @@ export class TeacherService implements OnModuleInit {
       select: { studentId: true, attendance: true, title: true, createdAt: true },
     });
     const markOf = new Map(marked.map((row) => [row.studentId, row]));
-    // What was done is the sheet's day's. The current sheet reads today's, as the student's wird is recorded on
-    // today's date while the sheet may still be the day a window past midnight opened on.
+    // What was done is the sheet's day's. The current sheet reads the program's day once that has moved past it, as
+    // when a window runs on after the next day's wird has begun. A sheet opened before its wird day has begun shows
+    // nothing done yet.
+    const programDay = programDate();
     const studentIds = members.map(({ student }) => student.id);
     const summaries = current ? await this.plans.summaries(studentIds) : null;
-    const done = await this.dayWorkOn(studentIds, current ? riyadhDate() : date, summaries ?? undefined);
+    const done = await this.dayWorkOn(studentIds, current && programDay > date ? programDay : date, summaries ?? undefined);
     return {
       date,
       /** The day attendance is taken for now. Days before it, back to the oldest, can still be corrected. */
@@ -459,7 +462,7 @@ export class TeacherService implements OnModuleInit {
   async listTasks(teacher: TeacherRef, query: ListTasksDto) {
     const circles = await this.circles(teacher.id);
     const circleIds = circles.map(({ id }) => id);
-    const today = riyadhDate();
+    const today = programDate();
 
     const [tasks, memberCounts] = await Promise.all([
       this.prisma.task.findMany({
@@ -475,7 +478,7 @@ export class TeacherService implements OnModuleInit {
     const circleSize = new Map(memberCounts.map((row) => [row.circleId, row._count]));
 
     const now = new Date();
-    const minutesNow = ((now.getTime() - riyadhDayStart(now).getTime()) / 60_000) | 0;
+    const minutesNow = minutesIntoProgramDate(now);
     const rows = tasks.map((task) => {
       const total = task.studentId ? 1 : (circleSize.get(task.circleId) ?? 0);
       // A daily task counts today's completions only.
@@ -817,7 +820,7 @@ export class TeacherService implements OnModuleInit {
    * day's review or consolidation completed. A skipped surah or a surah's wrap isn't a wird.
    */
   private async wirdDoneToday(studentIds: string[], known?: Map<string, PlanSummary>): Promise<Set<string>> {
-    return new Set((await this.dayWorkOn(studentIds, riyadhDate(), known)).keys());
+    return new Set((await this.dayWorkOn(studentIds, programDate(), known)).keys());
   }
 
   /**
@@ -828,7 +831,7 @@ export class TeacherService implements OnModuleInit {
   private async dayWorkOn(studentIds: string[], day: Date, known?: Map<string, PlanSummary>): Promise<Map<string, DayWork>> {
     const result = new Map<string, DayWork>();
     if (studentIds.length === 0) return result;
-    const today = day.getTime() === riyadhDate().getTime();
+    const today = day.getTime() === programDate().getTime();
     const [wirdLogs, days, summaries] = await Promise.all([
       this.prisma.wirdLog.findMany({
         where: { doneOn: day, source: { in: ['STUDENT', 'TEACHER'] }, plan: { studentId: { in: studentIds } } },
@@ -855,7 +858,7 @@ export class TeacherService implements OnModuleInit {
   }
 
   /** The date in the key keeps one record per student per day, however many times it is saved. A later record of the day replaces it. */
-  private attendanceUpsert(teacherId: string, studentId: string, circleId: string, attendance: AttendanceStatus, attendanceOn = riyadhDate()) {
+  private attendanceUpsert(teacherId: string, studentId: string, circleId: string, attendance: AttendanceStatus, attendanceOn = programDate()) {
     return this.prisma.evaluation.upsert({
       where: { studentId_attendanceOn: { studentId, attendanceOn } },
       create: { studentId, teacherId, circleId, title: 'حضور', attendance, attendanceOn },
@@ -983,7 +986,7 @@ export class TeacherService implements OnModuleInit {
     dto: EvaluationInput,
     {
       liveSessionId,
-      day = riyadhDate(),
+      day = programDate(),
       fromRecording = false,
     }: { liveSessionId?: string; day?: Date; fromRecording?: boolean } = {},
   ) {

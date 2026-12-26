@@ -3,7 +3,7 @@ import { Injectable } from '@nestjs/common';
 import type { StaffActor } from '../auth/staff.decorators.js';
 import { ApiError } from '../common/api-error.js';
 import { assertTrackFitsSection, trackFitsSection } from '../common/sections.js';
-import { riyadhDate } from '../common/staff-api.js';
+import { programDate } from '../common/program-day.js';
 import type { ReviewFinalKind } from '../generated/prisma/enums.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { NotificationsService } from './notifications.service.js';
@@ -72,7 +72,7 @@ export class ReviewService {
       }),
     ]);
 
-    const today = riyadhDate();
+    const today = programDate();
     const scopeDone = plan.status === 'COMPLETED';
     // After a failure the track extends, the extended date is what the student waits for, whatever the rule.
     const extended = last && !last.passed && template.reviewFailAction === 'EXTEND' && plan.reviewEndsOn !== null;
@@ -186,7 +186,7 @@ export class ReviewService {
 
   private async afterFailure(studentId: string, action: 'RETAKE' | 'EXTEND' | 'RESTART', extendDays: number) {
     if (action === 'EXTEND') {
-      const until = new Date(riyadhDate().getTime() + Math.max(1, extendDays) * DAY_MS);
+      const until = new Date(programDate().getTime() + Math.max(1, extendDays) * DAY_MS);
       await this.prisma.studentPlan.updateMany({ where: { studentId }, data: { reviewEndsOn: until } });
       await this.notify(studentId, `تمدّدت مراجعتك ${Math.max(1, extendDays)} يومًا، ثم {{يمكنك|يمكنكِ}} طلب الاختبار من جديد.`);
     } else if (action === 'RESTART') {

@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { BadgesService } from '../badges/badges.service.js';
 import { ApiError } from '../common/api-error.js';
 import { WIRD_DONE_TITLE } from '../common/attendance-present.js';
+import { programDate } from '../common/program-day.js';
 import { isUniqueViolation, riyadhDate } from '../common/staff-api.js';
 import { findSurah } from '../common/surahs.js';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -174,7 +175,7 @@ export class StudentProgramService {
     if (!membership) return this.correctionWithoutCircle(studentId);
 
     const now = new Date();
-    const today = riyadhDate();
+    const today = programDate();
     const teacherId = membership.circle.teacher?.id;
     const since = new Date(today.getTime() - (ATTENDANCE_DAYS - 1) * DAY_MS);
     const [tasks, evaluations, nextSession, attendance, teacherBadges, attendanceRows] = await Promise.all([
@@ -355,7 +356,7 @@ export class StudentProgramService {
     });
     if (!task) throw new ApiError(404, 'not_found');
 
-    const dueOn = task.recurrence === 'DAILY' || !task.dueAt ? riyadhDate() : riyadhDate(task.dueAt);
+    const dueOn = task.recurrence === 'DAILY' || !task.dueAt ? programDate() : riyadhDate(task.dueAt);
     const { count } = await this.prisma.taskCompletion.createMany({ data: [{ taskId, studentId, dueOn }], skipDuplicates: true });
     if (count === 1) {
       const student = await this.prisma.user.findUniqueOrThrow({ where: { id: studentId }, select: { fullName: true } });

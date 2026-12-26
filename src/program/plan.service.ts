@@ -7,7 +7,7 @@ import { studentCircleRecitation } from '../common/circle-recitation.js';
 import { circleConsolidationDays, consolidationDaysFor, consolidationHoldFor } from './consolidation.js';
 import { pausesFor } from './plan-pause.js';
 import { hasRecordingExcuse } from './session-step.js';
-import { riyadhDate } from '../common/staff-api.js';
+import { programDate } from '../common/program-day.js';
 import { findSurah } from '../common/surahs.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import type { ConsolidationEnd, DailyUnit, GateMode, WirdSource } from '../generated/prisma/enums.js';
@@ -168,7 +168,7 @@ export class PlanService {
     const from = startSurah === null ? 0 : Math.max(order.indexOf(startSurah), 0);
     const surahOrder = [...order.slice(from), ...order.slice(0, from)];
 
-    const startOn = laterOf(riyadhDate(), startDateOf(student));
+    const startOn = laterOf(programDate(), startDateOf(student));
     await this.prisma.studentPlan.createMany({
       data: [
         {
@@ -190,7 +190,7 @@ export class PlanService {
    * a plan yet, the date waits for the plan to start.
    */
   async setStartDate(studentId: string, startsOn: Date | null): Promise<{ startOn: Date | null }> {
-    const today = riyadhDate();
+    const today = programDate();
     if (startsOn && startsOn < today) throw new ApiError(422, 'start_date_past');
     const dates = await this.prisma.user.findUnique({ where: { id: studentId }, select: START_DATES });
     const target = startsOn ?? (dates ? groupStartOf(dates) : null);
@@ -224,7 +224,7 @@ export class PlanService {
    */
   async followStartDate(studentIds: string[]): Promise<{ moved: number; begun: number }> {
     if (studentIds.length === 0) return { moved: 0, begun: 0 };
-    const today = riyadhDate();
+    const today = programDate();
     const students = await this.prisma.user.findMany({
       where: { id: { in: studentIds } },
       select: {
@@ -267,7 +267,7 @@ export class PlanService {
    * theirs. Plans not yet worked on move to the new day.
    */
   async setTrackStartDate(trackId: string, startsOn: Date | null): Promise<{ moved: number; begun: number }> {
-    if (startsOn && startsOn < riyadhDate()) throw new ApiError(422, 'start_date_past');
+    if (startsOn && startsOn < programDate()) throw new ApiError(422, 'start_date_past');
     await this.prisma.trackTemplate.update({ where: { id: trackId }, data: { planStartsOn: startsOn } });
     const students = await this.prisma.user.findMany({ where: { role: 'STUDENT', trackTemplateId: trackId, plan: { isNot: null } }, select: { id: true } });
     return this.followStartDate(students.map(({ id }) => id));
@@ -275,7 +275,7 @@ export class PlanService {
 
   /** Sets the day plans in a circle begin, or clears it to follow the track. Students with a date of their own keep it. */
   async setCircleStartDate(circleId: string, startsOn: Date | null): Promise<{ moved: number; begun: number }> {
-    if (startsOn && startsOn < riyadhDate()) throw new ApiError(422, 'start_date_past');
+    if (startsOn && startsOn < programDate()) throw new ApiError(422, 'start_date_past');
     await this.prisma.circle.update({ where: { id: circleId }, data: { planStartsOn: startsOn } });
     const members = await this.prisma.circleMembership.findMany({ where: { circleId, leftAt: null }, select: { studentId: true } });
     return this.followStartDate(members.map(({ studentId }) => studentId));
@@ -318,7 +318,7 @@ export class PlanService {
     ]);
     const pendingBy = new Map(pending.map((gate) => [gate.studentId, gate]));
     const passedBy = new Map(passed.map((row) => [row.studentId, row._count]));
-    const today = riyadhDate();
+    const today = programDate();
 
     for (const plan of plans) {
       const rules = this.rulesOf(plan.template, circleDays.get(plan.studentId), pauses.get(plan.studentId));
@@ -360,7 +360,7 @@ export class PlanService {
       where: { studentId },
       include: { template: { select: { name: true, dailyUnit: true, dailyAyahs: true, wirdDays: true, consolidationDays: true, consolidationEnd: true } } },
     });
-    const today = riyadhDate();
+    const today = programDate();
     const resolved = plan && (await this.rulesAndHold(plan, plan.template, today));
     if (!plan || !resolved) return null;
     const { rules, hold } = resolved;
@@ -401,7 +401,7 @@ export class PlanService {
    */
   async assertWirdOpen(planId: string): Promise<void> {
     const plan = await this.prisma.studentPlan.findUnique({ where: { id: planId }, select: { startOn: true } });
-    if (plan && plan.startOn > riyadhDate()) throw new ApiError(409, 'plan_not_started');
+    if (plan && plan.startOn > programDate()) throw new ApiError(409, 'plan_not_started');
     const wird = await this.todayWird(planId);
     if (wird.paused) throw new ApiError(409, 'plan_paused');
     if (wird.hold) throw new ApiError(409, 'consolidation_pending');
@@ -414,7 +414,7 @@ export class PlanService {
    * opens, even with portions still owed, until its consolidation days are over.
    */
   async todayWird(planId: string): Promise<{ doneUnit: number | null; total: number; done: number; hold: ConsolidationHold | null; paused?: boolean }> {
-    const today = riyadhDate();
+    const today = programDate();
     const [plan, logs] = await Promise.all([
       this.prisma.studentPlan.findUnique({
         where: { id: planId },
@@ -472,7 +472,7 @@ export class PlanService {
         template: { select: { wirdSteps: true, recitationMode: true, repeatTarget: true, reviewTarget: true, listenTarget: true, dailyUnit: true, dailyAyahs: true } },
       },
     });
-    if (!plan || plan.status !== 'ACTIVE' || plan.startOn > riyadhDate()) return;
+    if (!plan || plan.status !== 'ACTIVE' || plan.startOn > programDate()) return;
     const config = wirdConfigOf(plan.template, await studentCircleRecitation(this.prisma, studentId));
     const step = config.steps.find(({ kind }) => kind === 'SESSION');
     if (!step) return;
@@ -486,7 +486,7 @@ export class PlanService {
       const spent = await this.prisma.wirdLog.count({
         where: {
           planId: plan.id,
-          OR: [{ source: 'TEACHER', doneOn: riyadhDate() }, ...(startedAt ? [{ source: { not: 'SKIP' as const }, createdAt: { gte: startedAt } }] : [])],
+          OR: [{ source: 'TEACHER', doneOn: programDate() }, ...(startedAt ? [{ source: { not: 'SKIP' as const }, createdAt: { gte: startedAt } }] : [])],
         },
       });
       if (spent > 0) return;
@@ -543,7 +543,7 @@ export class PlanService {
       if (sessions.some(({ number }) => !progress?.doneSessions.includes(number))) throw new ApiError(409, 'wird_sessions_incomplete');
     }
 
-    const today = riyadhDate();
+    const today = programDate();
     const gateSettings = await this.settings.get('gate');
     await this.prisma.$transaction(async (tx) => {
       // The index in the condition means two requests at once can't both advance past the same unit.
@@ -594,7 +594,7 @@ export class PlanService {
   /**
    * Attendance is automatic in every circle: finishing the day's wird (every portion owed), or the day's review or
    * consolidation (`DAY`), makes her present, and her teacher needn't mark it. A circle's day runs past midnight until
-   * its `attendanceEndsAt` (01:00 by default), so a wird finished at 00:30 still makes her present for the day before.
+   * its `attendanceEndsAt`, or the end of the program's own day if later, so a wird finished before then still makes her present for the day before.
    * The teacher's sheet can still mark lateness or an excuse, which this doesn't overwrite.
    */
   async presentForWork(studentId: string, kind: 'WIRD' | 'DAY'): Promise<void> {
@@ -604,8 +604,8 @@ export class PlanService {
     });
     if (!membership) return;
     const now = new Date();
-    const today = riyadhDate(now);
-    // The circle's day still running: yesterday between midnight and its end, today otherwise.
+    const today = programDate(now);
+    // The circle's day still running: yesterday from the new wird until its end, today otherwise.
     const day = circleAttendanceDay(membership.circle.attendanceEndsAt, now);
     const days: Date[] = [];
     if (kind === 'DAY') {
@@ -805,7 +805,7 @@ export class PlanService {
     const { examDelayDays } = await this.settings.get('gate');
     const { count } = await this.prisma.surahGate.updateMany({
       where: { id: gate.id, status: 'PENDING' },
-      data: { wrapCount: 0, returnNote: note, testDueOn: plusDays(riyadhDate(), examDelayDays) },
+      data: { wrapCount: 0, returnNote: note, testDueOn: plusDays(programDate(), examDelayDays) },
     });
     if (count !== 1) throw new ApiError(409, 'invalid_gate_state');
     await this.audit.record(actor, 'gate.return', { type: 'student', id: gate.studentId }, { surah: gate.surah });
@@ -822,7 +822,7 @@ export class PlanService {
 
     const units = this.unitsOf(rules, plan);
     const remaining = units.slice(plan.completedUnits).filter((unit) => unit.surah === surah);
-    const today = riyadhDate();
+    const today = programDate();
 
     if (remaining.length > 0) {
       if (units[plan.completedUnits].surah !== surah) throw new ApiError(409, 'not_current_surah');
@@ -966,7 +966,7 @@ export class PlanService {
     index: number,
     where: Prisma.StudentPlanWhereInput = {},
     extra: Prisma.StudentPlanUpdateManyMutationInput = {},
-    from: Date = riyadhDate(),
+    from: Date = programDate(),
   ): Promise<void> {
     // Gates of the surahs still to memorize go, and so does any gate still waiting before them.
     const ahead = [...new Set(units.slice(index).map((unit) => unit.surah))];
@@ -1039,7 +1039,7 @@ export class PlanService {
 
     const { plan, units, index } = await this.ownResume(studentId, surah, toAyah);
     // Work she recorded from the new place on is undone. A finished plan is checked again in the update itself.
-    const today = riyadhDate();
+    const today = programDate();
     const from = startsOn === 'tomorrow' ? plusDays(today, 1) : today;
     await this.moveTo(plan, units, index, { status: { not: 'COMPLETED' } }, { selfPositionedAt: new Date() }, from);
     await this.prisma.auditLog.create({
@@ -1100,7 +1100,7 @@ export class PlanService {
   }
 
   private async closeGate(gate: GateRow, status: 'PASSED' | 'SKIPPED', actor: StaffActor | null, score: number | null): Promise<void> {
-    const today = riyadhDate();
+    const today = programDate();
     const waited = Math.max(0, Math.round((today.getTime() - gate.openedOn.getTime()) / DAY_MS));
     await this.prisma.$transaction(async (tx) => {
       const { count } = await tx.surahGate.updateMany({
@@ -1225,7 +1225,7 @@ export class PlanService {
     // With approval waived, her own «حضرت الدرس» is enough.
     const lessonConfirmedAt = gate.lessonConfirmedAt ?? (context.approvalWaived ? gate.lessonAttendedAt : null);
 
-    const today = riyadhDate();
+    const today = programDate();
     // With both hers and her circle's, the later date holds.
     const postponedTo =
       context.exceptions
@@ -1296,7 +1296,7 @@ export class PlanService {
     plan: { id: string; studentId: string; completedUnits: number; surahOrder: number[]; pageRange: number[] },
     rules: PlanRules,
     end: ConsolidationEnd,
-    today = riyadhDate(),
+    today = programDate(),
   ) {
     return consolidationHoldFor(this.prisma, plan, this.unitsOf(rules, plan), rules, end, today);
   }
@@ -1308,7 +1308,7 @@ export class PlanService {
   async rulesAndHold(
     plan: { id: string; studentId: string; completedUnits: number; surahOrder: number[]; pageRange: number[] },
     template: { dailyUnit: DailyUnit | null; dailyAyahs: number | null; wirdDays: number[]; consolidationDays: number; consolidationEnd: ConsolidationEnd },
-    today = riyadhDate(),
+    today = programDate(),
   ): Promise<{ rules: PlanRules; hold: ConsolidationHold | null } | null> {
     const rules = await this.studentRulesOf(plan.studentId, template);
     if (!rules) return null;

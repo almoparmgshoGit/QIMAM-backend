@@ -1,3 +1,4 @@
+import { programDate, programDayStartMinutes } from './program-day.js';
 import { riyadhDate } from './staff-api.js';
 
 const MINUTE_MS = 60 * 1000;
@@ -17,7 +18,7 @@ export interface AttendanceWindow {
   enabled: boolean;
   /** Always true when the administration set no window. */
   open: boolean;
-  /** The day attendance taken now is for: the day the open window opened on, otherwise today in Riyadh. */
+  /** The day attendance taken now is for: the day the open window opened on, otherwise the program's day. */
   day: Date;
   /** The open window's times, or the next one's while closed. Null with no window. */
   opensAt: Date | null;
@@ -36,7 +37,7 @@ function openingOn(day: Date, opensAt: string): Date {
  */
 export function attendanceWindow(setting: AttendanceWindowSetting, now = new Date()): AttendanceWindow {
   const today = riyadhDate(now);
-  if (!setting.enabled) return { enabled: false, open: true, day: today, opensAt: null, closesAt: null };
+  if (!setting.enabled) return { enabled: false, open: true, day: programDate(now), opensAt: null, closesAt: null };
 
   const length = setting.hours * HOUR_MS;
   // Today's window, then yesterday's in case it is still running. At most 24 hours long, the two never overlap.
@@ -48,16 +49,16 @@ export function attendanceWindow(setting: AttendanceWindowSetting, now = new Dat
   }
   const todays = openingOn(today, setting.opensAt);
   const next = todays > now ? todays : openingOn(new Date(today.getTime() + DAY_MS), setting.opensAt);
-  return { enabled: true, open: false, day: today, opensAt: next, closesAt: new Date(next.getTime() + length) };
+  return { enabled: true, open: false, day: programDate(now), opensAt: next, closesAt: new Date(next.getTime() + length) };
 }
 
 /**
- * The latest day whose attendance taking has closed by `now`: its window's end, or with no window, its midnight in
- * Riyadh. What wasn't recorded for it by then is an absence.
+ * The latest day whose attendance taking has closed by `now`: its window's end, or with no window, the start of
+ * the program's next day. What wasn't recorded for it by then is an absence.
  */
 export function lastClosedDay(setting: AttendanceWindowSetting, now = new Date()): Date {
   const today = riyadhDate(now);
-  if (!setting.enabled) return new Date(today.getTime() - DAY_MS);
+  if (!setting.enabled) return new Date(programDate(now).getTime() - DAY_MS);
   const length = setting.hours * HOUR_MS;
   for (const day of [today, new Date(today.getTime() - DAY_MS)]) {
     if (openingOn(day, setting.opensAt).getTime() + length <= now.getTime()) return day;
@@ -78,10 +79,11 @@ function minutesOf(time: string): number {
 
 /**
  * The day a moment's automatic attendance is for, in a circle whose day runs until `endsAt` after midnight: from
- * midnight to `endsAt` still belongs to the day before.
+ * midnight to `endsAt` still belongs to the day before. It never ends before the program's own day does, or a student
+ * would be absent for a day whose wird is still open.
  */
 export function circleAttendanceDay(endsAt: string, now = new Date()): Date {
-  return riyadhDate(new Date(now.getTime() - minutesOf(endsAt) * MINUTE_MS));
+  return riyadhDate(new Date(now.getTime() - Math.max(minutesOf(endsAt), programDayStartMinutes()) * MINUTE_MS));
 }
 
 /** The latest day of a circle whose attendance has ended by `now`. */

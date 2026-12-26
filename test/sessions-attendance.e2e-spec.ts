@@ -4,7 +4,7 @@ import request from 'supertest';
 import { WebSocket } from 'ws';
 import { WIRD_DONE_TITLE } from '../src/common/attendance-present.js';
 import { randomId } from '../src/common/ids.js';
-import { riyadhDate } from '../src/common/staff-api.js';
+import { programDate, programDayStartMinutes } from '../src/common/program-day.js';
 import { createTestApp, register, type TestApp, trackIdOf } from './helpers.js';
 
 const ORIGIN = 'http://localhost:3000';
@@ -179,11 +179,11 @@ describe('sessions, attendance, certificates', () => {
       const studentId = room.student.id;
       const { circleId } = (await t.prisma.circleMembership.findFirstOrThrow({ where: { studentId, leftAt: null } }));
       await t.prisma.evaluation.create({
-        data: { studentId, circleId, title: WIRD_DONE_TITLE, attendance: 'PRESENT', attendanceOn: riyadhDate() },
+        data: { studentId, circleId, title: WIRD_DONE_TITLE, attendance: 'PRESENT', attendanceOn: programDate() },
       });
       const save = (entry: Record<string, unknown>) =>
         room.teacher.client.post('/v1/teacher/attendance/sheet').send({ entries: [{ studentId, attendance: 'ABSENT', ...entry }] }).expect(200);
-      const today = () => t.prisma.evaluation.findFirstOrThrow({ where: { studentId, attendanceOn: riyadhDate() } });
+      const today = () => t.prisma.evaluation.findFirstOrThrow({ where: { studentId, attendanceOn: programDate() } });
 
       // The page showed her unmarked, and an older page says nothing: either way the wird's present stays.
       expect((await save({ seen: null })).body).toEqual({ kept: [studentId] });
@@ -207,6 +207,19 @@ describe('sessions, attendance, certificates', () => {
         .post('/v1/teacher/attendance/sheet')
         .send({ entries: [{ studentId: mine.student.id, attendance: 'PRESENT' }, { studentId: mine.student.id, attendance: 'ABSENT' }] })
         .expect(400);
+    });
+
+    it("begins the program's day at the hour the administration sets", async () => {
+      const before = (await admin.get('/v1/admin/settings').expect(200)).body.programDay;
+      expect(before).toEqual({ startsAt: '04:00' });
+      await admin.put('/v1/admin/settings/program-day').send({ startsAt: '12:00' }).expect(400);
+      try {
+        await admin.put('/v1/admin/settings/program-day').send({ startsAt: '05:30' }).expect(204);
+        expect((await admin.get('/v1/admin/settings').expect(200)).body.programDay).toEqual({ startsAt: '05:30' });
+        expect(programDayStartMinutes()).toBe(330);
+      } finally {
+        await admin.put('/v1/admin/settings/program-day').send(before).expect(204);
+      }
     });
 
     it('takes the teacher\'s marks only while the administration\'s window is open', async () => {

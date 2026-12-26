@@ -2,7 +2,8 @@ import { Injectable } from '@nestjs/common';
 import { restDayTasksOf } from '../program/rest-tasks.js';
 import type { StaffActor } from '../auth/staff.decorators.js';
 import { ApiError } from '../common/api-error.js';
-import { ATTENDANCE_DAY, riyadhDate } from '../common/staff-api.js';
+import { programDate } from '../common/program-day.js';
+import { ATTENDANCE_DAY } from '../common/staff-api.js';
 import { SURAH_PAGES } from '../common/mushaf.js';
 import { findSurah } from '../common/surahs.js';
 import { AuditService } from '../prisma/audit.service.js';
@@ -329,7 +330,7 @@ export class TeacherProgramService {
 
     const dailyUnit = plan?.template.dailyUnit;
     const units = dailyUnit ? buildUnits(dailyUnit, plan.surahOrder, plan.pageRange, plan.template.dailyAyahs) : [];
-    const today = riyadhDate().getTime();
+    const today = programDate().getTime();
     return {
       memorized: (plan?.logs ?? []).flatMap(({ unitIndex, source, doneOn }) => {
         const unit = units[unitIndex];

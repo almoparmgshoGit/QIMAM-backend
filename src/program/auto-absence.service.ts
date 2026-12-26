@@ -20,7 +20,7 @@ export const AUTO_ABSENT_TITLE = 'غياب تلقائي';
 const iso = (day: Date) => day.toISOString().slice(0, 10);
 
 /**
- * Once a circle's day has ended (at its attendanceEndsAt after midnight, 01:00 by default), a student who owed
+ * Once a circle's day has ended (at its attendanceEndsAt after midnight, or when the program's own day ends if later), a student who owed
  * that day and has nothing recorded for it is absent: she neither did the day's wird or review, which marks her
  * present, nor came into a session, nor did her teacher mark her. A day is owed while her plan runs and isn't paused,
  * a wird day or a review day alike. The teacher may still correct it on the sheet, and finishing the work late turns

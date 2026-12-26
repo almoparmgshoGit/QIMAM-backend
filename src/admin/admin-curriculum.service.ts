@@ -570,12 +570,13 @@ export class AdminCurriculumService {
       this.prisma.user.count({ where: { role: 'STUDENT', status: 'ACTIVE', admissionStatus: 'WAITLISTED' } }),
       this.settings.get('appUpdates'),
     ]);
-    const [landing, registration, attendance, liveSessions, circleTimes] = await Promise.all([
+    const [landing, registration, attendance, liveSessions, circleTimes, programDay] = await Promise.all([
       this.settings.get('landing'),
       this.settings.get('registration'),
       this.settings.get('attendance'),
       this.settings.get('liveSessions'),
       this.settings.get('circleTimes'),
+      this.settings.get('programDay'),
     ]);
     return {
       features,
@@ -591,6 +592,7 @@ export class AdminCurriculumService {
       registration,
       appUpdates,
       attendance,
+      programDay,
       liveSessions,
       circleTimes: circleTimes.items,
       landing,
