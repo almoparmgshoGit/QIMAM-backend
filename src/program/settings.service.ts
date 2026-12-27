@@ -147,7 +147,7 @@ export const appUpdatesSettingsSchema = z.strictObject({
 });
 
 /**
- * When the copy of the app built into the iPhone store release begins to be told to reopen (see stale-app). Null turns
+ * When the copy of the app built into a store release begins to be told to reopen (see stale-app). Null turns
  * it off. Set in the database only: it goes away once a store release holds the app's current screens.
  */
 export const staleAppSettingsSchema = z.strictObject({ reopenFrom: z.iso.datetime({ offset: true }).nullable() });

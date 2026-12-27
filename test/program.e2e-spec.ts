@@ -841,7 +841,7 @@ describe('program', () => {
       await admin.put('/v1/admin/gate-rules/conditions').send({ tafsir: true, wrap: true, wrapCount: 0, exam: true, passScore: 7, examDelayDays: 14 }).expect(400);
     });
 
-    it('tells the copy inside the iPhone store release to reopen, once that is turned on', async () => {
+    it('tells the copy inside a store release to reopen, once that is turned on', async () => {
       const seen = async (headers: Record<string, string>) =>
         ((await t.http().get('/v1/app-config').set(headers).expect(200)).body as { appUpdates: { minVersion: string | null } }).appUpdates.minVersion;
       const store = { 'User-Agent': 'qmm/6 CFNetwork/3896.200.61 Darwin/27.2.0' };
@@ -855,7 +855,9 @@ describe('program', () => {
         await setFrom('2026-01-01T03:00:00+03:00');
         expect(await seen(store)).toBe('999.0.0');
         expect(await seen({ ...store, 'X-App-Bundle': '1' })).toBeNull();
-        expect(await seen({ 'User-Agent': 'okhttp/4.12.0' })).toBeNull();
+        expect(await seen({ 'User-Agent': 'okhttp/4.12.0' })).toBe('999.0.0');
+        expect(await seen({ 'User-Agent': 'okhttp/4.12.0', 'X-App-Bundle': '1' })).toBeNull();
+        expect(await seen({ 'User-Agent': 'Mozilla/5.0' })).toBeNull();
       } finally {
         await setFrom(null);
       }
