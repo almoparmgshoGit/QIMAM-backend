@@ -564,9 +564,11 @@ describe('auth', () => {
     it('exposes only the listed fields', async () => {
       const { accessToken } = await register(t);
       const { body } = await me(accessToken).expect(200);
+      // Her number came with the account, so there is none to ask for.
+      expect((body as { phoneAsk: unknown }).phoneAsk).toBeNull();
       expect(Object.keys(body as object).sort()).toEqual(
         [
-          'admission', 'ageBand', 'avatarUrl', 'circleTime', 'city', 'country', 'email', 'guideRead', 'hasCircle', 'id', 'name', 'phone',
+          'admission', 'ageBand', 'avatarUrl', 'circleTime', 'city', 'country', 'email', 'guideRead', 'hasCircle', 'id', 'name', 'phone', 'phoneAsk',
           'preferences', 'region', 'section', 'trackId', 'trackStart',
         ].sort(),
       );

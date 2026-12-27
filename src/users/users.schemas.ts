@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { circleTimeSchema, trackSchema, trackStartSchema } from '../auth/auth.schemas.js';
+import { circleTimeSchema, phoneSchema, trackSchema, trackStartSchema } from '../auth/auth.schemas.js';
 
 /** A name the server itself can use, so one bad value can't reach the reminder job. */
 const timeZoneSchema = z
@@ -22,6 +22,8 @@ export const updateProfileSchema = z
       .optional(),
     /** The circle time, for a student who signed up without one. Once set, the administration changes it. */
     circleTime: circleTimeSchema.optional(),
+    /** The number staff reach a Google or Apple student on. No code proves it, so it never signs anyone in. */
+    contactPhone: phoneSchema.optional(),
     preferences: z
       .strictObject({
         language: z.enum(['ar', 'en']).optional(),
@@ -42,7 +44,10 @@ export const updateProfileSchema = z
       })
       .optional(),
   })
-  .refine((changes) => changes.track !== undefined || changes.circleTime !== undefined || changes.preferences !== undefined, 'nothing to update');
+  .refine(
+    ({ track, circleTime, contactPhone, preferences }) => [track, circleTime, contactPhone, preferences].some((change) => change !== undefined),
+    'nothing to update',
+  );
 
 export type UpdateProfileDto = z.infer<typeof updateProfileSchema>;
 

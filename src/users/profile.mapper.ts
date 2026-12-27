@@ -43,6 +43,9 @@ export interface ProfileRecord {
   id: string;
   fullName: string;
   phone: string | null;
+  contactPhone: string | null;
+  googleSub: string | null;
+  appleSub: string | null;
   contactEmail: string | null;
   avatarUrl: string | null;
   country: string | null;
@@ -63,6 +66,13 @@ export interface ProfileRecord {
   reminderMinutes: number;
 }
 
+/** Google students must give a contact number. Apple forbids requiring one of those who sign in with Apple. */
+function phoneAsk({ phone, contactPhone, googleSub, appleSub }: ProfileRecord): 'required' | 'optional' | null {
+  if (phone || contactPhone) return null;
+  if (googleSub) return 'required';
+  return appleSub ? 'optional' : null;
+}
+
 /** The explicit list of what a student may see of their own record. New columns stay private by default. */
 export function toProfile(record: ProfileRecord) {
   return {
@@ -70,6 +80,8 @@ export function toProfile(record: ProfileRecord) {
     name: record.fullName,
     /** Null for a student who signed up with Google or Apple. */
     phone: record.phone,
+    /** Whether the apps ask for a contact number, from a student who signed up before it was asked. */
+    phoneAsk: phoneAsk(record),
     /** The Google or Apple account's address, and Google's picture, for a student who signed up that way. */
     email: record.contactEmail,
     avatarUrl: record.avatarUrl,

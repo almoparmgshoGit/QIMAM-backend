@@ -25,6 +25,7 @@ describe('signing in with Google or Apple', () => {
   const finish = (signupToken: string, extra: object = {}) =>
     t.http().post('/v1/auth/social/register').send({ signupToken, ...NEW_STUDENT, ...extra });
   const me = (token: string) => t.http().get('/v1/me').set('Authorization', `Bearer ${token}`);
+  const patchMe = (token: string, changes: object) => t.http().patch('/v1/me').set('Authorization', `Bearer ${token}`).send(changes);
 
   /** Signs up a new Google account and returns its session. */
   async function signUpWithGoogle(sub: string, extra: object = {}) {
@@ -72,6 +73,24 @@ describe('signing in with Google or Apple', () => {
       const other = (await google(googleToken({ sub: 'g-contact-2' })).expect(200)).body as { signupToken: string };
       await finish(other.signupToken, { phone: number }).expect(201);
       expect(await t.prisma.user.findUnique({ where: { phone: number } })).toBeNull();
+    });
+
+    it('asks a student with no number for one, and stops once she gives it', async () => {
+      const { accessToken } = await signUpWithGoogle('g-ask-1');
+      expect((await me(accessToken).expect(200)).body).toMatchObject({ phone: null, phoneAsk: 'required' });
+
+      await patchMe(accessToken, { contactPhone: '0551' }).expect(400);
+      const saved = await patchMe(accessToken, { contactPhone: '+966 55 123 0986' }).expect(200);
+      expect(saved.body).toMatchObject({ phone: null, phoneAsk: null });
+      expect((await me(accessToken).expect(200)).body.phoneAsk).toBeNull();
+      expect(t.sent).toHaveLength(0);
+      expect(await t.prisma.user.findUniqueOrThrow({ where: { googleSub: 'g-ask-1' } })).toMatchObject({ phone: null, contactPhone: '+966551230986' });
+    });
+
+    it('does not ask a student who gave her number at sign-up', async () => {
+      const { signupToken } = (await google(googleToken({ sub: 'g-ask-2' })).expect(200)).body as { signupToken: string };
+      const { accessToken } = (await finish(signupToken, { phone: '+966551230985' }).expect(201)).body as { accessToken: string };
+      expect((await me(accessToken).expect(200)).body.phoneAsk).toBeNull();
     });
 
     it('signs the same Google account in again to the same account, updating the picture but not the name', async () => {
@@ -150,7 +169,12 @@ describe('signing in with Google or Apple', () => {
         appleRefreshToken: 'rt-code-first-1',
         appleClientId: 'com.qimam.quran',
       });
-      expect((await me(done.body.accessToken as string).expect(200)).body).toMatchObject({ phone: null, email: 'x7k2@privaterelay.appleid.com' });
+      expect((await me(done.body.accessToken as string).expect(200)).body).toMatchObject({
+        phone: null,
+        email: 'x7k2@privaterelay.appleid.com',
+        // Asked, never required.
+        phoneAsk: 'optional',
+      });
     });
 
     it('signs the same Apple account in again, keeping a link it did not have yet', async () => {

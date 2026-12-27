@@ -17,6 +17,9 @@ const PROFILE_SELECT = {
   id: true,
   fullName: true,
   phone: true,
+  contactPhone: true,
+  googleSub: true,
+  appleSub: true,
   contactEmail: true,
   avatarUrl: true,
   country: true,
@@ -102,6 +105,7 @@ export class UsersService {
           // Only a track set to offer it has a starting point.
           trackStart: choosesStart ? toStabilizationStart(changes.track.trackStart ?? 'kahf') : null,
         }),
+        ...(changes.contactPhone && { contactPhone: changes.contactPhone }),
         ...(changes.preferences?.language && { language: toLanguage(changes.preferences.language) }),
         ...(changes.preferences?.timeZone && { timeZone: changes.preferences.timeZone }),
         ...(changes.preferences?.reminderMinutes !== undefined && { reminderMinutes: changes.preferences.reminderMinutes }),
