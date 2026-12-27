@@ -380,6 +380,23 @@ describe('program', () => {
       expect(badges.find(({ code }) => code === 'surahComplete')?.awardedAt).toBeTruthy();
     });
 
+    it('is examined out of the total the administration sets', async () => {
+      const conditions = { tafsir: true, wrap: true, wrapCount: 5, exam: true, examDelayDays: 14 };
+      const save = (body: object) => admin.put('/v1/admin/gate-rules/conditions').send({ ...conditions, ...body });
+      await save({ maxScore: 50, passScore: 51 }).expect(400);
+      const room = await atGate('TEACHER');
+      await save({ maxScore: 100, passScore: 80 }).expect(204);
+      try {
+        expect((await approve(room, room.gate.id, 101).expect(400)).body).toMatchObject({ code: 'score_above_total' });
+        expect((await approve(room, room.gate.id, 79).expect(409)).body).toMatchObject({ code: 'score_below_pass' });
+        await approve(room, room.gate.id, 80).expect(204);
+      } finally {
+        await save({ maxScore: 10, passScore: 7 }).expect(204);
+      }
+      const gate = await t.prisma.surahGate.findUniqueOrThrow({ where: { id: room.gate.id } });
+      expect([Number(gate.score), Number(gate.maxScore)]).toEqual([80, 100]);
+    });
+
     it('takes one decision from simultaneous approvals', async () => {
       const room = await atGate('TEACHER');
       const results = await Promise.all([approve(room, room.gate.id, 8), approve(room, room.gate.id, 8)]);
@@ -508,12 +525,13 @@ describe('program', () => {
       await t.http().post('/v1/me/gates/113/wrap').set(bearer(other.student.accessToken)).expect(404);
     });
 
-    it('takes a score over ten, and rejects a negative one and an unknown surah', async () => {
+    it('takes no score over the total, no negative one and no unknown surah', async () => {
       const room = await atGate('TEACHER');
       await approve(room, room.gate.id, -1).expect(400);
       await approve(room, room.gate.id, 100_000).expect(400);
-      await approve(room, room.gate.id, 25).expect(204);
-      expect(Number((await t.prisma.surahGate.findUniqueOrThrow({ where: { id: room.gate.id }, select: { score: true } })).score)).toBe(25);
+      expect((await approve(room, room.gate.id, 25).expect(400)).body).toMatchObject({ code: 'score_above_total' });
+      await approve(room, room.gate.id, 10).expect(204);
+      expect(Number((await t.prisma.surahGate.findUniqueOrThrow({ where: { id: room.gate.id }, select: { score: true } })).score)).toBe(10);
       await t.http().post('/v1/me/gates/115/tafsir').set(bearer(room.student.accessToken)).expect(400);
     });
   });

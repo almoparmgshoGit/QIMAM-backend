@@ -341,9 +341,8 @@ export class StageExamService {
 
   /** The exams given to this teacher: open ones by time, then those she held without recording a result. */
   async examinerList(teacher: StaffActor) {
-    const [{ scheduling }, { passScore }, rows] = await Promise.all([
+    const [{ scheduling, passScore, totalScore }, rows] = await Promise.all([
       this.settings.get('stageExam'),
-      this.settings.get('gate'),
       this.prisma.stageExamSession.findMany({
         where: { examinerId: teacher.id, OR: [{ status: { in: [...OPEN] } }, { status: 'COMPLETED', examId: null }] },
         orderBy: [{ scheduledAt: { sort: 'asc', nulls: 'last' } }, { createdAt: 'asc' }],
@@ -360,6 +359,7 @@ export class StageExamService {
       /** Whether this teacher sets the times herself. */
       canSchedule: scheduling === 'TEACHER',
       passScore,
+      totalScore,
       items: rows.map(({ circle, student, ...row }) => ({
         ...toSession(row),
         circle: circle?.name ?? null,
@@ -434,11 +434,11 @@ export class StageExamService {
 
   /** Today's rules from the settings. A review track's final test passes at the track's own score, when it sets one. */
   private async currentRules(final?: { studentId: string } | null): Promise<ScoringRules> {
-    const { deductions, minSurahs, passScore } = await this.settings.get('stageExam');
-    if (!final) return { deductions, minSurahs, passScore };
+    const { deductions, minSurahs, totalScore, passScore } = await this.settings.get('stageExam');
+    if (!final) return { deductions, minSurahs, totalScore, passScore };
     const plan = await this.prisma.studentPlan.findUnique({ where: { studentId: final.studentId }, select: { template: { select: { reviewPassScore: true } } } });
     const own = plan?.template.reviewPassScore;
-    return { deductions, minSurahs, passScore: own == null ? passScore : Number(own) };
+    return { deductions, minSurahs, totalScore, passScore: own == null ? passScore : Number(own) };
   }
 
   /** The surahs an exam tests: the seventh's, or for a final test the whole scope of the student's plan. */

@@ -26,9 +26,19 @@ describe('stage exam scoring', () => {
   });
 
   it('asks for the same share of any total', () => {
-    expect(passMark(10, 8)).toBe(8);
-    expect(passMark(50, 8)).toBe(40);
-    expect(passMark(30, 7.5)).toBe(22.5);
-    expect(passMark(50, 35)).toBe(50);
+    expect(passMark(10, { passScore: 8 })).toBe(8);
+    expect(passMark(50, { passScore: 8 })).toBe(40);
+    expect(passMark(30, { passScore: 7.5 })).toBe(22.5);
+    expect(passMark(50, { passScore: 35 })).toBe(50);
+  });
+
+  it('scores any number of surahs out of the total the administration set', () => {
+    const perfect = emptyCounts();
+    const rules = { ...RULES, totalScore: 100, passScore: 80 };
+    expect(examScore([perfect, perfect, perfect, perfect, perfect], rules)).toEqual({ score: 100, maxScore: 100, passed: true });
+    // 24 of 30.
+    expect(examScore([perfect, perfect, { ...emptyCounts(), HIFZ: 6 }], rules)).toEqual({ score: 80, maxScore: 100, passed: true });
+    expect(examScore([perfect, perfect, { ...emptyCounts(), HIFZ: 7 }], rules)).toEqual({ score: 76.67, maxScore: 100, passed: false });
+    expect(examScore([perfect, perfect, perfect], { ...rules, totalScore: 50, passScore: 40 })).toEqual({ score: 50, maxScore: 50, passed: true });
   });
 });

@@ -1,18 +1,29 @@
 import { Injectable, type OnModuleInit } from '@nestjs/common';
 import { z } from 'zod';
 import { PROGRAM_DAY_STARTS_AT_PATTERN, setProgramDayStart } from '../common/program-day.js';
-import { scoreSchema } from '../common/score.js';
+import { SCORE_LIMIT, scoreSchema } from '../common/score.js';
 import { phoneField } from '../common/staff-api.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+
+/** What an exam is out of: 50, 100 or any other number the administration chooses. */
+const totalSchema = z.number().min(1).max(SCORE_LIMIT);
 
 export const gateSettingsSchema = z.strictObject({
   tafsir: z.boolean(),
   wrap: z.boolean(),
   wrapCount: z.number().int().min(1).max(50),
   exam: z.boolean(),
+  /** What the surah's exam is out of. A value saved before this existed reads as 10. */
+  maxScore: totalSchema.default(10),
   passScore: scoreSchema,
   examDelayDays: z.number().int().min(0).max(60),
+});
+
+/** As the administration saves it. Only here, so a value already stored is never thrown away for its pass score. */
+export const saveGateSettingsSchema = gateSettingsSchema.refine(({ passScore, maxScore }) => passScore <= maxScore, {
+  path: ['passScore'],
+  message: 'the pass score is above the total',
 });
 
 export const featureSettingsSchema = z.strictObject({
@@ -156,8 +167,19 @@ export const stageExamSettingsSchema = z.strictObject({
     .default({ HIFZ: 1, PROMPT: 0.5, HESITATION: 0.25, TAJWEED: 0.25 }),
   /** The fewest surahs the examiner hears before the result can be recorded. */
   minSurahs: z.number().int().min(1).max(20).default(3),
-  /** The pass mark: no upper limit. */
+  /**
+   * What every stage exam is out of, however many surahs are tested: 100 or 50, say. Null counts 10 for each surah, so
+   * five surahs are out of 50.
+   */
+  totalScore: totalSchema.nullable().default(null),
+  /** The pass mark: out of the total, or out of a surah's 10 when there is none. */
   passScore: scoreSchema.default(7),
+});
+
+/** As the administration saves it: see saveGateSettingsSchema. */
+export const saveStageExamSettingsSchema = stageExamSettingsSchema.refine(({ passScore, totalScore }) => passScore <= (totalScore ?? 10), {
+  path: ['passScore'],
+  message: 'the pass score is above the total',
 });
 
 const googleClientId = z.string().trim().regex(/^[0-9]+-[a-z0-9]+.apps.googleusercontent.com$/, 'not a Google OAuth client id');
@@ -374,7 +396,7 @@ const DEFAULTS: { [K in SettingKey]: SettingValue<K> } = {
     ],
   },
   supportGroups: { women: [], men: [] },
-  gate: { tafsir: true, wrap: true, wrapCount: 5, exam: true, passScore: 7, examDelayDays: 14 },
+  gate: { tafsir: true, wrap: true, wrapCount: 5, exam: true, maxScore: 10, passScore: 7, examDelayDays: 14 },
   features: { englishEnabled: true, smartRecitation: true, offlineRecitation: true, encouragementEnabled: true, teacherChat: true },
   permissions: { openRecord: true, editTemplates: true },
   admission: { required: true, scheduling: 'SUPERVISOR' },
@@ -396,6 +418,7 @@ const DEFAULTS: { [K in SettingKey]: SettingValue<K> } = {
     scheduling: 'TEACHER',
     deductions: { HIFZ: 1, PROMPT: 0.5, HESITATION: 0.25, TAJWEED: 0.25 },
     minSurahs: 3,
+    totalScore: null,
     passScore: 7,
   },
   signIn: {

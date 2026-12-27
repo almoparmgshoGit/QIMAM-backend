@@ -36,8 +36,8 @@ import {
   featureSettingsSchema,
   gateModeSchema,
   stageExamModeSchema,
-  stageExamSettingsSchema,
-  gateSettingsSchema,
+  saveStageExamSettingsSchema,
+  saveGateSettingsSchema,
   infoPageSchema,
   type InfoPageDto,
   languageParam,
@@ -187,7 +187,7 @@ export class AdminCurriculumController {
   @Put('gate-rules/conditions')
   @Permissions('gates.manage')
   @HttpCode(204)
-  async saveGateConditions(@CurrentStaff() staff: StaffActor, @Body({ schema: gateSettingsSchema }) body: z.infer<typeof gateSettingsSchema>) {
+  async saveGateConditions(@CurrentStaff() staff: StaffActor, @Body({ schema: saveGateSettingsSchema }) body: z.infer<typeof saveGateSettingsSchema>) {
     await this.admin.saveSetting(staff, 'gate', body);
   }
 
@@ -362,7 +362,7 @@ export class AdminCurriculumController {
   @Put('settings/stage-exam')
   @Permissions('settings.manage')
   @HttpCode(204)
-  async saveStageExam(@CurrentStaff() staff: StaffActor, @Body({ schema: stageExamSettingsSchema }) body: z.infer<typeof stageExamSettingsSchema>) {
+  async saveStageExam(@CurrentStaff() staff: StaffActor, @Body({ schema: saveStageExamSettingsSchema }) body: z.infer<typeof saveStageExamSettingsSchema>) {
     await this.admin.saveSetting(staff, 'stageExam', body);
   }
 

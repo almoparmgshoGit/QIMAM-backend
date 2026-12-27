@@ -1316,7 +1316,7 @@ model TrackTemplate {
   reviewEndRule     ReviewEndRule?    @map("review_end_rule")
   /// REVIEW only: the final tests offered. Two lets the student choose.
   reviewFinalKinds  ReviewFinalKind[] @default([]) @map("review_final_kinds")
-  /// REVIEW only: out of 10. Null takes the stage exam's pass score.
+  /// REVIEW only: out of the stage exam's total, or of a surah's 10 when it has none. Null takes the stage exam's pass score.
   reviewPassScore   Decimal?          @map("review_pass_score") @db.Decimal(7, 2)
   reviewFailAction  ReviewFailAction? @map("review_fail_action")
   /// REVIEW only: the days a failed test adds to the review, with EXTEND.
@@ -1523,6 +1523,8 @@ model SurahGate {
   lessonConfirmedAt DateTime?  @map("lesson_confirmed_at") @db.Timestamptz
   wrapCount         Int        @default(0) @map("wrap_count") @db.SmallInt
   score             Decimal?   @db.Decimal(7, 2)
+  /// What the score was out of when it was given. Null without a score.
+  maxScore          Decimal?   @map("max_score") @db.Decimal(7, 2)
   returnNote        String?    @map("return_note") @db.VarChar(500)
   decidedById       String?    @map("decided_by_id") @db.VarChar(32)
   decidedAt         DateTime?  @map("decided_at") @db.Timestamptz

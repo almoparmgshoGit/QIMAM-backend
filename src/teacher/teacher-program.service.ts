@@ -205,8 +205,12 @@ export class TeacherProgramService {
   }
 
   async recordStageExam(teacher: StaffActor, dto: { studentId: string; stage: number; surahs?: number; score: number }) {
-    // Without the number of surahs, the total is taken to the next whole ten.
-    const maxScore = examMax(dto.surahs ?? Math.max(1, Math.ceil(dto.score / ITEM_MAX)));
+    const rules = await this.settings.get('stageExam');
+    // The number of surahs comes only from a page that counts 10 for each. Opened before the administration set a total,
+    // its score is out of something else.
+    if (rules.totalScore !== null && dto.surahs !== undefined) throw new ApiError(409, 'exam_total_changed');
+    // Without the number of surahs or a set total, it is taken to the next whole ten.
+    const maxScore = examMax(dto.surahs ?? Math.max(1, Math.ceil(dto.score / ITEM_MAX)), rules);
     if (dto.score > maxScore) throw new ApiError(400, 'score_above_total');
     const membership = await this.prisma.circleMembership.findFirst({
       where: { studentId: dto.studentId, leftAt: null, circle: { teacherId: teacher.id, archivedAt: null } },
@@ -214,7 +218,6 @@ export class TeacherProgramService {
     });
     if (!membership) throw notFound();
 
-    const { passScore } = await this.settings.get('gate');
     const exam = await this.prisma.stageExam.create({
       data: {
         studentId: dto.studentId,
@@ -223,7 +226,7 @@ export class TeacherProgramService {
         stage: dto.stage,
         score: dto.score,
         maxScore,
-        passed: dto.score >= passMark(maxScore, passScore),
+        passed: dto.score >= passMark(maxScore, rules),
       },
       select: { id: true, passed: true },
     });
@@ -240,17 +243,19 @@ export class TeacherProgramService {
 
   /** What this teacher recorded, newest first. A student who moved away stays here as history. */
   async listStageExams(teacher: StaffActor) {
-    const [rows, gate] = await Promise.all([
+    const [rows, { passScore, totalScore }] = await Promise.all([
       this.prisma.stageExam.findMany({
         where: { teacherId: teacher.id },
         orderBy: { createdAt: 'desc' },
         take: 100,
         select: { id: true, stage: true, finalKind: true, score: true, maxScore: true, passed: true, createdAt: true, student: { select: { id: true, fullName: true } } },
       }),
-      this.settings.get('gate'),
+      this.settings.get('stageExam'),
     ]);
     return {
-      passScore: gate.passScore,
+      passScore,
+      /** What every exam is out of. Null counts 10 for each surah. */
+      totalScore,
       items: rows.map(({ student, score, maxScore, ...row }) => ({ ...row, label: examLabel(row.stage, row.finalKind), score: Number(score), maxScore: Number(maxScore), student: { id: student.id, name: student.fullName } })),
     };
   }

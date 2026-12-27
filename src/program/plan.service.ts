@@ -796,9 +796,10 @@ export class PlanService {
     if (described.exam.required) {
       if (!described.exam.due) throw new ApiError(409, 'exam_not_due');
       if (score === null) throw new ApiError(400, 'score_required');
+      if (score > described.exam.maxScore) throw new ApiError(400, 'score_above_total');
       if (score < described.exam.passScore) throw new ApiError(409, 'score_below_pass');
     }
-    await this.closeGate(gate, 'PASSED', actor, score);
+    await this.closeGate(gate, 'PASSED', actor, score, described.exam.maxScore);
     await this.awardEarnedBadges(gate.studentId);
     await this.audit.record(actor, 'gate.approve', { type: 'student', id: gate.studentId }, { surah: gate.surah, score });
   }
@@ -1124,13 +1125,13 @@ export class PlanService {
     }
   }
 
-  private async closeGate(gate: GateRow, status: 'PASSED' | 'SKIPPED', actor: StaffActor | null, score: number | null): Promise<void> {
+  private async closeGate(gate: GateRow, status: 'PASSED' | 'SKIPPED', actor: StaffActor | null, score: number | null, maxScore?: number): Promise<void> {
     const today = programDate();
     const waited = Math.max(0, Math.round((today.getTime() - gate.openedOn.getTime()) / DAY_MS));
     await this.prisma.$transaction(async (tx) => {
       const { count } = await tx.surahGate.updateMany({
         where: { id: gate.id, status: 'PENDING' },
-        data: { status, score, decidedById: actor?.id ?? null, decidedAt: new Date() },
+        data: { status, score, maxScore: score === null ? null : maxScore, decidedById: actor?.id ?? null, decidedAt: new Date() },
       });
       if (count !== 1) throw new ApiError(409, 'invalid_gate_state');
       await tx.studentPlan.updateMany({ where: { studentId: gate.studentId }, data: { creditedDays: { increment: waited } } });
@@ -1275,13 +1276,15 @@ export class PlanService {
       openedOn: gate.openedOn,
       returnNote: gate.returnNote,
       score: gate.score === null ? null : Number(gate.score),
+      /** What the score was out of. Null without one. */
+      maxScore: gate.maxScore === null ? null : Number(gate.maxScore),
       mode,
       tafsir: { required: tafsirRequired, doneAt: gate.tafsirDoneAt },
       lesson: { required: lessonRequired, doneAt: gate.lessonAttendedAt, confirmedAt: lessonConfirmedAt },
       reflection: { required: reflectionRequired, done: context.reflected },
       practical: { required: practicalRequired, done: context.tasksDone, total: context.tasksTotal },
       wrap: { required: wrapRequired, count: gate.wrapCount, needed: context.settings.wrapCount },
-      exam: { required: examRequired, dueOn, due: dueOn <= today, passScore: context.settings.passScore },
+      exam: { required: examRequired, dueOn, due: dueOn <= today, maxScore: context.settings.maxScore, passScore: context.settings.passScore },
       conditionsMet,
       /** Whether the teacher scores it. Without an exam, it passes by itself once its conditions are met. */
       approval: examRequired,
@@ -1363,5 +1366,6 @@ export interface GateRow {
   lessonConfirmedAt: Date | null;
   wrapCount: number;
   score: { toString(): string } | null;
+  maxScore: { toString(): string } | null;
   returnNote: string | null;
 }

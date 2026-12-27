@@ -257,6 +257,41 @@ describe('stage exams', () => {
     expect(history).toMatchObject({ score: 17, maxScore: 20, note: 'أحسنتِ', items: [{ surahName: 'الفاتحة', score: 10 }, { score: 7 }] });
   }, 240_000);
 
+  it('is out of the total the administration sets, live and by hand', async () => {
+    const rules = { division: 'SURAHS', scheduling: 'TEACHER', deductions: { HIFZ: 1, PROMPT: 0.5, HESITATION: 0.25, TAJWEED: 0.25 }, minSurahs: 2 };
+    const save = (body: object) => admin.put('/v1/admin/settings/stage-exam').send({ ...rules, ...body });
+    // The pass score can't be above what the exam is out of.
+    await save({ totalScore: 50, passScore: 51 }).expect(400);
+    await save({ totalScore: null, passScore: 11 }).expect(400);
+    await save({ totalScore: 100, passScore: 80 }).expect(204);
+    try {
+      const room = await classroom('REQUIRED');
+      expect((await complete(room.student.token)).status).toBe(204);
+      const [exam] = await examinerList(room.teacher.client);
+      const base = `/v1/teacher/stage-exam-sessions/${exam.id}`;
+      await room.teacher.client.post(`${base}/start`).expect(204);
+      await room.teacher.client.post(`${base}/items`).send({ surah: 1, fromAyah: 1, toAyah: 7 }).expect(201);
+      const { id } = (await room.teacher.client.post(`${base}/items`).send({ surah: 2, fromAyah: 1, toAyah: 30 }).expect(201)).body as { id: string };
+      for (let mistake = 0; mistake < 5; mistake++) await room.teacher.client.post(`${base}/items/${id}/marks`).send({ kind: 'HIFZ' }).expect(201);
+      // 15 of 20 is 75 of 100.
+      expect((await room.teacher.client.post(`${base}/result`).send({}).expect(201)).body).toMatchObject({ score: 75, maxScore: 100, passed: false });
+
+      const byHand = (body: object) => room.teacher.client.post('/v1/teacher/stage-exams').send({ studentId: room.student.id, stage: 1, ...body });
+      expect((await byHand({ score: 101 }).expect(400)).body).toMatchObject({ code: 'score_above_total' });
+      // A page opened before the total was set still counts by surahs.
+      expect((await byHand({ score: 45, surahs: 5 }).expect(409)).body).toMatchObject({ code: 'exam_total_changed' });
+      expect((await byHand({ score: 79 }).expect(201)).body).toMatchObject({ passed: false });
+      expect((await byHand({ score: 80 }).expect(201)).body).toMatchObject({ passed: true });
+      expect((await room.teacher.client.get('/v1/teacher/stage-exams').expect(200)).body).toMatchObject({ passScore: 80, totalScore: 100, items: [{ score: 80, maxScore: 100 }, { score: 79 }, { score: 75, maxScore: 100 }] });
+
+      // A new total leaves recorded results as they were.
+      await save({ totalScore: 50, passScore: 25 }).expect(204);
+      expect((await examsOf(room.student.token)).history[0]).toMatchObject({ score: 80, maxScore: 100, passed: true });
+    } finally {
+      await settle('TEACHER');
+    }
+  }, 240_000);
+
   it('opens nothing on a track without stage exams', async () => {
     await settle('TEACHER');
     const room = await classroom('OFF');

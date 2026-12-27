@@ -10,6 +10,7 @@ import { NotificationsService } from './notifications.service.js';
 import { DAY_MS } from './plan-engine.js';
 import { PlanService } from './plan.service.js';
 import { FINAL_LABELS, reviewFinished } from './review-rules.js';
+import { SettingsService } from './settings.service.js';
 import { StageExamService } from './stage-exam.service.js';
 import { TrackChangeService } from './track-change.service.js';
 
@@ -35,6 +36,7 @@ export class ReviewService {
     private readonly stageExams: StageExamService,
     private readonly trackChanges: TrackChangeService,
     private readonly notifications: NotificationsService,
+    private readonly settings: SettingsService,
   ) {}
 
   /** The student's review: when it ends, whether she may ask for the final test, and how it went. Null off a review track. */
@@ -60,7 +62,8 @@ export class ReviewService {
     if (!plan || plan.template.kind !== 'REVIEW') return null;
     const { template } = plan;
 
-    const [open, last] = await Promise.all([
+    const [{ totalScore }, open, last] = await Promise.all([
+      this.settings.get('stageExam'),
       this.prisma.stageExamSession.findFirst({
         where: { studentId, finalKind: { not: null }, status: { in: [...OPEN] } },
         select: { id: true, finalKind: true, status: true, scheduledAt: true },
@@ -90,6 +93,8 @@ export class ReviewService {
       passed,
       finalKinds: template.reviewFinalKinds.map((kind) => ({ kind, label: FINAL_LABELS[kind] })),
       passScore: template.reviewPassScore === null ? null : Number(template.reviewPassScore),
+      /** What the pass score is out of. Null counts 10 for each surah. */
+      passTotal: totalScore,
       failAction: template.reviewFailAction,
       nextTrack: template.reviewMoveMode === 'AUTO' ? (template.reviewNextTrack?.name ?? null) : null,
       canRequest: finished && !passed && !open && template.reviewFinalKinds.length > 0,

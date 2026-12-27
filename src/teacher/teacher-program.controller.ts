@@ -14,7 +14,7 @@ const rewindSchema = z.strictObject({ surah: z.number().int().min(1).max(114) })
 const stageExamSchema = z.strictObject({
   studentId: idSchema,
   stage: z.number().int().min(1).max(20),
-  /** How many surahs were tested, 10 marks each. A dashboard page opened before this existed doesn't send it. */
+  /** How many surahs were tested, 10 marks each. Left out when the administration set what every exam is out of. */
   surahs: z.number().int().min(1).max(114).optional(),
   score: scoreSchema,
 });

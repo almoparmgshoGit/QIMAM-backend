@@ -7,7 +7,7 @@ import { ATTENDANCE_DAY, attendanceRate, riyadhDate } from '../common/staff-api.
 import type { AttendanceStatus } from '../generated/prisma/enums.js';
 import { AuditService } from '../prisma/audit.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { ITEM_MAX } from '../program/stage-exam-scoring.js';
+import { passBase } from '../program/stage-exam-scoring.js';
 import { NotificationsService } from '../program/notifications.service.js';
 import { PlanService } from '../program/plan.service.js';
 import { SettingsService } from '../program/settings.service.js';
@@ -163,7 +163,9 @@ export class SupervisorProgramService {
   }
 
   async stageReport(staff: StaffActor, filters: { circleId?: string; teacherId?: string; days?: number }) {
-    const { passScore } = await this.settings.get('gate');
+    const rules = await this.settings.get('stageExam');
+    // Exams may have different totals, by their surahs or by when they were held: the average brings them all to this one.
+    const averageOf = passBase(rules);
     const exams = await this.prisma.stageExam.findMany({
       where: {
         // A review track's final test isn't a seventh.
@@ -205,15 +207,15 @@ export class SupervisorProgramService {
       tested: items.length,
       passed: items.filter(({ passed }) => passed).length,
       passRate: items.length === 0 ? null : Math.round((items.filter(({ passed }) => passed).length / items.length) * 100),
-      // Exams of different numbers of surahs have different totals, so each counts by its score for one surah, out of 10.
       average:
         items.length === 0
           ? null
-          : Math.round((items.reduce((sum, { score, maxScore }) => sum + (Number(score) / Number(maxScore)) * ITEM_MAX, 0) / items.length) * 10) / 10,
+          : Math.round((items.reduce((sum, { score, maxScore }) => sum + (Number(score) / Number(maxScore)) * averageOf, 0) / items.length) * 10) / 10,
     });
 
     return {
-      passScore,
+      passScore: rules.passScore,
+      averageOf,
       stats: { ...summarize(rows), needRetake: rows.filter(({ passed }) => !passed).length },
       byCircle: [...groupBy((row) => `${row.circleId}:${row.stage}`).values()].map((items) => ({
         circleId: items[0].circleId,

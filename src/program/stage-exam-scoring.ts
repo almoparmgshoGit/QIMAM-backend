@@ -1,7 +1,8 @@
 import type { StageExamMarkKind } from '../generated/prisma/enums.js';
 
 // How a stage exam is scored: each surah the student recited starts at 10 and loses what each mistake costs,
-// never going below zero, and the exam's score is their total: five surahs are out of 50. Pure, so every rule is tested directly.
+// never going below zero. The exam's score is their total, five surahs being out of 50, unless the administration set what
+// every exam is out of: then it is their share of that. Pure, so every rule is tested directly.
 
 export const MARK_KINDS = ['HIFZ', 'PROMPT', 'HESITATION', 'TAJWEED'] as const satisfies readonly StageExamMarkKind[];
 
@@ -19,7 +20,9 @@ export interface ScoringRules {
   deductions: Record<StageExamMarkKind, number>;
   /** The fewest surahs an exam needs before it can be scored. */
   minSurahs: number;
-  /** Out of 10 for each surah: 8 asks for 40 of 50. */
+  /** What every exam is out of. Null, or left out by results from before it existed, counts 10 for each surah. */
+  totalScore?: number | null;
+  /** Out of `totalScore`. Without one, out of 10 for each surah: 8 asks for 40 of 50. */
   passScore: number;
 }
 
@@ -41,16 +44,23 @@ export function itemScore(counts: MarkCounts, deductions: ScoringRules['deductio
   return round(Math.max(0, ITEM_MAX - lost), 2);
 }
 
+type Total = Pick<ScoringRules, 'totalScore'>;
+
+/** What the pass score is out of. */
+export const passBase = ({ totalScore }: Total): number => totalScore ?? ITEM_MAX;
+
 /** What an exam of this many surahs is out of. */
-export const examMax = (surahs: number): number => surahs * ITEM_MAX;
+export const examMax = (surahs: number, { totalScore }: Total): number => totalScore ?? surahs * ITEM_MAX;
 
-/** The total that passes an exam out of `maxScore`. A pass score over a surah's 10 asks for full marks. */
-export const passMark = (maxScore: number, passScore: number): number => round((Math.min(passScore, ITEM_MAX) / ITEM_MAX) * maxScore, 2);
+/** The score that passes an exam out of `maxScore`. A pass score over what it is out of asks for full marks. */
+export const passMark = (maxScore: number, rules: Total & Pick<ScoringRules, 'passScore'>): number =>
+  round((Math.min(rules.passScore, passBase(rules)) / passBase(rules)) * maxScore, 2);
 
-/** The exam's score, the total of its surahs, with what it is out of and whether it passes. Null with no surahs. */
+/** The exam's score, its surahs' total or their share of the set one, with what it is out of and whether it passes. Null with no surahs. */
 export function examScore(items: MarkCounts[], rules: ScoringRules): { score: number; maxScore: number; passed: boolean } | null {
   if (items.length === 0) return null;
-  const score = round(items.reduce((sum, counts) => sum + itemScore(counts, rules.deductions), 0), 2);
-  const maxScore = examMax(items.length);
-  return { score, maxScore, passed: score >= passMark(maxScore, rules.passScore) };
+  const maxScore = examMax(items.length, rules);
+  const earned = items.reduce((sum, counts) => sum + itemScore(counts, rules.deductions), 0);
+  const score = round((earned / (items.length * ITEM_MAX)) * maxScore, 2);
+  return { score, maxScore, passed: score >= passMark(maxScore, rules) };
 }
