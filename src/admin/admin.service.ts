@@ -9,6 +9,7 @@ import { isUniqueViolation, pageArgs } from '../common/staff-api.js';
 import type { StudentSection } from '../generated/prisma/enums.js';
 import { AuditService } from '../prisma/audit.service.js';
 import { SettingsService } from '../program/settings.service.js';
+import { PHONE_SELECT, phoneOf } from '../common/student-phone.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { NotificationsService } from '../program/notifications.service.js';
 import { effectiveRecitationMode } from '../program/plan-engine.js';
@@ -359,7 +360,7 @@ export class AdminService {
         select: {
           id: true,
           fullName: true,
-          phone: true,
+          ...PHONE_SELECT,
           country: true,
           ageBand: true,
           circleTime: true,
@@ -374,8 +375,9 @@ export class AdminService {
     ]);
     return {
       total,
-      items: items.map(({ fullName, memberships, trackTemplate, status, admissionStatus, circleTime, ...row }) => ({
+      items: items.map(({ fullName, memberships, trackTemplate, status, admissionStatus, circleTime, phone, contactPhone, ...row }) => ({
         ...row,
+        phone: phoneOf({ phone, contactPhone }),
         circleTime: circleTimeOf(circleTime),
         admissionPending: admissionStatus === 'PENDING',
         name: fullName,

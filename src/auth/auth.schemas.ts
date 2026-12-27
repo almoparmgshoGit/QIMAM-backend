@@ -103,7 +103,16 @@ export type AppleSignInDto = z.infer<typeof appleSignInSchema>;
 
 /** Creates the account of a Google or Apple account that had none, with the sign-up token from the step above. */
 export const socialRegistrationSchema = z
-  .strictObject({ signupToken: z.string().max(2048), authorizationCode, ...registrationFields });
+  .strictObject({
+    signupToken: z.string().max(2048),
+    authorizationCode,
+    /**
+     * For staff to reach her. No code is sent, so it never becomes a way in. The forms require it after Google. Copies of
+     * the app from before it leave it out, and still sign up.
+     */
+    phone: phoneSchema.optional(),
+    ...registrationFields,
+  });
 export type SocialRegistrationDto = z.infer<typeof socialRegistrationSchema>;
 
 export const refreshTokenSchema = z.strictObject({

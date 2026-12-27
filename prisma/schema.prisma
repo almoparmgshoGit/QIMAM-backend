@@ -409,6 +409,9 @@ model User {
   /// The address from Google or Apple, for contact only. Kept apart from email, which staff sign in with.
   /// An Apple address may be a private relay address.
   contactEmail       String?             @map("contact_email") @db.VarChar(254)
+  /// The number a student who signed up with Google or Apple typed for contact. No code proved it, so it never signs in,
+  /// and it may be another account's number too.
+  contactPhone       String?             @map("contact_phone") @db.VarChar(20)
   /// The profile picture, as Google serves it. Apple gives none.
   avatarUrl          String?             @map("avatar_url") @db.VarChar(500)
   country            String?             @db.VarChar(80)

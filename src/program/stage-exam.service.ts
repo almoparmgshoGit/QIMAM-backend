@@ -9,6 +9,7 @@ import { isUniqueViolation } from '../common/staff-api.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import type { ReviewFinalKind, StageExamMarkKind, StageExamMode } from '../generated/prisma/enums.js';
 import { AuditService } from '../prisma/audit.service.js';
+import { PHONE_SELECT, phoneOf } from '../common/student-phone.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { VoiceService } from '../voice/voice.service.js';
 import { NotificationsService } from './notifications.service.js';
@@ -238,7 +239,7 @@ export class StageExamService {
         select: {
           ...SESSION_SELECT,
           circle: { select: { id: true, name: true } },
-          student: { select: { id: true, fullName: true, phone: true, section: true } },
+          student: { select: { id: true, fullName: true, ...PHONE_SELECT, section: true } },
         },
       }),
     ]);
@@ -248,7 +249,7 @@ export class StageExamService {
       items: rows.map(({ circle, student, ...row }) => ({
         ...toSession(row),
         circle: circle ? { id: circle.id, name: circle.name } : null,
-        student: { id: student.id, name: student.fullName, phone: student.phone, section: student.section },
+        student: { id: student.id, name: student.fullName, phone: phoneOf(student), section: student.section },
       })),
     };
   }
@@ -350,7 +351,7 @@ export class StageExamService {
         select: {
           ...SESSION_SELECT,
           circle: { select: { name: true } },
-          student: { select: { id: true, fullName: true, phone: true } },
+          student: { select: { id: true, fullName: true, ...PHONE_SELECT } },
         },
       }),
     ]);
@@ -363,7 +364,7 @@ export class StageExamService {
       items: rows.map(({ circle, student, ...row }) => ({
         ...toSession(row),
         circle: circle?.name ?? null,
-        student: { id: student.id, name: student.fullName, phone: student.phone },
+        student: { id: student.id, name: student.fullName, phone: phoneOf(student) },
       })),
     };
   }

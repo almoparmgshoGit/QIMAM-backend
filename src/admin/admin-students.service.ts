@@ -45,6 +45,7 @@ export class AdminStudentsService {
         id: true,
         fullName: true,
         phone: true,
+        contactPhone: true,
         country: true,
         region: true,
         city: true,
@@ -91,7 +92,10 @@ export class AdminStudentsService {
       // The plan's standing, kept apart from the account's status below.
       planStatus: file.status,
       accountStatus: student.status,
+      /** The number she signs in with, which the administration may change. */
       phone: student.phone,
+      /** The number she typed after Google or Apple: for contact only. */
+      contactPhone: student.contactPhone,
       region: student.region,
       city: student.city,
       ageBand: student.ageBand,

@@ -22,7 +22,7 @@ import { OtpService } from './otp.service.js';
 import { type SocialIdentity, TokensService } from './tokens.service.js';
 
 /** How a new student proves who she is: a verified number, or a Google or Apple account. */
-type Identity = { phone: string } | { social: SocialIdentity };
+type Identity = { phone: string } | { social: SocialIdentity; contactPhone: string | null };
 
 const accountOf = (identity: SocialIdentity) =>
   identity.provider === 'google' ? { googleSub: identity.sub } : { appleSub: identity.sub };
@@ -99,12 +99,12 @@ export class AuthService {
   }
 
   /** Creates the account of a Google or Apple account that had none. An existing one is never overwritten. */
-  async completeSocialRegistration({ signupToken, authorizationCode, ...registration }: SocialRegistrationDto) {
+  async completeSocialRegistration({ signupToken, authorizationCode, phone, ...registration }: SocialRegistrationDto) {
     const identity = await this.tokens.verifySignupToken(signupToken);
     const existing = await this.prisma.user.count({ where: accountOf(identity) });
     if (existing > 0) throw new ApiError(409, 'already_registered');
 
-    const user = await this.createStudent({ social: identity }, registration);
+    const user = await this.createStudent({ social: identity, contactPhone: phone ?? null }, registration);
     if (!user) throw new ApiError(409, 'already_registered');
     if (authorizationCode) await this.keepAppleLink(user.id, identity, authorizationCode);
     return this.signIn(user);
@@ -213,7 +213,7 @@ export class AuthService {
     const who =
       'phone' in identity
         ? { phone: identity.phone }
-        : { ...accountOf(identity.social), contactEmail: identity.social.email, avatarUrl: identity.social.picture };
+        : { ...accountOf(identity.social), contactEmail: identity.social.email, contactPhone: identity.contactPhone, avatarUrl: identity.social.picture };
     const section = toSection(registration.section);
     // A new student has no track until the admission test. An old copy of the app still sends one.
     let template: { id: string; startChoice: boolean } | null = null;

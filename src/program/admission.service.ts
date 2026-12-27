@@ -6,6 +6,7 @@ import { assertTrackFitsSection, trackFitsSection } from '../common/sections.js'
 import { isUniqueViolation } from '../common/staff-api.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import { AuditService } from '../prisma/audit.service.js';
+import { PHONE_SELECT, phoneOf } from '../common/student-phone.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { VoiceService } from '../voice/voice.service.js';
 import { NotificationsService } from './notifications.service.js';
@@ -120,7 +121,7 @@ export class AdmissionService {
         select: {
           id: true,
           fullName: true,
-          phone: true,
+          ...PHONE_SELECT,
           country: true,
           ageBand: true,
           circleTime: true,
@@ -140,7 +141,7 @@ export class AdmissionService {
       applicants: rows.map((row) => ({
         id: row.id,
         name: row.fullName,
-        phone: row.phone,
+        phone: phoneOf(row),
         country: row.country,
         ageBand: row.ageBand,
         circleTime: circleTimeOf(row.circleTime),
@@ -380,11 +381,11 @@ export class AdmissionService {
       },
       orderBy: { scheduledAt: { sort: 'asc', nulls: 'last' } },
       take: 300,
-      select: { ...TEST_SELECT, student: { select: { id: true, fullName: true, phone: true, section: true } } },
+      select: { ...TEST_SELECT, student: { select: { id: true, fullName: true, ...PHONE_SELECT, section: true } } },
     });
     return rows.map(({ student, ...row }) => ({
       ...toTest(row),
-      student: { id: student.id, name: student.fullName, phone: student.phone, section: student.section },
+      student: { id: student.id, name: student.fullName, phone: phoneOf(student), section: student.section },
     }));
   }
 
@@ -503,7 +504,7 @@ export class AdmissionService {
       select: {
         ...TEST_SELECT,
         endedAt: true,
-        student: { select: { id: true, fullName: true, phone: true, country: true, ageBand: true, section: true, trackTemplate: { select: { name: true } } } },
+        student: { select: { id: true, fullName: true, ...PHONE_SELECT, country: true, ageBand: true, section: true, trackTemplate: { select: { name: true } } } },
       },
     });
     return rows.map(({ student, endedAt, ...row }) => ({
@@ -512,7 +513,7 @@ export class AdmissionService {
       student: {
         id: student.id,
         name: student.fullName,
-        phone: student.phone,
+        phone: phoneOf(student),
         country: student.country,
         ageBand: student.ageBand,
         section: student.section,

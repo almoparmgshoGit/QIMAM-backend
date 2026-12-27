@@ -59,6 +59,21 @@ describe('signing in with Google or Apple', () => {
       });
     });
 
+    it('keeps the number she types for staff only: it never signs in, whoever holds it', async () => {
+      const number = '+966551230987';
+      const { signupToken } = (await google(googleToken({ sub: 'g-contact-1' })).expect(200)).body as { signupToken: string };
+      await finish(signupToken, { phone: '0551' }).expect(400);
+      await finish(signupToken, { phone: '+966 55 123 0987' }).expect(201);
+      expect(t.sent).toHaveLength(0);
+      const user = await t.prisma.user.findUniqueOrThrow({ where: { googleSub: 'g-contact-1' } });
+      expect(user).toMatchObject({ phone: null, contactPhone: number });
+
+      // Two students may give one number, a family's for instance, and it stays free for its own account.
+      const other = (await google(googleToken({ sub: 'g-contact-2' })).expect(200)).body as { signupToken: string };
+      await finish(other.signupToken, { phone: number }).expect(201);
+      expect(await t.prisma.user.findUnique({ where: { phone: number } })).toBeNull();
+    });
+
     it('signs the same Google account in again to the same account, updating the picture but not the name', async () => {
       const first = await signUpWithGoogle('g-return-1');
       const again = await google(googleToken({ sub: 'g-return-1', name: 'Another Name', picture: 'https://lh3.googleusercontent.com/a/new' })).expect(200);

@@ -9,6 +9,7 @@ import { ATTENDANCE_DAY, attendanceRate, isUniqueViolation, pageArgs } from '../
 import { findSurah, SURAHS } from '../common/surahs.js';
 import type { AttendanceStatus } from '../generated/prisma/enums.js';
 import { AuditService } from '../prisma/audit.service.js';
+import { PHONE_SELECT, phoneOf } from '../common/student-phone.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { effectiveRecitationMode } from '../program/plan-engine.js';
 import { PlanService, type PlanSummary } from '../program/plan.service.js';
@@ -157,7 +158,7 @@ export class TeacherService implements OnModuleInit {
         select: {
           circleId: true,
           circle: { select: CIRCLE_LIVE_SELECT },
-          student: { select: { id: true, fullName: true, phone: true, section: true, trackTemplate: { select: { name: true, recitationMode: true } } } },
+          student: { select: { id: true, fullName: true, ...PHONE_SELECT, section: true, trackTemplate: { select: { name: true, recitationMode: true } } } },
         },
       }),
       this.settings.get('liveSessions'),
@@ -181,7 +182,7 @@ export class TeacherService implements OnModuleInit {
         id: student.id,
         name: student.fullName,
         /** So the teacher can reach her from the list. */
-        phone: student.phone,
+        phone: phoneOf(student),
         track: student.trackTemplate?.name ?? null,
         circleId,
         /** Whether she can be given a voice session for her recitation, as createSession allows it. */
@@ -211,7 +212,7 @@ export class TeacherService implements OnModuleInit {
       this.prisma.user.findUniqueOrThrow({
         where: { id: studentId },
         // Only what the page needs. The age stays out of it; the phone number is there so staff can reach her.
-        select: { id: true, fullName: true, phone: true, country: true, trackTemplate: { select: { name: true } }, trackStart: true },
+        select: { id: true, fullName: true, ...PHONE_SELECT, country: true, trackTemplate: { select: { name: true } }, trackStart: true },
       }),
       this.prisma.evaluation.groupBy({
         by: ['studentId', 'attendance'],
@@ -233,7 +234,7 @@ export class TeacherService implements OnModuleInit {
     return {
       id: student.id,
       name: student.fullName,
-      phone: student.phone,
+      phone: phoneOf(student),
       country: student.country,
       track: student.trackTemplate?.name ?? null,
       trackStart: student.trackStart?.toLowerCase() ?? null,
