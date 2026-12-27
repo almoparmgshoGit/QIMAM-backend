@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, HttpCode, Param, Post, Put, Query, Res, StreamableFile } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Headers, HttpCode, Param, Post, Put, Query, Res, StreamableFile } from '@nestjs/common';
 import type { Response } from 'express';
 import { z } from 'zod';
 import { type PinsDto, pinsSchema } from '../badges/badges.schemas.js';
@@ -6,8 +6,9 @@ import { CurrentUserId } from '../auth/current-user.decorator.js';
 import { Throttle } from '@nestjs/throttler';
 import { Public } from '../auth/public.decorator.js';
 import { PushService } from '../program/push.service.js';
-import { appVersion, landingImageId } from '../program/settings.service.js';
+import { appVersion, landingImageId, SettingsService } from '../program/settings.service.js';
 import { pushDeviceSchema } from './users.schemas.js';
+import { APP_BUNDLE_HEADER, isStaleApp, withReopenNotice } from '../common/stale-app.js';
 import { idSchema, textField } from '../common/staff-api.js';
 import { positionPreviewQuery, positionSchema } from '../program/plan-position.schemas.js';
 import { CircleVoiceService } from '../voice/circle-voice.service.js';
@@ -362,6 +363,7 @@ export class AppConfigController {
     private readonly program: StudentProgramService,
     private readonly view: StudentViewService,
     private readonly push: PushService,
+    private readonly settings: SettingsService,
   ) {}
 
   /** Every launch of the app, signed in or not, so an «update the app» notice reaches this phone. */
@@ -375,8 +377,11 @@ export class AppConfigController {
 
   @Public()
   @Get('app-config')
-  appConfig() {
-    return this.program.appConfig();
+  async appConfig(@Headers('user-agent') userAgent?: string, @Headers(APP_BUNDLE_HEADER) bundle?: string) {
+    const config = await this.program.appConfig();
+    if (!isStaleApp(userAgent, bundle)) return config;
+    const { reopenFrom } = await this.settings.get('staleApp');
+    return reopenFrom && new Date(reopenFrom) <= new Date() ? withReopenNotice(config) : config;
   }
 
   /** The announcements shown before signing in, on the welcome, sign-in and sign-up screens. */

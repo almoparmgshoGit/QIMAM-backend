@@ -146,6 +146,12 @@ export const appUpdatesSettingsSchema = z.strictObject({
     .default(OTA_NOTICE_DEFAULT),
 });
 
+/**
+ * When the copy of the app built into the iPhone store release begins to be told to reopen (see stale-app). Null turns
+ * it off. Set in the database only: it goes away once a store release holds the app's current screens.
+ */
+export const staleAppSettingsSchema = z.strictObject({ reopenFrom: z.iso.datetime({ offset: true }).nullable() });
+
 const deduction = z.number().min(0).max(10);
 
 export const stageExamSettingsSchema = z.strictObject({
@@ -372,6 +378,7 @@ const SCHEMAS = {
   enrollment: enrollmentSettingsSchema,
   registration: registrationSettingsSchema,
   appUpdates: appUpdatesSettingsSchema,
+  staleApp: staleAppSettingsSchema,
   attendance: attendanceSettingsSchema,
   programDay: programDaySettingsSchema,
   liveSessions: liveSessionsSettingsSchema,
@@ -410,6 +417,7 @@ const DEFAULTS: { [K in SettingKey]: SettingValue<K> } = {
     storeUrls: { android: 'https://play.google.com/store/apps/details?id=com.qimam.quran', ios: null },
     otaNotice: OTA_NOTICE_DEFAULT,
   },
+  staleApp: { reopenFrom: null },
   attendance: { enabled: false, opensAt: '06:00', hours: 20 },
   programDay: { startsAt: '04:00' },
   liveSessions: { blockRecordingCircles: false },
