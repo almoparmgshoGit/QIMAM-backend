@@ -1,7 +1,7 @@
 import type { StageExamMarkKind } from '../generated/prisma/enums.js';
 
 // How a stage exam is scored: each surah the student recited starts at 10 and loses what each mistake costs,
-// never going below zero, and the exam's score is the mean of its surahs. Pure, so every rule is tested directly.
+// never going below zero, and the exam's score is their total: five surahs are out of 50. Pure, so every rule is tested directly.
 
 export const MARK_KINDS = ['HIFZ', 'PROMPT', 'HESITATION', 'TAJWEED'] as const satisfies readonly StageExamMarkKind[];
 
@@ -19,7 +19,7 @@ export interface ScoringRules {
   deductions: Record<StageExamMarkKind, number>;
   /** The fewest surahs an exam needs before it can be scored. */
   minSurahs: number;
-  /** Out of 10. */
+  /** Out of 10 for each surah: 8 asks for 40 of 50. */
   passScore: number;
 }
 
@@ -41,10 +41,16 @@ export function itemScore(counts: MarkCounts, deductions: ScoringRules['deductio
   return round(Math.max(0, ITEM_MAX - lost), 2);
 }
 
-/** The exam's score out of 10, to one place as results are kept, and whether it passes. Null with no surahs. */
-export function examScore(items: MarkCounts[], rules: ScoringRules): { score: number; passed: boolean } | null {
+/** What an exam of this many surahs is out of. */
+export const examMax = (surahs: number): number => surahs * ITEM_MAX;
+
+/** The total that passes an exam out of `maxScore`. A pass score over a surah's 10 asks for full marks. */
+export const passMark = (maxScore: number, passScore: number): number => round((Math.min(passScore, ITEM_MAX) / ITEM_MAX) * maxScore, 2);
+
+/** The exam's score, the total of its surahs, with what it is out of and whether it passes. Null with no surahs. */
+export function examScore(items: MarkCounts[], rules: ScoringRules): { score: number; maxScore: number; passed: boolean } | null {
   if (items.length === 0) return null;
-  const mean = items.reduce((sum, counts) => sum + itemScore(counts, rules.deductions), 0) / items.length;
-  const score = round(mean, 1);
-  return { score, passed: score >= rules.passScore };
+  const score = round(items.reduce((sum, counts) => sum + itemScore(counts, rules.deductions), 0), 2);
+  const maxScore = examMax(items.length);
+  return { score, maxScore, passed: score >= passMark(maxScore, rules.passScore) };
 }

@@ -147,9 +147,9 @@ describe('stage exams', () => {
     await room.teacher.client.patch(`/v1/teacher/stage-exam-sessions/${opened.id}/schedule`).send({ scheduledAt: inHours(2) }).expect(200);
     await room.teacher.client.post(`/v1/teacher/stage-exam-sessions/${opened.id}/start`).expect(204);
     await t.http().post(`/v1/me/stage-exams/${opened.id}/voice-ticket`).set(bearer(room.student.token)).expect(200);
-    // Three surahs of the first seventh, each with five memorization mistakes: 5 of 10, below the pass score.
+    // Three surahs of the first seventh, each with five memorization mistakes: 15 of 30, below the pass score.
     const result = await scoreExam(room.teacher.client, opened.id, 5);
-    expect(result).toMatchObject({ score: 5, passed: false });
+    expect(result).toMatchObject({ score: 15, maxScore: 30, passed: false });
     await room.teacher.client.post(`/v1/teacher/stage-exam-sessions/${opened.id}/result`).send({}).expect(409);
 
     const [retake] = await examinerList(room.teacher.client);
@@ -168,7 +168,7 @@ describe('stage exams', () => {
     expect(await examinerList(room.teacher.client)).toHaveLength(0);
 
     await other.client.post(`/v1/teacher/stage-exam-sessions/${retake.id}/start`).expect(204);
-    expect(await scoreExam(other.client, retake.id, 0)).toMatchObject({ score: 10, passed: true });
+    expect(await scoreExam(other.client, retake.id, 0)).toMatchObject({ score: 30, maxScore: 30, passed: true });
 
     const after = await examsOf(room.student.token);
     expect(after).toMatchObject({ holdsBack: false, exams: [] });
@@ -235,22 +235,26 @@ describe('stage exams', () => {
     await room.teacher.client.delete(`${base}/marks/${extra.id}`).expect(204);
 
     const sheet = (await room.teacher.client.get(base).expect(200)).body as { items: { score: number; counts: Record<string, number> }[]; running: { score: number } };
-    // Al-Baqarah: 10 - 2 - 0.5 - 0.25 - 0.25 = 7. The mean of 10 and 7 is 8.5.
+    // Al-Baqarah: 10 - 2 - 0.5 - 0.25 - 0.25 = 7. With Al-Fatiha's 10 that is 17 of 20.
     expect(sheet.items.map(({ score }) => score)).toEqual([10, 7]);
     expect(sheet.items[1].counts).toEqual({ HIFZ: 2, PROMPT: 1, HESITATION: 1, TAJWEED: 1 });
-    expect(sheet.running).toMatchObject({ score: 8.5, passed: true });
+    expect(sheet.running).toMatchObject({ score: 17, maxScore: 20, passed: true });
 
     // The examiner can't set the score.
     await room.teacher.client.post(`${base}/result`).send({ score: 10 }).expect(400);
-    expect((await room.teacher.client.post(`${base}/result`).send({ note: 'أحسنتِ' }).expect(201)).body).toMatchObject({ score: 8.5, passed: true });
+    expect((await room.teacher.client.post(`${base}/result`).send({ note: 'أحسنتِ' }).expect(201)).body).toMatchObject({ score: 17, maxScore: 20, passed: true });
+    // Everyone told of the result reads the same total.
+    const notices = await t.prisma.notification.findMany({ where: { dedupeKey: { startsWith: 'stage-exam' }, body: { contains: '17 من' } }, select: { body: true } });
+    expect(notices.length).toBeGreaterThanOrEqual(2);
+    expect(notices.every(({ body }) => body.includes('17 من 20'))).toBe(true);
     await room.teacher.client.post(`${base}/items`).send({ surah: 3, fromAyah: 1, toAyah: 5 }).expect(409);
 
     // Changing the settings later leaves the recorded result as it was.
     await settle('TEACHER');
     const kept = (await supervisorA.get(`/v1/stage-exams/${exam.id}`).expect(200)).body as { rules: { minSurahs: number }; items: { score: number }[]; result: { score: number } };
-    expect(kept).toMatchObject({ rules: { minSurahs: 2 }, result: { score: 8.5 } });
+    expect(kept).toMatchObject({ rules: { minSurahs: 2 }, result: { score: 17, maxScore: 20 } });
     const [history] = (await examsOf(room.student.token)).history as unknown as { score: number; note: string; items: { surahName: string; score: number }[] }[];
-    expect(history).toMatchObject({ score: 8.5, note: 'أحسنتِ', items: [{ surahName: 'الفاتحة', score: 10 }, { score: 7 }] });
+    expect(history).toMatchObject({ score: 17, maxScore: 20, note: 'أحسنتِ', items: [{ surahName: 'الفاتحة', score: 10 }, { score: 7 }] });
   }, 240_000);
 
   it('opens nothing on a track without stage exams', async () => {

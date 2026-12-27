@@ -800,7 +800,7 @@ export class StudentViewService {
         orderBy: { attendanceOn: 'desc' },
         select: { attendance: true },
       }),
-      this.prisma.stageExam.findFirst({ where: { studentId, finalKind: null }, orderBy: { createdAt: 'desc' }, select: { stage: true, score: true, passed: true } }),
+      this.prisma.stageExam.findFirst({ where: { studentId, finalKind: null }, orderBy: { createdAt: 'desc' }, select: { stage: true, score: true, maxScore: true, passed: true } }),
       this.plans.summaries([studentId]),
       this.prisma.dayCompletion.findMany({ where: { studentId, kind: 'REVIEW', doneOn: { gte: since } }, select: { detail: true } }),
     ]);
@@ -842,7 +842,7 @@ export class StudentViewService {
       progress: summary?.status === 'no_plan' ? null : (summary?.progress ?? null),
       finish:
         plan && resolved && units.length > 0 ? finishOf(units, resolved.rules, plan.completedUnits, today, resolved.hold, plan.startOn) : null,
-      stageExam: exam && { stage: exam.stage, score: Number(exam.score), passed: exam.passed },
+      stageExam: exam && { stage: exam.stage, score: Number(exam.score), maxScore: Number(exam.maxScore), passed: exam.passed },
     };
   }
 

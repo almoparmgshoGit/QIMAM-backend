@@ -12,6 +12,7 @@ import { NotificationsService } from '../program/notifications.service.js';
 import { buildUnits, DAY_MS, unitLabel } from '../program/plan-engine.js';
 import { PlanService, type PositionRange } from '../program/plan.service.js';
 import { SettingsService } from '../program/settings.service.js';
+import { examMax, ITEM_MAX, passMark } from '../program/stage-exam-scoring.js';
 import { StageExamService } from '../program/stage-exam.service.js';
 import { examLabel } from '../program/review-rules.js';
 import { announcementStatus } from '../supervisor/supervisor-program.service.js';
@@ -203,7 +204,10 @@ export class TeacherProgramService {
     return next;
   }
 
-  async recordStageExam(teacher: StaffActor, dto: { studentId: string; stage: number; score: number }) {
+  async recordStageExam(teacher: StaffActor, dto: { studentId: string; stage: number; surahs?: number; score: number }) {
+    // Without the number of surahs, the total is taken to the next whole ten.
+    const maxScore = examMax(dto.surahs ?? Math.max(1, Math.ceil(dto.score / ITEM_MAX)));
+    if (dto.score > maxScore) throw new ApiError(400, 'score_above_total');
     const membership = await this.prisma.circleMembership.findFirst({
       where: { studentId: dto.studentId, leftAt: null, circle: { teacherId: teacher.id, archivedAt: null } },
       select: { circleId: true },
@@ -218,16 +222,17 @@ export class TeacherProgramService {
         circleId: membership.circleId,
         stage: dto.stage,
         score: dto.score,
-        passed: dto.score >= passScore,
+        maxScore,
+        passed: dto.score >= passMark(maxScore, passScore),
       },
       select: { id: true, passed: true },
     });
-    await this.audit.record(teacher, 'stage_exam.create', { type: 'student', id: dto.studentId }, { stage: dto.stage, score: dto.score });
+    await this.audit.record(teacher, 'stage_exam.create', { type: 'student', id: dto.studentId }, { stage: dto.stage, score: dto.score, maxScore });
     if (exam.passed && dto.stage <= 7) await this.stageExams.settledByHand(dto.studentId, dto.stage);
     await this.notifications.send([dto.studentId], {
       type: 'EVALUATION',
       title: 'نتيجة الاختبار المرحلي',
-      body: `المرحلة ${dto.stage}: ${dto.score} من 10 · ${exam.passed ? 'ناجحة' : '{{تحتاج|تحتاجين}} إلى إعادة الاختبار'}`,
+      body: `المرحلة ${dto.stage}: ${dto.score} من ${maxScore} · ${exam.passed ? 'ناجحة' : '{{تحتاج|تحتاجين}} إلى إعادة الاختبار'}`,
       dedupeKey: `stage-exam:${exam.id}`,
     });
     return exam;
@@ -240,13 +245,13 @@ export class TeacherProgramService {
         where: { teacherId: teacher.id },
         orderBy: { createdAt: 'desc' },
         take: 100,
-        select: { id: true, stage: true, finalKind: true, score: true, passed: true, createdAt: true, student: { select: { id: true, fullName: true } } },
+        select: { id: true, stage: true, finalKind: true, score: true, maxScore: true, passed: true, createdAt: true, student: { select: { id: true, fullName: true } } },
       }),
       this.settings.get('gate'),
     ]);
     return {
       passScore: gate.passScore,
-      items: rows.map(({ student, score, ...row }) => ({ ...row, label: examLabel(row.stage, row.finalKind), score: Number(score), student: { id: student.id, name: student.fullName } })),
+      items: rows.map(({ student, score, maxScore, ...row }) => ({ ...row, label: examLabel(row.stage, row.finalKind), score: Number(score), maxScore: Number(maxScore), student: { id: student.id, name: student.fullName } })),
     };
   }
 
@@ -322,7 +327,7 @@ export class TeacherProgramService {
       this.prisma.stageExam.findMany({
         where: { studentId, ...circleLimit },
         orderBy: { createdAt: 'desc' },
-        select: { id: true, stage: true, finalKind: true, score: true, passed: true, createdAt: true },
+        select: { id: true, stage: true, finalKind: true, score: true, maxScore: true, passed: true, createdAt: true },
       }),
       this.prisma.evaluation.findMany({
         where: { studentId, ...ATTENDANCE_DAY, ...circleLimit },
@@ -371,7 +376,7 @@ export class TeacherProgramService {
       })),
       /** What she recited to a companion in place of her teacher, on her own word. */
       companions: companions.map(({ surah, fromAyah, toAyah, ...row }) => ({ ...row, title: `${findSurah(surah)?.name ?? surah} · ${fromAyah}-${toAyah}` })),
-      stageExams: exams.map(({ score, ...row }) => ({ ...row, label: examLabel(row.stage, row.finalKind), score: Number(score) })),
+      stageExams: exams.map(({ score, maxScore, ...row }) => ({ ...row, label: examLabel(row.stage, row.finalKind), score: Number(score), maxScore: Number(maxScore) })),
       attendance,
       tasks: tasks.map(({ completions, ...task }) => {
         const last = completions[0]?.dueOn ?? null;

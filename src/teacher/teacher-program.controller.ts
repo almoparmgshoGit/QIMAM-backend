@@ -14,6 +14,8 @@ const rewindSchema = z.strictObject({ surah: z.number().int().min(1).max(114) })
 const stageExamSchema = z.strictObject({
   studentId: idSchema,
   stage: z.number().int().min(1).max(20),
+  /** How many surahs were tested, 10 marks each. A dashboard page opened before this existed doesn't send it. */
+  surahs: z.number().int().min(1).max(114).optional(),
   score: scoreSchema,
 });
 
@@ -161,7 +163,7 @@ export class TeacherProgramController {
   @Post('stage-exams')
   recordStageExam(
     @CurrentStaff() staff: StaffActor,
-    @Body({ schema: stageExamSchema }) body: { studentId: string; stage: number; score: number },
+    @Body({ schema: stageExamSchema }) body: z.infer<typeof stageExamSchema>,
   ) {
     return this.program.recordStageExam(staff, body);
   }

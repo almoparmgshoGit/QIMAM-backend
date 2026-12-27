@@ -68,7 +68,7 @@ export class ReviewService {
       this.prisma.stageExam.findFirst({
         where: { studentId, finalKind: { not: null } },
         orderBy: { createdAt: 'desc' },
-        select: { finalKind: true, score: true, passed: true, createdAt: true },
+        select: { finalKind: true, score: true, maxScore: true, passed: true, createdAt: true },
       }),
     ]);
 
@@ -94,7 +94,7 @@ export class ReviewService {
       nextTrack: template.reviewMoveMode === 'AUTO' ? (template.reviewNextTrack?.name ?? null) : null,
       canRequest: finished && !passed && !open && template.reviewFinalKinds.length > 0,
       open: open && { id: open.id, kind: open.finalKind!, label: FINAL_LABELS[open.finalKind!], status: open.status, scheduledAt: open.scheduledAt },
-      last: last && { kind: last.finalKind!, label: FINAL_LABELS[last.finalKind!], score: Number(last.score), passed: last.passed, at: last.createdAt },
+      last: last && { kind: last.finalKind!, label: FINAL_LABELS[last.finalKind!], score: Number(last.score), maxScore: Number(last.maxScore), passed: last.passed, at: last.createdAt },
     };
   }
 

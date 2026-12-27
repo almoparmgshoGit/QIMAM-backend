@@ -69,7 +69,7 @@ const SESSION_SELECT = {
   note: true,
   createdAt: true,
   examiner: { select: { id: true, fullName: true } },
-  exam: { select: { score: true, passed: true } },
+  exam: { select: { score: true, maxScore: true, passed: true } },
 } satisfies Prisma.StageExamSessionSelect;
 
 type SessionRow = Prisma.StageExamSessionGetPayload<{ select: typeof SESSION_SELECT }>;
@@ -87,7 +87,7 @@ const toSession = (row: SessionRow) => ({
   note: row.note,
   createdAt: row.createdAt,
   examiner: row.examiner ? { id: row.examiner.id, name: row.examiner.fullName } : null,
-  result: row.exam ? { score: Number(row.exam.score), passed: row.exam.passed } : null,
+  result: row.exam ? { score: Number(row.exam.score), maxScore: Number(row.exam.maxScore), passed: row.exam.passed } : null,
 });
 
 const ITEMS_SELECT = {
@@ -555,11 +555,11 @@ export class StageExamService {
     const rules = await this.currentRules(session.finalKind ? session : null);
     if (session.items.length < rules.minSurahs) throw new ApiError(409, 'too_few_surahs');
     const described = describeItems(session.items, rules);
-    const { score, passed } = examScore(described.map(({ counts }) => counts), rules)!;
+    const { score, maxScore, passed } = examScore(described.map(({ counts }) => counts), rules)!;
 
     const exam = await this.prisma.$transaction(async (tx) => {
       const created = await tx.stageExam.create({
-        data: { studentId: session.studentId, teacherId: teacher.id, circleId: session.circleId, stage: session.stage, finalKind: session.finalKind, score, passed },
+        data: { studentId: session.studentId, teacherId: teacher.id, circleId: session.circleId, stage: session.stage, finalKind: session.finalKind, score, maxScore, passed },
         select: { id: true },
       });
       const { count } = await tx.stageExamSession.updateMany({
@@ -584,21 +584,21 @@ export class StageExamService {
     await this.notifications.send([session.studentId], {
       type: 'EVALUATION',
       title: `نتيجة ${examNoun(session.finalKind)}`,
-      body: `${label}: ${score} من 10 · ${passed ? 'ناجحة، بارك الله فيك' : failure}`,
+      body: `${label}: ${score} من ${maxScore} · ${passed ? 'ناجحة، بارك الله فيك' : failure}`,
       dedupeKey: `stage-exam:${exam.id}`,
     });
     const staffMessage = {
       type: 'GENERAL' as const,
       title: session.finalKind ? (passed ? `اجتياز ${label}` : `لم يُجتز ${label}`) : passed ? 'اجتياز اختبار مرحلي' : 'لم يُجتز اختبار مرحلي',
-      body: `${session.student.fullName} · ${label} · ${score} من 10`,
+      body: `${session.student.fullName} · ${label} · ${score} من ${maxScore}`,
       dedupeKey: `stage-exam-result:${exam.id}`,
     };
     if (session.circle?.teacherId && session.circle.teacherId !== teacher.id) await this.notifications.send([session.circle.teacherId], staffMessage);
     if (session.circle) await this.notifications.notifySupervisor(session.circle.teacher?.supervisorId, staffMessage);
-    await this.audit.record(teacher, 'stage_exam.result', { type: 'student', id: session.studentId }, { sessionId, stage: session.stage, score });
+    await this.audit.record(teacher, 'stage_exam.result', { type: 'student', id: session.studentId }, { sessionId, stage: session.stage, score, maxScore });
 
     if (!passed && !session.finalKind) await this.open(session.studentId, session.stage, true, teacher.id);
-    return { id: exam.id, score, passed, studentId: session.studentId, finalKind: session.finalKind };
+    return { id: exam.id, score, maxScore, passed, studentId: session.studentId, finalKind: session.finalKind };
   }
 
   /** A pass recorded by hand, outside the live exam, settles that seventh: its open exam has nothing left to test. */
@@ -639,6 +639,7 @@ export class StageExamService {
           stage: true,
           finalKind: true,
           score: true,
+          maxScore: true,
           passed: true,
           createdAt: true,
           session: { select: { scoring: true, note: true, items: ITEMS_SELECT } },
@@ -671,6 +672,7 @@ export class StageExamService {
         ...row,
         label: examLabel(row.stage, row.finalKind),
         score: Number(row.score),
+        maxScore: Number(row.maxScore),
         note: session?.note ?? null,
         items: session ? describeItems(session.items, rulesOf(session.scoring, current)).map(({ marks: _marks, ...item }) => item) : [],
       })),

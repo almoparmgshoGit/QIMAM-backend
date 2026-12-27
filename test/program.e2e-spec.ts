@@ -1809,11 +1809,20 @@ describe('program', () => {
 
     it('reports stage exams, counting a student\'s latest try once', async () => {
       const room = await classroom();
-      const exam = (score: number) => room.teacher.client.post('/v1/teacher/stage-exams').send({ studentId: room.student.id, stage: 1, score }).expect(201);
+      const send = (body: object) => room.teacher.client.post('/v1/teacher/stage-exams').send({ studentId: room.student.id, stage: 1, ...body });
+      const exam = (score: number, surahs?: number) => send({ score, surahs }).expect(201);
       expect((await exam(5)).body).toMatchObject({ passed: false });
-      // A score has no upper limit.
-      expect((await exam(25)).body).toMatchObject({ passed: true });
-      expect((await exam(9)).body).toMatchObject({ passed: true });
+      // Each surah is out of 10: a pass takes the same share of any total, and nothing goes over it.
+      expect((await exam(20, 5)).body).toMatchObject({ passed: false });
+      expect((await send({ score: 51, surahs: 5 }).expect(400)).body).toMatchObject({ code: 'score_above_total' });
+      expect((await exam(50, 5)).body).toMatchObject({ passed: true });
+      const bodies = (await t.prisma.notification.findMany({ where: { userId: room.student.id, title: 'نتيجة الاختبار المرحلي' } })).map(({ body }) => body);
+      expect(bodies.some((body) => body.includes('20 من 50'))).toBe(true);
+      expect(bodies.some((body) => body.includes('50 من 50'))).toBe(true);
+      const record = (await room.teacher.client.get(`/v1/teacher/students/${room.student.id}/record`).expect(200)).body as { stageExams: object[] };
+      expect(record.stageExams[0]).toMatchObject({ score: 50, maxScore: 50 });
+      // A page opened before the number of surahs was asked for: the next whole ten. 45 of 50 counts as 9 for a surah.
+      expect((await exam(45)).body).toMatchObject({ passed: true });
 
       const report = (await supervisorA.get(`/v1/supervisor/reports/stage?circleId=${room.circleId}`).expect(200)).body as StageBody;
       expect(report.stats).toMatchObject({ tested: 1, passed: 1, passRate: 100, average: 9, needRetake: 0 });

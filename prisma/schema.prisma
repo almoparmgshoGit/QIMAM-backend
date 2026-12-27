@@ -1618,7 +1618,10 @@ model StageExam {
   stage     Int              @db.SmallInt
   /// Set for a review track's final test.
   finalKind ReviewFinalKind? @map("final_kind")
+  /// The total of the surahs tested, out of maxScore.
   score     Decimal          @db.Decimal(7, 2)
+  /// 10 for each surah tested.
+  maxScore  Decimal          @default(10) @map("max_score") @db.Decimal(7, 2)
   passed    Boolean
   createdAt DateTime         @default(now()) @map("created_at") @db.Timestamptz
 

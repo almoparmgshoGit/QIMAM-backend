@@ -7,6 +7,7 @@ import { ATTENDANCE_DAY, attendanceRate, riyadhDate } from '../common/staff-api.
 import type { AttendanceStatus } from '../generated/prisma/enums.js';
 import { AuditService } from '../prisma/audit.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { ITEM_MAX } from '../program/stage-exam-scoring.js';
 import { NotificationsService } from '../program/notifications.service.js';
 import { PlanService } from '../program/plan.service.js';
 import { SettingsService } from '../program/settings.service.js';
@@ -179,6 +180,7 @@ export class SupervisorProgramService {
         studentId: true,
         stage: true,
         score: true,
+        maxScore: true,
         passed: true,
         circleId: true,
         circle: { select: { name: true } },
@@ -203,7 +205,11 @@ export class SupervisorProgramService {
       tested: items.length,
       passed: items.filter(({ passed }) => passed).length,
       passRate: items.length === 0 ? null : Math.round((items.filter(({ passed }) => passed).length / items.length) * 100),
-      average: items.length === 0 ? null : Math.round((items.reduce((sum, { score }) => sum + Number(score), 0) / items.length) * 10) / 10,
+      // Exams of different numbers of surahs have different totals, so each counts by its score for one surah, out of 10.
+      average:
+        items.length === 0
+          ? null
+          : Math.round((items.reduce((sum, { score, maxScore }) => sum + (Number(score) / Number(maxScore)) * ITEM_MAX, 0) / items.length) * 10) / 10,
     });
 
     return {
