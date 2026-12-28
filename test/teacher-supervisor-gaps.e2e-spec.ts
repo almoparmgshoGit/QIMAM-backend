@@ -313,6 +313,14 @@ describe('teacher and supervisor against the functional map', () => {
     await t.prisma.studentPlan.update({ where: { studentId: room.student.id }, data: { startOn: new Date(programDate().getTime() - 86_400_000) } });
     expect(await app()).toMatchObject({ next: { surah: third.surah, ...start }, consolidation: null });
 
+    // She finished the surah herself yesterday, so today consolidates it, until the next wird is chosen for today.
+    const { id: planId, completedUnits } = await t.prisma.studentPlan.findUniqueOrThrow({ where: { studentId: room.student.id }, select: { id: true, completedUnits: true } });
+    await t.prisma.studentPlan.update({ where: { id: planId }, data: { baseUnits: 0, baseConsolidation: false } });
+    await t.prisma.wirdLog.create({ data: { planId, unitIndex: completedUnits - 1, source: 'STUDENT', doneOn: new Date(programDate().getTime() - 86_400_000) } });
+    expect((await app()).consolidation).toMatchObject({ today: true });
+    await t.http().post('/v1/me/plan-position/wird').set(bearer(room.student.accessToken)).send(memorize).expect(200);
+    expect(await app()).toMatchObject({ next: { surah: third.surah, ...start }, consolidation: null });
+
     // The student may choose the same way. Only a portion of the track, and only a surah with another after it.
     const own = (body: object) => t.http().post('/v1/me/plan-position/wird').set(bearer(room.student.accessToken)).send(body);
     await own({ kind: 'CONSOLIDATION', surah: second.surah, startsOn: 'tomorrow' }).expect(200);

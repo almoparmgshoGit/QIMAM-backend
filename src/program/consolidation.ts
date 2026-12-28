@@ -26,8 +26,9 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Whether the surah she finished last still holds the next one back today. Only a surah she memorized holds
- * anything: one skipped, or counted done when the administration set where she is, goes straight on. A wird set to
- * begin with a surah's consolidation holds from the day it begins.
+ * anything: one skipped, or counted done when her place in the plan was set, goes straight on, even if she had
+ * finished it herself just before: choosing the next wird is choosing to go on. A wird set to begin with a surah's
+ * consolidation holds from the day it begins.
  */
 export async function consolidationHoldFor(
   prisma: PrismaService,
@@ -40,12 +41,15 @@ export async function consolidationHoldFor(
   const last = units[plan.completedUnits - 1] as PlanUnit | undefined;
   if (!last?.lastOfSurah || rules.consolidationDays <= 0 || plan.completedUnits >= units.length) return null;
 
+  // Nothing has been done since her place was set. Setting it keeps the logs before it, so they don't decide here.
+  const atSetPlace = plan.completedUnits === plan.baseUnits;
+  if (atSetPlace && !plan.baseConsolidation) return null;
+
   const log = await prisma.wirdLog.findUnique({
     where: { planId_unitIndex: { planId: plan.id, unitIndex: last.index } },
     select: { doneOn: true, source: true },
   });
-  const setToConsolidate = plan.baseConsolidation && plan.completedUnits === plan.baseUnits;
-  const finishedOn = setToConsolidate ? new Date(plan.startOn.getTime() - DAY_MS) : log && log.source !== 'SKIP' ? log.doneOn : null;
+  const finishedOn = atSetPlace ? new Date(plan.startOn.getTime() - DAY_MS) : log && log.source !== 'SKIP' ? log.doneOn : null;
   if (!finishedOn) return null;
   const marked = await prisma.dayCompletion.findMany({
     where: { studentId: plan.studentId, kind: 'CONSOLIDATION', doneOn: { gt: finishedOn } },
