@@ -7,6 +7,7 @@ import { isUniqueViolation, riyadhDate } from '../common/staff-api.js';
 import { findSurah } from '../common/surahs.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { NotificationsService } from '../program/notifications.service.js';
+import type { WirdPosition } from '../program/plan-position.schemas.js';
 import { PlanService, type PositionRange } from '../program/plan.service.js';
 import { registrationStopped, SettingsService } from '../program/settings.service.js';
 import { ismaStateOf } from '../teacher/isma.service.js';
@@ -68,6 +69,10 @@ export class StudentProgramService {
 
   previewPlanPosition(studentId: string, surah: number, toAyah: number) {
     return this.plans.previewOwnPosition(studentId, surah, toAyah);
+  }
+
+  setWird(studentId: string, wird: WirdPosition) {
+    return this.plans.setOwnWird(studentId, wird);
   }
 
   setPlanPosition(studentId: string, body: PositionRange) {

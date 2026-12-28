@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { scoreSchema } from '../common/score.js';
 import { CurrentStaff, Dashboard, Roles, type StaffActor } from '../auth/staff.decorators.js';
 import { idSchema } from '../common/staff-api.js';
-import { positionPreviewQuery, positionSchema } from '../program/plan-position.schemas.js';
+import { positionPreviewQuery, positionSchema, type WirdPosition, wirdPositionSchema } from '../program/plan-position.schemas.js';
 import type { PositionRange } from '../program/plan.service.js';
 import { TrackChangeService } from '../program/track-change.service.js';
 import { TeacherProgramService } from './teacher-program.service.js';
@@ -126,6 +126,11 @@ export class TeacherProgramController {
     @Body({ schema: positionSchema }) body: PositionRange,
   ) {
     return this.program.setPlanPosition(staff, id, body);
+  }
+
+  @Post('students/:id/plan-position/wird')
+  setWird(@CurrentStaff() staff: StaffActor, @Param('id', { schema: idSchema }) id: string, @Body({ schema: wirdPositionSchema }) body: WirdPosition) {
+    return this.program.setWird(staff, id, body);
   }
 
   @Get('track-changes')

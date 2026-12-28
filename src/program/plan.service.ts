@@ -4,7 +4,8 @@ import { ApiError } from '../common/api-error.js';
 import { presentFromWork, WIRD_DONE_TITLE } from '../common/attendance-present.js';
 import { circleAttendanceDay } from '../common/attendance-window.js';
 import { studentCircleRecitation } from '../common/circle-recitation.js';
-import { circleConsolidationDays, consolidationDaysFor, consolidationHoldFor } from './consolidation.js';
+import { circleConsolidationDays, consolidationDaysFor, consolidationHoldFor, type HeldPlan } from './consolidation.js';
+import type { WirdPosition } from './plan-position.schemas.js';
 import { pausesFor } from './plan-pause.js';
 import { hasRecordingExcuse } from './session-step.js';
 import { programDate } from '../common/program-day.js';
@@ -332,6 +333,7 @@ export class PlanService {
         startOn: plan.startOn,
         completedUnits: plan.completedUnits,
         baseUnits: plan.baseUnits,
+        baseConsolidation: plan.baseConsolidation,
         creditedDays: plan.creditedDays,
         gateOpenedOn: gate?.openedOn ?? null,
       };
@@ -380,7 +382,7 @@ export class PlanService {
       days: buildWeek(
         units,
         rules,
-        { startOn: plan.startOn, completedUnits: plan.completedUnits, baseUnits: plan.baseUnits, creditedDays: plan.creditedDays, gateOpenedOn: gate?.openedOn ?? null },
+        { startOn: plan.startOn, completedUnits: plan.completedUnits, baseUnits: plan.baseUnits, baseConsolidation: plan.baseConsolidation, creditedDays: plan.creditedDays, gateOpenedOn: gate?.openedOn ?? null },
         today,
         new Set(logs.map(({ doneOn }) => doneOn.toISOString().slice(0, 10))),
         hold,
@@ -438,7 +440,7 @@ export class PlanService {
     const due = dueUnitsToday(
       units,
       rules,
-      { startOn: plan.startOn, completedUnits: plan.completedUnits, baseUnits: plan.baseUnits, creditedDays: plan.creditedDays, gateOpenedOn: gate?.openedOn ?? null },
+      { startOn: plan.startOn, completedUnits: plan.completedUnits, baseUnits: plan.baseUnits, baseConsolidation: plan.baseConsolidation, creditedDays: plan.creditedDays, gateOpenedOn: gate?.openedOn ?? null },
       today,
     );
     const owed = Math.max(0, due - plan.completedUnits);
@@ -663,7 +665,7 @@ export class PlanService {
     return dueUnitsToday(
       this.unitsOf(resolved.rules, plan),
       resolved.rules,
-      { startOn: plan.startOn, completedUnits: plan.completedUnits, baseUnits: plan.baseUnits, creditedDays: plan.creditedDays, gateOpenedOn: gate?.openedOn ?? null },
+      { startOn: plan.startOn, completedUnits: plan.completedUnits, baseUnits: plan.baseUnits, baseConsolidation: plan.baseConsolidation, creditedDays: plan.creditedDays, gateOpenedOn: gate?.openedOn ?? null },
       day,
     );
   }
@@ -917,16 +919,21 @@ export class PlanService {
     if (!plan || !rules) return null;
 
     const units = this.unitsOf(rules, plan);
-    const surahs: { surah: number; name: string; fromAyah: number; toAyah: number }[] = [];
+    const surahs: { surah: number; name: string; fromAyah: number; toAyah: number; portions: { fromAyah: number; toAyah: number }[] }[] = [];
     for (const unit of units) {
       const last = surahs.at(-1);
-      if (last?.surah === unit.surah) last.toAyah = unit.toAyah;
-      else surahs.push({ surah: unit.surah, name: findSurah(unit.surah)?.name ?? String(unit.surah), fromAyah: unit.fromAyah, toAyah: unit.toAyah });
+      const portion = { fromAyah: unit.fromAyah, toAyah: unit.toAyah };
+      if (last?.surah === unit.surah) {
+        last.toAyah = unit.toAyah;
+        last.portions.push(portion);
+      } else surahs.push({ surah: unit.surah, name: findSurah(unit.surah)?.name ?? String(unit.surah), ...portion, portions: [portion] });
     }
     const next = units[plan.completedUnits] as PlanUnit | undefined;
     return {
       dailyUnit: dailyUnitLabel(rules.dailyUnit, rules.dailyAyahs),
       surahs,
+      /** Her wird can be set to a surah's consolidation, where her track or circle has such days. */
+      consolidation: (await consolidationDaysFor(this.prisma, studentId, rules.consolidationDays)) > 0,
       current: next ? { surah: next.surah, ayah: next.fromAyah } : null,
       completed: plan.status === 'COMPLETED',
     };
@@ -981,10 +988,11 @@ export class PlanService {
       const moved = await tx.studentPlan.updateMany({
         where: { ...where, id: plan.id, completedUnits: plan.completedUnits },
         data: {
-          ...extra,
           completedUnits: index,
           baseUnits: index,
+          baseConsolidation: false,
           startOn,
+          ...extra,
           creditedDays: 0,
           status: 'ACTIVE',
           completedAt: null,
@@ -1058,6 +1066,58 @@ export class PlanService {
       { surah, fromAyah, toAyah, to: index, startsOn },
     );
     return this.previewOwnPosition(studentId, surah, toAyah);
+  }
+
+  /** Sets the student's wird to the one she chose, today's or tomorrow's. */
+  async setOwnWird(studentId: string, wird: WirdPosition) {
+    const { index, ...set } = await this.moveToWird(studentId, wird, { selfPositionedAt: new Date() });
+    await this.prisma.auditLog.create({
+      data: { actorId: studentId, actorRole: 'STUDENT', action: 'plan.self_position', targetType: 'student', targetId: studentId, metadata: { ...wird, toAyah: set.toAyah, to: index } },
+    });
+    return set;
+  }
+
+  /** The same, by her teacher. Whose student she is is checked by the caller. */
+  async setWirdByTeacher(teacher: StaffActor, studentId: string, wird: WirdPosition) {
+    const { index, ...set } = await this.moveToWird(studentId, wird);
+    await this.audit.record(teacher, 'plan.teacher_position', { type: 'student', id: studentId }, { ...wird, toAyah: set.toAyah, to: index });
+    return set;
+  }
+
+  /**
+   * Puts the plan at the portion chosen, or at the consolidation of the surah chosen, with the next surah after it.
+   * Everything before it counts as memorized.
+   */
+  private async moveToWird(studentId: string, wird: WirdPosition, extra: Prisma.StudentPlanUpdateManyMutationInput = {}) {
+    const plan = await this.prisma.studentPlan.findUnique({
+      where: { studentId },
+      include: { template: { select: { dailyUnit: true, dailyAyahs: true, wirdDays: true, consolidationDays: true } } },
+    });
+    const rules = plan && this.rulesOf(plan.template);
+    if (!plan || !rules) throw new ApiError(404, 'no_plan');
+    if (plan.status === 'COMPLETED') throw new ApiError(409, 'plan_started');
+
+    const units = this.unitsOf(rules, plan);
+    const consolidates = wird.kind === 'CONSOLIDATION';
+    if (consolidates && (await consolidationDaysFor(this.prisma, studentId, rules.consolidationDays)) <= 0) throw new ApiError(400, 'position_outside_plan');
+    const at = units.findIndex((unit) => unit.surah === wird.surah && (consolidates ? unit.lastOfSurah : unit.fromAyah === wird.fromAyah));
+    if (at === -1) throw new ApiError(400, 'position_outside_plan');
+    const index = consolidates ? at + 1 : at;
+    // After the last surah there is nothing to go on to: finishing the track is for the administration.
+    if (index >= units.length) throw new ApiError(409, 'position_completes_plan');
+
+    const today = programDate();
+    const from = wird.startsOn === 'tomorrow' ? plusDays(today, 1) : today;
+    await this.moveTo(plan, units, index, { status: { not: 'COMPLETED' } }, { ...extra, baseConsolidation: consolidates }, from);
+    const { surah, fromAyah, toAyah } = units[at];
+    return {
+      index,
+      kind: wird.kind,
+      surah,
+      surahName: findSurah(surah)?.name ?? String(surah),
+      fromAyah: consolidates ? units.find((unit) => unit.surah === surah)!.fromAyah : fromAyah,
+      toAyah,
+    };
   }
 
   /** Moves the plan to the portion after the memorized range, and returns that portion's index. */
@@ -1321,7 +1381,7 @@ export class PlanService {
 
   /** Whether the surah she finished last still holds the next one back today, by her track's and circle's rules. */
   async consolidationHold(
-    plan: { id: string; studentId: string; completedUnits: number; surahOrder: number[]; pageRange: number[] },
+    plan: HeldPlan & { surahOrder: number[]; pageRange: number[] },
     rules: PlanRules,
     end: ConsolidationEnd,
     today = programDate(),
@@ -1334,7 +1394,7 @@ export class PlanService {
    * lay out her days. Null without a memorization plan.
    */
   async rulesAndHold(
-    plan: { id: string; studentId: string; completedUnits: number; surahOrder: number[]; pageRange: number[] },
+    plan: HeldPlan & { surahOrder: number[]; pageRange: number[] },
     template: { dailyUnit: DailyUnit | null; dailyAyahs: number | null; wirdDays: number[]; consolidationDays: number; consolidationEnd: ConsolidationEnd },
     today = programDate(),
   ): Promise<{ rules: PlanRules; hold: ConsolidationHold | null } | null> {

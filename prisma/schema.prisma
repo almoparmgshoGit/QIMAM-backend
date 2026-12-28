@@ -1413,6 +1413,9 @@ model StudentPlan {
   /// Units the administration counted as done when it set where the student is, such as memorization from before
   /// the app. The schedule runs on from there, so they make the student neither late nor ahead. Zero from the track's start.
   baseUnits        Int        @default(0) @map("base_units")
+  /// The starting point begins with the consolidation days of the surah before it: they start on startOn, and
+  /// the portion at baseUnits comes after them. Read only while completedUnits is still baseUnits.
+  baseConsolidation Boolean   @default(false) @map("base_consolidation")
   /// When the student set her own starting point, such as where she stopped before the program. She may do it
   /// once, before any portion is done. Null until then.
   selfPositionedAt DateTime?  @map("self_positioned_at") @db.Timestamptz

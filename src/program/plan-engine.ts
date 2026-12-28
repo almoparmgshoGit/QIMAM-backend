@@ -269,6 +269,8 @@ export interface PlanPosition {
   gateOpenedOn: Date | null;
   /** Units counted as done before startOn, when the administration set where the student is. The clock starts after them. */
   baseUnits?: number;
+  /** The clock starts on the consolidation days that come before the portion at baseUnits, not on the portion. */
+  baseConsolidation?: boolean;
 }
 
 export interface PlanProgress {
@@ -293,7 +295,8 @@ function dueStepsOf(steps: PlanStep[], rules: PlanRules, position: PlanPosition,
   const clock = position.gateOpenedOn && position.gateOpenedOn < today ? position.gateOpenedOn : today;
   const effective = addDays(clock, -position.creditedDays - (includeToday ? 0 : 1));
   // Steps before the set starting point were done before the clock began.
-  const base = position.baseUnits ? steps.findIndex((step) => step.type === 'unit' && step.unitIndex === position.baseUnits) : 0;
+  let base = position.baseUnits ? steps.findIndex((step) => step.type === 'unit' && step.unitIndex === position.baseUnits) : 0;
+  while (position.baseConsolidation && base > 0 && steps[base - 1].type === 'consolidation') base--;
   const done = base === -1 ? steps.length : base;
   return Math.min(done + countWirdDays(position.startOn, effective, rules.wirdDays, rules.pauses), steps.length);
 }

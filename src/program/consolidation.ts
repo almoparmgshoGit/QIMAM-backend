@@ -19,13 +19,19 @@ export async function consolidationDaysFor(prisma: PrismaService, studentId: str
   return (await circleConsolidationDays(prisma, [studentId])).get(studentId) ?? trackDays;
 }
 
+/** What of a plan says whether a consolidation holds it. */
+export type HeldPlan = { id: string; studentId: string; completedUnits: number; baseUnits: number; baseConsolidation: boolean; startOn: Date };
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 /**
  * Whether the surah she finished last still holds the next one back today. Only a surah she memorized holds
- * anything: one skipped, or counted done when the administration set where she is, goes straight on.
+ * anything: one skipped, or counted done when the administration set where she is, goes straight on. A wird set to
+ * begin with a surah's consolidation holds from the day it begins.
  */
 export async function consolidationHoldFor(
   prisma: PrismaService,
-  plan: { id: string; studentId: string; completedUnits: number },
+  plan: HeldPlan,
   units: PlanUnit[],
   rules: { wirdDays: number[]; consolidationDays: number; pauses?: PauseRange[] },
   end: ConsolidationEnd,
@@ -38,7 +44,8 @@ export async function consolidationHoldFor(
     where: { planId_unitIndex: { planId: plan.id, unitIndex: last.index } },
     select: { doneOn: true, source: true },
   });
-  const finishedOn = log && log.source !== 'SKIP' ? log.doneOn : null;
+  const setToConsolidate = plan.baseConsolidation && plan.completedUnits === plan.baseUnits;
+  const finishedOn = setToConsolidate ? new Date(plan.startOn.getTime() - DAY_MS) : log && log.source !== 'SKIP' ? log.doneOn : null;
   if (!finishedOn) return null;
   const marked = await prisma.dayCompletion.findMany({
     where: { studentId: plan.studentId, kind: 'CONSOLIDATION', doneOn: { gt: finishedOn } },

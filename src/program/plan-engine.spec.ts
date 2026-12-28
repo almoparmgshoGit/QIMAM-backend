@@ -361,6 +361,18 @@ describe('convertCompletedUnits', () => {
   });
 });
 
+describe('a wird set to begin with a consolidation', () => {
+  it('owes nothing on the consolidation day, and one portion a day after it', () => {
+    const units = buildUnits('PAGE', [31, 32], []);
+    const base = units.findIndex((unit) => unit.surah === 32);
+    const rules = { dailyUnit: 'PAGE' as const, wirdDays: [0, 1, 2, 3, 4], consolidationDays: 1 };
+    const position = { startOn: date('2026-12-27'), completedUnits: base, baseUnits: base, creditedDays: 0, gateOpenedOn: null };
+    const owed = (day: string, baseConsolidation: boolean) => dueUnitsToday(units, rules, { ...position, baseConsolidation }, date(day)) - base;
+    expect(['2026-12-27', '2026-12-28', '2026-12-29'].map((day) => owed(day, true))).toEqual([0, 1, 2]);
+    expect(['2026-12-27', '2026-12-28'].map((day) => owed(day, false))).toEqual([1, 2]);
+  });
+});
+
 describe('the wird steps', () => {
   const config = { steps: DEFAULT_WIRD_STEPS, recitationMode: 'LIVE' as const, repeatTarget: 3, reviewTarget: 2, listenTarget: 2 };
   const counts = (doneSteps: number[] = [], repeatCount = 0, reviewCount = 0, listenCount = 0) => ({ doneSteps, repeatCount, reviewCount, listenCount });

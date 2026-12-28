@@ -10,7 +10,7 @@ import { appVersion, landingImageId, SettingsService } from '../program/settings
 import { pushDeviceSchema } from './users.schemas.js';
 import { APP_BUNDLE_HEADER, isStaleApp, withReopenNotice } from '../common/stale-app.js';
 import { idSchema, textField } from '../common/staff-api.js';
-import { positionPreviewQuery, positionSchema } from '../program/plan-position.schemas.js';
+import { positionPreviewQuery, positionSchema, type WirdPosition, wirdPositionSchema } from '../program/plan-position.schemas.js';
 import { CircleVoiceService } from '../voice/circle-voice.service.js';
 import { VoiceService } from '../voice/voice.service.js';
 import { TrackChangeService } from '../program/track-change.service.js';
@@ -210,6 +210,13 @@ export class StudentProgramController {
     @Body({ schema: positionSchema }) body: { surah: number; fromAyah: number; toAyah: number; startsOn: 'today' | 'tomorrow' },
   ) {
     return this.program.setPlanPosition(id, body);
+  }
+
+  /** Her wird itself, today's or tomorrow's: a portion of the track, or a surah's consolidation. */
+  @Post('plan-position/wird')
+  @HttpCode(200)
+  setWird(@CurrentUserId() id: string, @Body({ schema: wirdPositionSchema }) body: WirdPosition) {
+    return this.program.setWird(id, body);
   }
 
   @Post('wird/complete')

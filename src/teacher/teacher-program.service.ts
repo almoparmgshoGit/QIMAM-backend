@@ -10,6 +10,7 @@ import { AuditService } from '../prisma/audit.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { NotificationsService } from '../program/notifications.service.js';
 import { buildUnits, DAY_MS, unitLabel } from '../program/plan-engine.js';
+import type { WirdPosition } from '../program/plan-position.schemas.js';
 import { PlanService, type PositionRange } from '../program/plan.service.js';
 import { SettingsService } from '../program/settings.service.js';
 import { examMax, ITEM_MAX, passMark } from '../program/stage-exam-scoring.js';
@@ -202,6 +203,19 @@ export class TeacherProgramService {
       body: `${range.startsOn === 'today' ? 'وردك اليوم' : 'يبدأ وردك الجديد غدًا'}: سورة ${next.surahName}، الآيات ${next.fromAyah}-${next.toAyah}.`,
     });
     return next;
+  }
+
+  /** Sets the student's wird to a portion or a surah's consolidation, and tells her. */
+  async setWird(teacher: StaffActor, studentId: string, wird: WirdPosition) {
+    await this.memberOrThrow(teacher.id, studentId);
+    const set = await this.plans.setWirdByTeacher(teacher, studentId, wird);
+    const portion = set.kind === 'CONSOLIDATION' ? `تثبيت سورة ${set.surahName}` : `سورة ${set.surahName}، الآيات ${set.fromAyah}-${set.toAyah}`;
+    await this.notifications.send([studentId], {
+      type: 'EVALUATION',
+      title: '{{غيّر معلمك وردك|غيّرت معلمتك وردكِ}}',
+      body: `${wird.startsOn === 'today' ? 'وردك اليوم' : 'يبدأ وردك الجديد غدًا'}: ${portion}.`,
+    });
+    return set;
   }
 
   async recordStageExam(teacher: StaffActor, dto: { studentId: string; stage: number; surahs?: number; score: number }) {

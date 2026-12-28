@@ -260,6 +260,44 @@ describe('teacher and supervisor against the functional map', () => {
     await room.teacher.client.post(url).send(range).expect(409);
   });
 
+  it('sets the wird to the very portion chosen, or to the consolidation of a surah before the next one opens', async () => {
+    const room = await classroom();
+    const url = `/v1/teacher/students/${room.student.id}/plan-position`;
+    type Surah = { surah: number; portions: { fromAyah: number; toAyah: number }[] };
+    const { templateId } = await t.prisma.studentPlan.findUniqueOrThrow({ where: { studentId: room.student.id }, select: { templateId: true } });
+    const track = await t.prisma.trackTemplate.findUniqueOrThrow({ where: { id: templateId }, select: { consolidationDays: true, consolidationEnd: true, wirdDays: true } });
+    // Every day is a wird day, so the test doesn't depend on the day it runs.
+    await t.prisma.trackTemplate.update({ where: { id: templateId }, data: { consolidationDays: 1, consolidationEnd: 'DAY', wirdDays: [0, 1, 2, 3, 4, 5, 6] } });
+    const { plan } = (await room.teacher.client.get(url).expect(200)).body as { plan: { consolidation: boolean; surahs: Surah[] } };
+    expect(plan.consolidation).toBe(true);
+    const [, second, third] = plan.surahs;
+    const start = third.portions[0];
+    const app = async () =>
+      ((await t.http().get('/v1/me/dashboard').set(bearer(room.student.accessToken)).expect(200)).body as { plan: { next: object; consolidation: object | null } }).plan;
+
+    const memorize = { kind: 'MEMORIZE', surah: third.surah, fromAyah: start.fromAyah, startsOn: 'today' };
+    expect((await room.teacher.client.post(`${url}/wird`).send(memorize).expect(201)).body).toMatchObject({ surah: third.surah, ...start });
+    expect(await app()).toMatchObject({ next: { surah: third.surah, ...start }, consolidation: null });
+
+    // The surah before it is consolidated today, and nothing new opens until it is over.
+    await room.teacher.client.post(`${url}/wird`).send({ kind: 'CONSOLIDATION', surah: second.surah, startsOn: 'today' }).expect(201);
+    expect((await app()).consolidation).toMatchObject({ today: true });
+    await t.http().post('/v1/me/wird/complete').set(bearer(room.student.accessToken)).expect(409);
+    // The day after, the next surah is open.
+    await t.prisma.studentPlan.update({ where: { studentId: room.student.id }, data: { startOn: new Date(programDate().getTime() - 86_400_000) } });
+    expect(await app()).toMatchObject({ next: { surah: third.surah, ...start }, consolidation: null });
+
+    // The student may choose the same way. Only a portion of the track, and only a surah with another after it.
+    const own = (body: object) => t.http().post('/v1/me/plan-position/wird').set(bearer(room.student.accessToken)).send(body);
+    await own({ kind: 'CONSOLIDATION', surah: second.surah, startsOn: 'tomorrow' }).expect(200);
+    await own({ ...memorize, fromAyah: start.fromAyah + 1 }).expect(400);
+    await own({ kind: 'CONSOLIDATION', surah: plan.surahs.at(-1)!.surah, startsOn: 'today' }).expect(409);
+    const other = await classroom();
+    await other.teacher.client.post(`${url}/wird`).send(memorize).expect(404);
+    // The other tests share the track.
+    await t.prisma.trackTemplate.update({ where: { id: templateId }, data: track });
+  });
+
   it('opens a student\'s file and record to the supervisor of the circle, and filters the gate report by period', async () => {
     const room = await classroom();
     await recite(room);
