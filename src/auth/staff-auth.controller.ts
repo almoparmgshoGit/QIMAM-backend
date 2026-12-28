@@ -125,10 +125,10 @@ export class StaffAuthController {
   }
 
   /**
-   * For a supervisor who also holds an administration rank: which of the two this session works as. Asked after each
-   * sign-in. Under this path so the refresh cookie, which names the session, comes with it.
+   * For a teacher or supervisor who also holds an administration rank: which of the two this session works as. Asked
+   * after each sign-in, and she may switch at any time. Under this path so the refresh cookie, which names the session, comes with it.
    */
-  @Roles('SUPERVISOR', 'ADMIN', 'EMPLOYEE')
+  @Roles('TEACHER', 'SUPERVISOR', 'ADMIN', 'EMPLOYEE')
   @BeforeRoleChoice()
   @Throttle({ default: { limit: 30, ttl: MINUTE_MS } })
   @Post('role')

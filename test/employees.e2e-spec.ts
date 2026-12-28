@@ -85,12 +85,12 @@ describe('employees and ranks', () => {
       await admin.delete(`/v1/admin/ranks/${rank.id}`).expect(204);
     });
 
-    it('needs a rank for an employee, and gives none to anyone else', async () => {
+    it('needs a rank for an employee, and gives none to an administrator', async () => {
       await admin.post('/v1/admin/staff').send({ fullName: 'بلا رتبة', email: uniqueEmail(), role: 'EMPLOYEE' }).expect(400);
       const rank = await createRank(['students.manage']);
       await admin
         .post('/v1/admin/staff')
-        .send({ fullName: 'معلمة', email: uniqueEmail(), role: 'TEACHER', supervisorId, rankId: rank.id })
+        .send({ fullName: 'مديرة', email: uniqueEmail(), role: 'ADMIN', rankId: rank.id })
         .expect(400);
       await admin.post('/v1/admin/staff').send({ fullName: 'موظفة', email: uniqueEmail(), role: 'EMPLOYEE', rankId: rank.id, supervisorId }).expect(400);
     });

@@ -64,7 +64,7 @@ export interface ImpersonationClaims {
 /** A live dashboard session. */
 export interface DashboardSession {
   userId: string;
-  /** For a supervisor with a rank: the role she chose, or null while she has yet to. */
+  /** For a teacher or supervisor with a rank: the role she chose, or null while she has yet to. */
   actingRole: Role | null;
 }
 

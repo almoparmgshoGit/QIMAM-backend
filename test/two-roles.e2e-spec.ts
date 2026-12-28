@@ -10,7 +10,7 @@ type Agent = ReturnType<typeof request.agent>;
 type Profile = {
   role: string;
   rank: { permissions: string[]; fullAccess: boolean } | null;
-  roleChoice: { chosen: string | null; rankName: string } | null;
+  roleChoice: { own: string; chosen: string | null; rankName: string } | null;
 };
 const uniqueEmail = () => `${randomId().replace(/[^A-Za-z0-9]/g, 'x').toLowerCase()}@qimam.test`;
 
@@ -84,6 +84,27 @@ describe('a supervisor who also works in the administration', () => {
     expect(chosen.map(({ actorRole }) => actorRole)).toEqual(['EMPLOYEE', 'SUPERVISOR']);
   });
 
+  it('asks a teacher the same, and lets her switch without signing in again', async () => {
+    const { email } = await makeStaff({ role: 'TEACHER', rankId: await makeRank(['students.manage']) });
+    const client = await signIn(email);
+    expect(await me(client)).toMatchObject({ role: 'TEACHER', rank: null, roleChoice: { own: 'TEACHER', chosen: null } });
+    await client.get('/v1/teacher/students').expect(403);
+    // The supervisor's role isn't hers to choose.
+    await choose(client, 'SUPERVISOR').expect(403);
+
+    await choose(client, 'TEACHER').expect(204);
+    await client.get('/v1/teacher/students').expect(200);
+    await client.get('/v1/admin/students').expect(403);
+
+    await choose(client, 'EMPLOYEE').expect(204);
+    expect(await me(client)).toMatchObject({ role: 'EMPLOYEE', roleChoice: { own: 'TEACHER', chosen: 'EMPLOYEE' } });
+    await client.get('/v1/admin/students').expect(200);
+    await client.get('/v1/teacher/students').expect(403);
+
+    await choose(client, 'TEACHER').expect(204);
+    await client.get('/v1/teacher/students').expect(200);
+  });
+
   it('asks no one with a single role', async () => {
     const supervisor = await makeStaff({ role: 'SUPERVISOR' });
     const employee = await makeStaff({ role: 'EMPLOYEE', rankId: await makeRank(['students.manage']) });
@@ -147,10 +168,10 @@ describe('a supervisor who also works in the administration', () => {
     client = await signIn(email);
     expect(await me(client)).toMatchObject({ role: 'SUPERVISOR', roleChoice: null });
 
-    // A supervisor who becomes a teacher keeps no rank, and neither a teacher nor an employee changes this way.
+    // A changed role keeps no rank unless one is sent with it, and an employee's rank can't be taken away.
     await update({ rankId }).expect(200);
     expect((await update({ role: 'TEACHER' }).expect(200)).body).toMatchObject({ role: 'TEACHER', rank: null });
-    await update({ rankId }).expect(400);
+    expect((await update({ role: 'SUPERVISOR', rankId }).expect(200)).body).toMatchObject({ role: 'SUPERVISOR', rank: { id: rankId } });
     const employee = await makeStaff({ role: 'EMPLOYEE', rankId });
     await admin.patch(`/v1/admin/staff/${employee.id}`).send({ rankId: null }).expect(400);
   });

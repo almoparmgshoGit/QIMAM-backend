@@ -177,10 +177,14 @@ export class StaffAuthService {
     return admin ? { id: admin.id, name: admin.fullName } : null;
   }
 
-  /** Only a supervisor with a rank has a choice. Her session then works as that role alone. */
+  /** Only a teacher or supervisor with a rank has a choice, between her own role and the administration. Her session then works as that role alone. */
   async chooseRole(staff: StaffActor, role: ActingRole, refreshToken: string | undefined): Promise<void> {
-    // Undefined for an account with one role, and in a window an admin opened on hers, which is always the supervisor's.
+    // Undefined for an account with one role, and in a window an admin opened on hers, which is always her own role's.
     if (staff.actingRole === undefined) throw new ApiError(403, 'forbidden');
+    if (role !== 'EMPLOYEE') {
+      const account = await this.prisma.user.findUniqueOrThrow({ where: { id: staff.id }, select: { role: true } });
+      if (account.role !== role) throw new ApiError(403, 'forbidden');
+    }
     const session = refreshToken ? await this.tokens.liveFamilyOf(refreshToken) : null;
     if (session?.userId !== staff.id) throw new ApiError(401, 'invalid_token');
     await this.tokens.setActingRole(session.familyId, staff.id, role);
@@ -221,16 +225,16 @@ export class StaffAuthService {
         rank: { select: { id: true, name: true, permissions: true, fullAccess: true } },
       },
     });
-    // The rank opens nothing while she works as a supervisor.
+    // The rank opens nothing while she works in her own role.
     const rank = user.role === 'EMPLOYEE' || actingRole === 'EMPLOYEE' ? user.rank : null;
     return {
       id: user.id,
       name: user.fullName,
       email: user.email,
-      // For a supervisor with a rank, the role she chose for this session.
+      // For a teacher or supervisor with a rank, the role she chose for this session.
       role: actingRole ?? user.role,
-      /** Only for a supervisor with a rank. `chosen` is null until she picks a role, and nothing else opens before. */
-      roleChoice: actingRole !== undefined && user.rank ? { chosen: actingRole, rankName: user.rank.name } : null,
+      /** Only for a teacher or supervisor with a rank. `chosen` is null until she picks a role, and nothing else opens before. */
+      roleChoice: actingRole !== undefined && user.rank ? { own: user.role, chosen: actingRole, rankName: user.rank.name } : null,
       section: user.section,
       // A teacher's supervisor. Null for everyone else.
       supervisor: user.supervisor && { id: user.supervisor.id, name: user.supervisor.fullName },

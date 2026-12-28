@@ -212,8 +212,8 @@ export class AdminService {
     if (dto.rankId !== undefined) {
       if (admin.role !== 'ADMIN') throw new ApiError(403, 'forbidden');
       const isEmployee = staff.role === 'EMPLOYEE';
-      // An employee always has one. A supervisor may have one, to work in the administration too.
-      if (dto.rankId ? !isEmployee && (dto.role ?? staff.role) !== 'SUPERVISOR' : isEmployee) throw new ApiError(400, 'only_employees_have_rank');
+      // An employee always has one. A teacher or supervisor may have one, to work in the administration too.
+      if (dto.rankId ? staff.role === 'ADMIN' : isEmployee) throw new ApiError(400, 'only_employees_have_rank');
       if (dto.rankId) await this.assertRank(dto.rankId);
     }
     if (roleChanged) {
@@ -247,8 +247,8 @@ export class AdminService {
     // A teacher who moves to the other section leaves her supervisor, who serves the section she left.
     const leavesSupervisor = staff.role === 'TEACHER' && staff.supervisorId !== null && dto.section !== undefined && dto.section !== staff.section;
 
-    // A supervisor who becomes a teacher leaves the administration.
-    const rankId = roleChanged && dto.role === 'TEACHER' ? null : dto.rankId;
+    // Whoever changes between teacher and supervisor leaves the administration, unless a rank is sent with the change.
+    const rankId = roleChanged ? (dto.rankId ?? null) : dto.rankId;
     const rankChanged = rankId !== undefined && rankId !== staff.rankId;
     // Gaining or losing the second role, not moving between ranks.
     const secondRoleChanged = staff.role !== 'EMPLOYEE' && rankChanged && (rankId === null || staff.rankId === null);
@@ -268,7 +268,7 @@ export class AdminService {
         },
         select: STAFF_SELECT,
       });
-      // A new role signs in again, and so does a supervisor given a second role or left with one.
+      // A new role signs in again, and so does a teacher or supervisor given a second role or left with one.
       if (dto.status === 'SUSPENDED' || roleChanged || secondRoleChanged) await this.tokens.revokeAllForUser(staffId);
       // Which contact details changed, not their values.
       await this.audit.record(
@@ -537,7 +537,7 @@ export class AdminService {
 
   /**
    * The account an action is on. An employee manages teachers and supervisors only: never an administrator's
-   * account, another employee's, or that of a supervisor with a rank, which would let them raise their own rank or
+   * account, another employee's, or that of a teacher or supervisor with a rank, which would let them raise their own rank or
    * reach past it, such as by resetting her password.
    */
   private async staffOrThrow(staffId: string, actor: StaffActor) {

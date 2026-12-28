@@ -97,12 +97,12 @@ export class AccessTokenGuard implements CanActivate {
     });
     if (user?.status !== 'ACTIVE' || user.role === 'STUDENT') throw new ApiError(401, 'invalid_token');
 
-    // A supervisor with a rank works as the one role she chose for this session, with nothing of the other's.
+    // A teacher or supervisor with a rank works as the one role she chose for this session, with nothing of the other's.
     const role = roleInSession(user, session.actingRole) as StaffRole | null;
     const choice = holdsTwoRoles(user) ? { actingRole: role as ActingRole | null } : {};
     if (role === null) {
       if (!beforeChoice) throw new ApiError(403, 'role_choice_required');
-      request.staff = { id: user.id, role: 'SUPERVISOR', permissions: [], ...choice };
+      request.staff = { id: user.id, role: user.role, permissions: [], ...choice };
       return;
     }
 
