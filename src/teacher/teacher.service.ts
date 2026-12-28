@@ -2,6 +2,7 @@ import { Injectable, type OnModuleInit } from '@nestjs/common';
 import type { StaffActor } from '../auth/staff.decorators.js';
 import { ApiError } from '../common/api-error.js';
 import { presentFromWork, WIRD_DONE_TITLE } from '../common/attendance-present.js';
+import { attendanceStanding, STANDING_DAYS, type AttendanceStanding } from '../common/attendance-standing.js';
 import { attendanceWindow } from '../common/attendance-window.js';
 import { CIRCLE_LIVE_SELECT, circleTakesLiveRecitation, studentRecitation, studentTakesLiveRecitation } from '../common/circle-recitation.js';
 import { minutesIntoProgramDate, programDate } from '../common/program-day.js';
@@ -174,7 +175,7 @@ export class TeacherService implements OnModuleInit {
       }),
     ]);
     const lastActivity = new Map(latest.map((row) => [row.studentId, row._max.createdAt]));
-    const [summaries, repeatedlyAbsent] = await Promise.all([this.plans.summaries(ids), this.repeatedlyAbsent(ids)]);
+    const [summaries, standings] = await Promise.all([this.plans.summaries(ids), this.attendanceStandings(ids)]);
 
     return {
       total,
@@ -189,7 +190,8 @@ export class TeacherService implements OnModuleInit {
         liveRecitation: studentTakesLiveRecitation(student.section, student.trackTemplate?.recitationMode, circle, blockRecordingCircles),
         lastActivityAt: lastActivity.get(student.id) ?? null,
         attendanceRate: attendanceRate(countsFor(attendance, student.id)),
-        ...planFields(summaries.get(student.id), repeatedlyAbsent.has(student.id)),
+        attendanceStatus: standings.get(student.id) ?? 'no_record',
+        ...planFields(summaries.get(student.id)),
       })),
     };
   }
@@ -208,7 +210,7 @@ export class TeacherService implements OnModuleInit {
   /** A student's progress, attendance and recitations. Callers check access first; a circle id limits the recitations and attendance to it. */
   async studentFile(studentId: string, onlyCircleId: string | null) {
     const circleLimit = onlyCircleId ? { circleId: onlyCircleId } : {};
-    const [student, attendance, evaluations, summaries, week, gates, repeatedlyAbsent] = await Promise.all([
+    const [student, attendance, evaluations, summaries, week, gates, standings] = await Promise.all([
       this.prisma.user.findUniqueOrThrow({
         where: { id: studentId },
         // Only what the page needs. The age stays out of it; the phone number is there so staff can reach her.
@@ -227,7 +229,7 @@ export class TeacherService implements OnModuleInit {
       this.plans.summaries([studentId]),
       this.plans.weekFor(studentId),
       this.prisma.surahGate.findMany({ where: { studentId }, orderBy: { openedOn: 'desc' } }),
-      this.repeatedlyAbsent([studentId]),
+      this.attendanceStandings([studentId], circleLimit),
     ]);
     const counts = countsFor(attendance, studentId);
 
@@ -244,7 +246,8 @@ export class TeacherService implements OnModuleInit {
         absent: counts.ABSENT ?? 0,
         rate: attendanceRate(counts),
       },
-      ...planFields(summaries.get(studentId), repeatedlyAbsent.has(studentId)),
+      attendanceStatus: standings.get(studentId) ?? 'no_record',
+      ...planFields(summaries.get(studentId)),
       week,
       gates: await this.plans.describeGates(gates),
       evaluations: evaluations.map(toEvaluation),
@@ -798,21 +801,21 @@ export class TeacherService implements OnModuleInit {
     return transfer;
   }
 
-  /** Students whose last three attendance days are all absences. Each student's own three, however many records the others have. */
-  private async repeatedlyAbsent(studentIds: string[]): Promise<Set<string>> {
-    if (studentIds.length === 0) return new Set();
-    const students = await this.prisma.user.findMany({
-      where: { id: { in: studentIds } },
-      select: {
-        id: true,
-        evaluationsGot: { where: ATTENDANCE_DAY, orderBy: { attendanceOn: 'desc' }, take: 3, select: { attendance: true } },
+  /** Each student's attendance over the last week, apart from where she is in her plan. No entry without a record. */
+  private async attendanceStandings(studentIds: string[], circleLimit: { circleId?: string } = {}): Promise<Map<string, AttendanceStanding>> {
+    if (studentIds.length === 0) return new Map();
+    const today = programDate();
+    const rows = await this.prisma.evaluation.groupBy({
+      by: ['studentId', 'attendance'],
+      where: {
+        studentId: { in: studentIds },
+        attendance: { not: null },
+        attendanceOn: { gt: new Date(today.getTime() - STANDING_DAYS * DAY_MS), lte: today },
+        ...circleLimit,
       },
+      _count: true,
     });
-    return new Set(
-      students
-        .filter(({ evaluationsGot: days }) => days.length === 3 && days.every(({ attendance }) => attendance === 'ABSENT'))
-        .map(({ id }) => id),
-    );
+    return new Map([...new Set(rows.map(({ studentId }) => studentId))].map((id) => [id, attendanceStanding(countsFor(rows, id))]));
   }
 
   /**
@@ -1163,9 +1166,11 @@ function toEvaluation(row: EvaluationRow) {
 }
 
 /** What the teacher's lists show about a student's plan. */
-function planFields(summary: PlanSummary | undefined, repeatedlyAbsent: boolean) {
+function planFields(summary: PlanSummary | undefined) {
   return {
-    status: repeatedlyAbsent ? ('absent' as const) : (summary?.status ?? ('no_plan' as const)),
+    status: summary?.status ?? ('no_plan' as const),
+    /** Portions whose day has passed and aren't done. */
+    behindUnits: summary?.behindUnits ?? 0,
     progress: summary?.status === 'no_plan' ? null : (summary?.progress ?? null),
     commitment: summary?.commitment ?? null,
     delay: summary?.delay ?? null,

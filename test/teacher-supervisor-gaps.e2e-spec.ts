@@ -216,6 +216,32 @@ describe('teacher and supervisor against the functional map', () => {
     expect(rewound).toMatchObject({ completedUnits: 0, baseUnits: 0 });
   });
 
+  it("keeps a student's attendance apart from where she is in her plan", async () => {
+    const room = await classroom();
+    const today = programDate().getTime();
+    const daysAgo = (days: number) => new Date(today - days * 24 * 60 * 60 * 1000);
+    const mark = (days: number, attendance: 'PRESENT' | 'ABSENT') =>
+      t.prisma.evaluation.create({ data: { studentId: room.student.id, circleId: room.circleId, title: 'حضور', attendance, attendanceOn: daysAgo(days) } });
+    const list = async () =>
+      ((await room.teacher.client.get('/v1/teacher/students').expect(200)).body as { items: { status: string; attendanceStatus: string; behindUnits: number }[] }).items[0];
+
+    expect(await list()).toMatchObject({ attendanceStatus: 'no_record' });
+    // Absent all week with nothing owed: on her plan, but not regular in attendance.
+    for (const days of [1, 2, 3]) await mark(days, 'ABSENT');
+    expect(await list()).toMatchObject({ status: 'regular', behindUnits: 0, attendanceStatus: 'repeated' });
+
+    // Attending daily while owing portions: regular in attendance, and behind on her plan. Absences over a week old are past.
+    await t.prisma.evaluation.deleteMany({ where: { studentId: room.student.id } });
+    for (const days of [7, 8, 9]) await mark(days, 'ABSENT');
+    for (const days of [1, 2, 3]) await mark(days, 'PRESENT');
+    await t.prisma.studentPlan.update({ where: { studentId: room.student.id }, data: { startOn: daysAgo(14) } });
+    const behind = await list();
+    expect(behind).toMatchObject({ status: 'late', attendanceStatus: 'regular' });
+    expect(behind.behindUnits).toBeGreaterThan(0);
+    const file = (await room.teacher.client.get(`/v1/teacher/students/${room.student.id}`).expect(200)).body as object;
+    expect(file).toMatchObject({ status: 'late', attendanceStatus: 'regular', behindUnits: behind.behindUnits });
+  });
+
   it('lets the teacher change the wird of a student of hers, for today or from tomorrow', async () => {
     const room = await classroom();
     const url = `/v1/teacher/students/${room.student.id}/plan-position`;
