@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Param, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Query } from '@nestjs/common';
 import { z } from 'zod';
 import { scoreSchema } from '../common/score.js';
 import { CurrentStaff, Dashboard, Roles, type StaffActor } from '../auth/staff.decorators.js';
@@ -18,6 +18,8 @@ const stageExamSchema = z.strictObject({
   surahs: z.number().int().min(1).max(114).optional(),
   score: scoreSchema,
 });
+/** Without the number of surahs, the exam stays out of what it was. */
+const editStageExamSchema = stageExamSchema.pick({ surahs: true, score: true });
 
 @Dashboard()
 @Roles('TEACHER')
@@ -171,6 +173,21 @@ export class TeacherProgramController {
     @Body({ schema: stageExamSchema }) body: z.infer<typeof stageExamSchema>,
   ) {
     return this.program.recordStageExam(staff, body);
+  }
+
+  @Patch('stage-exams/:id')
+  editStageExam(
+    @CurrentStaff() staff: StaffActor,
+    @Param('id', { schema: idSchema }) id: string,
+    @Body({ schema: editStageExamSchema }) body: z.infer<typeof editStageExamSchema>,
+  ) {
+    return this.program.editStageExam(staff, id, body);
+  }
+
+  @Delete('stage-exams/:id')
+  @HttpCode(204)
+  async deleteStageExam(@CurrentStaff() staff: StaffActor, @Param('id', { schema: idSchema }) id: string) {
+    await this.program.deleteStageExam(staff, id);
   }
 
   @Get('reports/weekly-pages')

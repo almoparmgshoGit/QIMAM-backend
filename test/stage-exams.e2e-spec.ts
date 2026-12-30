@@ -292,6 +292,53 @@ describe('stage exams', () => {
     }
   }, 240_000);
 
+  it('lets the teacher correct or delete a result she entered by hand, and only that', async () => {
+    const save = (passScore: number) =>
+      admin
+        .put('/v1/admin/settings/stage-exam')
+        .send({ division: 'SURAHS', scheduling: 'TEACHER', deductions: { HIFZ: 1, PROMPT: 0.5, HESITATION: 0.25, TAJWEED: 0.25 }, minSurahs: 3, totalScore: null, passScore })
+        .expect(204);
+    await save(10);
+    try {
+      const room = await classroom('REQUIRED');
+      const url = '/v1/teacher/stage-exams';
+      const record = async (score: number) =>
+        (await room.teacher.client.post(url).send({ studentId: room.student.id, stage: 2, surahs: 5, score }).expect(201)).body as { id: string; passed: boolean };
+      const exam = await record(48);
+      expect(exam.passed).toBe(false);
+
+      // The pass score was wrong: saving the same score again decides by today's.
+      await save(8);
+      const edit = (id: string, body: object, client = room.teacher.client) => client.patch(`${url}/${id}`).send(body);
+      expect((await edit(exam.id, { score: 48 }).expect(200)).body).toMatchObject({ passed: true });
+      expect((await edit(exam.id, { score: 39 }).expect(200)).body).toMatchObject({ passed: false });
+      expect((await edit(exam.id, { score: 51 }).expect(400)).body).toMatchObject({ code: 'score_above_total' });
+      expect((await edit(exam.id, { score: 39, surahs: 4 }).expect(200)).body).toMatchObject({ passed: true });
+      expect((await room.teacher.client.get(url).expect(200)).body).toMatchObject({ items: [{ id: exam.id, score: 39, maxScore: 40, passed: true, byHand: true }] });
+
+      // Another teacher reaches neither.
+      const other = await newStaff('TEACHER', supervisorAId);
+      await edit(exam.id, { score: 1 }, other.client).expect(404);
+      await other.client.delete(`${url}/${exam.id}`).expect(404);
+
+      await room.teacher.client.delete(`${url}/${exam.id}`).expect(204);
+      await room.teacher.client.delete(`${url}/${exam.id}`).expect(404);
+      expect((await examsOf(room.student.token)).history).toEqual([]);
+      expect(await t.prisma.notification.count({ where: { dedupeKey: `stage-exam:${exam.id}` } })).toBe(0);
+
+      // A live exam's result stays as its sheet made it.
+      expect((await complete(room.student.token)).status).toBe(204);
+      const [live] = await examinerList(room.teacher.client);
+      await room.teacher.client.post(`/v1/teacher/stage-exam-sessions/${live.id}/start`).expect(204);
+      const { id } = (await scoreExam(room.teacher.client, live.id, 0)) as unknown as { id: string };
+      expect((await edit(id, { score: 5 }).expect(409)).body).toMatchObject({ code: 'exam_result_from_sheet' });
+      await room.teacher.client.delete(`${url}/${id}`).expect(409);
+      expect((await room.teacher.client.get(url).expect(200)).body).toMatchObject({ items: [{ id, byHand: false }] });
+    } finally {
+      await settle('TEACHER');
+    }
+  }, 240_000);
+
   it('opens nothing on a track without stage exams', async () => {
     await settle('TEACHER');
     const room = await classroom('OFF');

@@ -256,6 +256,53 @@ export class TeacherProgramService {
     return exam;
   }
 
+  /** A result she entered by hand. A live exam's comes from its scoring sheet, so it isn't changed here. */
+  private async ownHandExam(teacher: StaffActor, examId: string) {
+    const exam = await this.prisma.stageExam.findFirst({
+      where: { id: examId, teacherId: teacher.id },
+      select: { id: true, studentId: true, stage: true, score: true, maxScore: true, passed: true, session: { select: { id: true } } },
+    });
+    if (!exam) throw notFound();
+    if (exam.session) throw new ApiError(409, 'exam_result_from_sheet');
+    return { ...exam, score: Number(exam.score), maxScore: Number(exam.maxScore) };
+  }
+
+  /** Corrects a result entered by hand. Whether it passes is decided again, by today's pass score. */
+  async editStageExam(teacher: StaffActor, examId: string, dto: { surahs?: number; score: number }) {
+    const exam = await this.ownHandExam(teacher, examId);
+    const rules = await this.settings.get('stageExam');
+    if (rules.totalScore !== null && dto.surahs !== undefined) throw new ApiError(409, 'exam_total_changed');
+    const maxScore = dto.surahs === undefined ? exam.maxScore : examMax(dto.surahs, rules);
+    if (dto.score > maxScore) throw new ApiError(400, 'score_above_total');
+    const passed = dto.score >= passMark(maxScore, rules);
+    if (dto.score === exam.score && maxScore === exam.maxScore && passed === exam.passed) return { id: exam.id, passed };
+
+    await this.prisma.stageExam.update({ where: { id: exam.id }, data: { score: dto.score, maxScore, passed } });
+    await this.audit.record(
+      teacher,
+      'stage_exam.update',
+      { type: 'student', id: exam.studentId },
+      { examId, stage: exam.stage, score: dto.score, maxScore, passed, before: { score: exam.score, maxScore: exam.maxScore, passed: exam.passed } },
+    );
+    if (passed && exam.stage <= 7) await this.stageExams.settledByHand(exam.studentId, exam.stage);
+    await this.notifications.send([exam.studentId], {
+      type: 'EVALUATION',
+      title: 'تعديل نتيجة الاختبار المرحلي',
+      body: `المرحلة ${exam.stage}: ${dto.score} من ${maxScore} · ${passed ? 'ناجحة' : '{{تحتاج|تحتاجين}} إلى إعادة الاختبار'}`,
+    });
+    return { id: exam.id, passed };
+  }
+
+  /** Removes a result entered by mistake, with the notice the student had of it. The audit log keeps what it was. */
+  async deleteStageExam(teacher: StaffActor, examId: string): Promise<void> {
+    const { studentId, stage, score, maxScore, passed } = await this.ownHandExam(teacher, examId);
+    await this.prisma.$transaction([
+      this.prisma.stageExam.deleteMany({ where: { id: examId } }),
+      this.prisma.notification.deleteMany({ where: { userId: studentId, dedupeKey: `stage-exam:${examId}` } }),
+    ]);
+    await this.audit.record(teacher, 'stage_exam.delete', { type: 'student', id: studentId }, { examId, stage, score, maxScore, passed });
+  }
+
   /** What this teacher recorded, newest first. A student who moved away stays here as history. */
   async listStageExams(teacher: StaffActor) {
     const [rows, { passScore, totalScore }] = await Promise.all([
@@ -263,7 +310,7 @@ export class TeacherProgramService {
         where: { teacherId: teacher.id },
         orderBy: { createdAt: 'desc' },
         take: 100,
-        select: { id: true, stage: true, finalKind: true, score: true, maxScore: true, passed: true, createdAt: true, student: { select: { id: true, fullName: true } } },
+        select: { id: true, stage: true, finalKind: true, score: true, maxScore: true, passed: true, createdAt: true, session: { select: { id: true } }, student: { select: { id: true, fullName: true } } },
       }),
       this.settings.get('stageExam'),
     ]);
@@ -271,7 +318,7 @@ export class TeacherProgramService {
       passScore,
       /** What every exam is out of. Null counts 10 for each surah. */
       totalScore,
-      items: rows.map(({ student, score, maxScore, ...row }) => ({ ...row, label: examLabel(row.stage, row.finalKind), score: Number(score), maxScore: Number(maxScore), student: { id: student.id, name: student.fullName } })),
+      items: rows.map(({ student, session, score, maxScore, ...row }) => ({ ...row, /** Entered by hand, so she may correct or delete it. */ byHand: session === null, label: examLabel(row.stage, row.finalKind), score: Number(score), maxScore: Number(maxScore), student: { id: student.id, name: student.fullName } })),
     };
   }
 
