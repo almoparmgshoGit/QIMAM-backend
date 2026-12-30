@@ -5,6 +5,7 @@ import { WebSocket } from 'ws';
 import { WIRD_DONE_TITLE } from '../src/common/attendance-present.js';
 import { randomId } from '../src/common/ids.js';
 import { programDate, programDayStartMinutes } from '../src/common/program-day.js';
+import { AutoAbsenceService } from '../src/program/auto-absence.service.js';
 import { createTestApp, register, type TestApp, trackIdOf } from './helpers.js';
 
 const ORIGIN = 'http://localhost:3000';
@@ -193,6 +194,77 @@ describe('sessions, attendance, certificates', () => {
       // The teacher saw her present and still chose absent: that is hers to decide.
       expect((await save({ seen: 'PRESENT' })).body).toEqual({ kept: [] });
       expect((await today()).attendance).toBe('ABSENT');
+    });
+
+    it('records an absence by itself only on a wird day the circle met, and never for a student who did something', async () => {
+      const room = await classroom();
+      const { circleId } = room;
+      const ids = [room.student.id];
+      for (let index = 0; index < 5; index++) {
+        const { id } = await newStudent();
+        await supervisor.post(`/v1/supervisor/circles/${circleId}/students`).send({ studentId: id }).expect(204);
+        ids.push(id);
+      }
+      const [idle, worked, recorded, examined, marked, reviewed] = ids;
+      const templates = await t.prisma.studentPlan.findMany({ where: { studentId: { in: ids } }, select: { id: true, studentId: true, template: { select: { wirdDays: true } } } });
+      expect(templates).toHaveLength(6);
+      expect(templates[0].template.wirdDays).toEqual([0, 1, 2, 3, 4]);
+      await t.prisma.circle.update({ where: { id: circleId }, data: { recitationMode: 'LIVE' } });
+
+      // A coming Wednesday, so the plans have begun whatever day the test runs.
+      const DAY = 86_400_000;
+      const wednesday = new Date(programDate().getTime() + ((3 - programDate().getUTCDay() + 7) % 7 || 7) * DAY);
+      const on = (offset: number) => new Date(wednesday.getTime() + offset * DAY);
+      /** Four in the afternoon in Riyadh. */
+      const afternoon = (offset: number) => new Date(on(offset).getTime() + 13 * 3_600_000);
+      const absences = async () =>
+        (await t.prisma.evaluation.findMany({ where: { circleId, attendance: 'ABSENT' }, select: { studentId: true, attendanceOn: true } })).map(
+          ({ studentId, attendanceOn }) => `${studentId}@${(attendanceOn!.getTime() - wednesday.getTime()) / DAY}`,
+        );
+      const service = t.app.get(AutoAbsenceService);
+      // The first run marks where the circle begins.
+      await service.settleClosedDays(afternoon(0));
+
+      // Wednesday: the circle met.
+      const session = { circleId, teacherId: room.teacher.id, title: 'إسماع', kind: 'ISMA' as const, status: 'COMPLETED' as const };
+      await t.prisma.liveSession.create({ data: { ...session, scheduledAt: afternoon(0), startedAt: afternoon(0) } });
+      await t.prisma.wirdLog.create({ data: { planId: templates.find(({ studentId }) => studentId === worked)!.id, unitIndex: 0, source: 'STUDENT', doneOn: on(0) } });
+      await t.prisma.recitationRecording.create({
+        data: { studentId: recorded, circleId, title: 'تسجيل', surah: 1, fromAyah: 1, toAyah: 7, durationMs: 1000, mimeType: 'audio/mp4', sizeBytes: 10, createdAt: afternoon(0) },
+      });
+      await t.prisma.stageExam.create({ data: { studentId: examined, circleId, stage: 1, score: 5, passed: false, createdAt: afternoon(0) } });
+      await t.prisma.evaluation.create({ data: { studentId: marked, circleId, title: 'حضور', attendance: 'EXCUSED', attendanceOn: on(0) } });
+      await t.prisma.dayCompletion.create({ data: { studentId: reviewed, doneOn: on(0), kind: 'REVIEW' } });
+      // A session with one student, or one of Friday's, doesn't make the circle meet on Thursday.
+      await t.prisma.liveSession.create({ data: { ...session, kind: 'RECITATION', studentId: idle, scheduledAt: afternoon(1), startedAt: afternoon(1) } });
+      await t.prisma.liveSession.create({ data: { ...session, scheduledAt: afternoon(2), startedAt: afternoon(2) } });
+      await service.settleClosedDays(afternoon(1));
+      expect(await absences()).toEqual([`${idle}@0`]);
+
+      // Thursday without a session, then Friday and Saturday, which are nobody's wird day.
+      for (const offset of [2, 3, 4]) await service.settleClosedDays(afternoon(offset));
+      expect(await absences()).toEqual([`${idle}@0`]);
+
+      // Sunday, in a circle that recites by recording: the wird is what is asked, session or not.
+      await t.prisma.circle.update({ where: { id: circleId }, data: { recitationMode: 'RECORDING' } });
+      await service.settleClosedDays(afternoon(5));
+      expect((await absences()).sort()).toEqual([`${idle}@0`, ...ids.map((id) => `${id}@4`)].sort());
+      // Running again adds nothing.
+      await service.settleClosedDays(afternoon(5));
+      expect(await absences()).toHaveLength(7);
+      await t.prisma.circle.update({ where: { id: circleId }, data: { archivedAt: new Date() } });
+      await t.prisma.appSetting.deleteMany({ where: { key: 'attendance.autoAbsentByCircle' } });
+    });
+
+    it('counts a stage exam entered by hand as presence, without undoing an absence the teacher marked', async () => {
+      const room = await classroom();
+      const mark = async () => (await t.prisma.evaluation.findFirst({ where: { studentId: room.student.id, attendanceOn: programDate() }, select: { attendance: true } }))?.attendance;
+      const exam = () => room.teacher.client.post('/v1/teacher/stage-exams').send({ studentId: room.student.id, stage: 1, score: 9 }).expect(201);
+      await exam();
+      expect(await mark()).toBe('PRESENT');
+      await t.prisma.evaluation.updateMany({ where: { studentId: room.student.id, attendanceOn: programDate() }, data: { attendance: 'ABSENT' } });
+      await exam();
+      expect(await mark()).toBe('ABSENT');
     });
 
     it('saves nothing when any student is outside the teacher\'s circles', async () => {

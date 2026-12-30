@@ -1,9 +1,9 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
-import { circleLastClosedDay } from '../common/attendance-window.js';
+import { circleDayBounds, circleLastClosedDay } from '../common/attendance-window.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { NotificationsService } from './notifications.service.js';
-import { pauseOn } from './plan-engine.js';
+import { effectiveRecitationMode, isWirdDate } from './plan-engine.js';
 import { pausesFor } from './plan-pause.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -20,11 +20,15 @@ export const AUTO_ABSENT_TITLE = 'غياب تلقائي';
 const iso = (day: Date) => day.toISOString().slice(0, 10);
 
 /**
- * Once a circle's day has ended (at its attendanceEndsAt after midnight, or when the program's own day ends if later), a student who owed
- * that day and has nothing recorded for it is absent: she neither did the day's wird or review, which marks her
- * present, nor came into a session, nor did her teacher mark her. A day is owed while her plan runs and isn't paused,
- * a wird day or a review day alike. The teacher may still correct it on the sheet, and finishing the work late turns
- * it into presence (presentFromWork).
+ * Once a circle's day has ended (at its attendanceEndsAt after midnight, or when the program's own day ends if later),
+ * a student who had to be there that day and has nothing recorded for it is absent. She had to be there only when:
+ * - it is one of her track's wird days, outside a pause. A review day such as Friday counts for whoever reviews, and
+ *   against nobody.
+ * - her circle met, where it recites in voice sessions alone. With no session there was nothing to miss, so the
+ *   teacher marks such a day herself if she needs to. Other circles go by the wird.
+ * And whoever did anything that day (a portion, a review, a recording, a stage exam) isn't absent, even with portions
+ * still owed: her day stays unmarked for her teacher. The teacher may still correct an absence on the sheet, and
+ * finishing the work late turns it into presence (presentFromWork).
  */
 @Injectable()
 export class AutoAbsenceService {
@@ -61,14 +65,20 @@ export class AutoAbsenceService {
         const from = Math.max(settled.getTime() + DAY_MS, closed.getTime() - (CATCH_UP_DAYS - 1) * DAY_MS);
         for (let time = from; time <= closed.getTime(); time += DAY_MS) {
           const day = new Date(time);
-          const absent = await this.settle(day, circle.id);
-          if (absent > 0) this.logger.log(`${iso(day)} ${circle.id}: ${absent} absent`);
+          try {
+            const absent = await this.settle(day, circle.id);
+            if (absent > 0) this.logger.log(`${iso(day)} ${circle.id}: ${absent} absent`);
+          } catch (error) {
+            // One circle's trouble doesn't hold the others back. Its day is tried again on the next run.
+            this.logger.error(`auto absence ${iso(day)} ${circle.id}: ${String(error)}`);
+            break;
+          }
           byCircle[circle.id] = iso(day);
         }
       }
       await this.prisma.appSetting.upsert({ where: { key: SETTLED_BY_CIRCLE_KEY }, create: { key: SETTLED_BY_CIRCLE_KEY, value: byCircle }, update: { value: byCircle } });
     } catch (error) {
-      this.logger.warn(`auto absence: ${String(error)}`);
+      this.logger.error(`auto absence: ${String(error)}`);
     } finally {
       this.running = false;
     }
@@ -76,6 +86,17 @@ export class AutoAbsenceService {
 
   /** Records the day's absences in a circle. Returns how many. */
   private async settle(day: Date, circleId: string): Promise<number> {
+    const circle = await this.prisma.circle.findUniqueOrThrow({
+      where: { id: circleId },
+      select: { teacherId: true, attendanceEndsAt: true, hasRecitation: true, recitationMode: true, trackTemplate: { select: { recitationMode: true } }, teacher: { select: { section: true } } },
+    });
+    const during = circleDayBounds(circle.attendanceEndsAt, day);
+    if (effectiveRecitationMode(circle.trackTemplate?.recitationMode, circle, circle.teacher?.section) === 'LIVE') {
+      // A session with one student alone, or a correction session, isn't the circle meeting.
+      const met = await this.prisma.liveSession.count({ where: { circleId, studentId: null, kind: { not: 'CORRECTION' }, startedAt: during } });
+      if (met === 0) return 0;
+    }
+
     const endOfDay = new Date(day.getTime() + DAY_MS);
     const members = await this.prisma.circleMembership.findMany({
       where: {
@@ -89,14 +110,18 @@ export class AutoAbsenceService {
           evaluationsGot: { none: { attendanceOn: day } },
         },
       },
-      select: { studentId: true, circleId: true, circle: { select: { teacherId: true } } },
+      select: { studentId: true, student: { select: { plan: { select: { template: { select: { wirdDays: true } } } } } } },
     });
     if (members.length === 0) return 0;
-    const pauses = await pausesFor(this.prisma, members.map(({ studentId }) => studentId));
-    const owing = members.filter(({ studentId }) => !pauseOn(pauses.get(studentId), day));
+    const ids = members.map(({ studentId }) => studentId);
+    const [pauses, active] = await Promise.all([pausesFor(this.prisma, ids), this.activeOn(ids, day, during)]);
+    const owing = members.filter(
+      ({ studentId, student }) => !active.has(studentId) && isWirdDate({ wirdDays: student.plan?.template.wirdDays ?? [], pauses: pauses.get(studentId) }, day),
+    );
+    if (owing.length === 0) return 0;
 
     const { count } = await this.prisma.evaluation.createMany({
-      data: owing.map(({ studentId, circleId, circle }) => ({
+      data: owing.map(({ studentId }) => ({
         studentId,
         circleId,
         teacherId: circle.teacherId,
@@ -109,5 +134,17 @@ export class AutoAbsenceService {
     });
     for (const { studentId } of owing) await this.notifications.checkAbsence(studentId);
     return count;
+  }
+
+  /** Who did any work of the program that day, finished or not. A teacher hearing an older recording isn't her work. */
+  private async activeOn(studentIds: string[], day: Date, during: { gte: Date; lt: Date }): Promise<Set<string>> {
+    const studentId = { in: studentIds };
+    const [wirds, days, recordings, exams] = await Promise.all([
+      this.prisma.wirdLog.findMany({ where: { doneOn: day, source: 'STUDENT', plan: { studentId } }, select: { plan: { select: { studentId: true } } } }),
+      this.prisma.dayCompletion.findMany({ where: { studentId, doneOn: day }, select: { studentId: true } }),
+      this.prisma.recitationRecording.findMany({ where: { studentId, createdAt: during }, select: { studentId: true } }),
+      this.prisma.stageExam.findMany({ where: { studentId, createdAt: during }, select: { studentId: true } }),
+    ]);
+    return new Set([...wirds.map(({ plan }) => plan.studentId), ...[...days, ...recordings, ...exams].map((row) => row.studentId)]);
   }
 }

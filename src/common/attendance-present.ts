@@ -4,6 +4,9 @@ import { isUniqueViolation } from './staff-api.js';
 /** The title of a day's attendance the program recorded because the student finished the day's wird. */
 export const WIRD_DONE_TITLE = 'حضور بإتمام الورد';
 
+/** The title of a day's attendance the program recorded because the student sat a stage exam that day. */
+export const EXAM_TITLE = 'حضور بالاختبار المرحلي';
+
 /**
  * Present for the day because of something she did: finished the day's wird, or recited to her teacher. Only an
  * absence gives way to it, since doing the work shows she was there. Lateness or an excuse the teacher marked on

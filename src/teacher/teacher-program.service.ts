@@ -246,6 +246,7 @@ export class TeacherProgramService {
     });
     await this.audit.record(teacher, 'stage_exam.create', { type: 'student', id: dto.studentId }, { stage: dto.stage, score: dto.score, maxScore });
     if (exam.passed && dto.stage <= 7) await this.stageExams.settledByHand(dto.studentId, dto.stage);
+    await this.stageExams.presentForExam(dto.studentId, programDate(), false);
     await this.notifications.send([dto.studentId], {
       type: 'EVALUATION',
       title: 'نتيجة الاختبار المرحلي',

@@ -86,6 +86,12 @@ export function circleAttendanceDay(endsAt: string, now = new Date()): Date {
   return riyadhDate(new Date(now.getTime() - Math.max(minutesOf(endsAt), programDayStartMinutes()) * MINUTE_MS));
 }
 
+/** The moments a circle's day runs between, its end left out: what circleAttendanceDay puts on `day`. */
+export function circleDayBounds(endsAt: string, day: Date): { gte: Date; lt: Date } {
+  const begins = day.getTime() - RIYADH_OFFSET_MS + Math.max(minutesOf(endsAt), programDayStartMinutes()) * MINUTE_MS;
+  return { gte: new Date(begins), lt: new Date(begins + DAY_MS) };
+}
+
 /** The latest day of a circle whose attendance has ended by `now`. */
 export function circleLastClosedDay(endsAt: string, now = new Date()): Date {
   return new Date(circleAttendanceDay(endsAt, now).getTime() - DAY_MS);

@@ -1,7 +1,7 @@
 import { Injectable, type OnModuleInit } from '@nestjs/common';
 import type { StaffActor } from '../auth/staff.decorators.js';
 import { ApiError } from '../common/api-error.js';
-import { presentFromWork, WIRD_DONE_TITLE } from '../common/attendance-present.js';
+import { EXAM_TITLE, presentFromWork, WIRD_DONE_TITLE } from '../common/attendance-present.js';
 import { attendanceStanding, STANDING_DAYS, type AttendanceStanding } from '../common/attendance-standing.js';
 import { attendanceWindow } from '../common/attendance-window.js';
 import { CIRCLE_LIVE_SELECT, circleTakesLiveRecitation, studentRecitation, studentTakesLiveRecitation } from '../common/circle-recitation.js';
@@ -428,7 +428,7 @@ export class TeacherService implements OnModuleInit {
       const row = now.get(studentId);
       if (seen !== undefined) return (row?.attendance ?? null) !== seen;
       // An older page doesn't say what it showed: an absence still never undoes what she did herself.
-      return attendance === 'ABSENT' && row?.attendance === 'PRESENT' && (row.title === WIRD_DONE_TITLE || row.title === ENTERED_ROOM_TITLE);
+      return attendance === 'ABSENT' && row?.attendance === 'PRESENT' && [WIRD_DONE_TITLE, ENTERED_ROOM_TITLE, EXAM_TITLE].includes(row.title);
     };
     const kept = entries.filter(changedSince).map(({ studentId }) => studentId);
     const written = entries.filter((entry) => !kept.includes(entry.studentId));

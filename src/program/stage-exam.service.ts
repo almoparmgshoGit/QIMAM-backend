@@ -2,6 +2,8 @@ import { Injectable } from '@nestjs/common';
 import { isAdministration, type StaffActor } from '../auth/staff.decorators.js';
 import { CIRCLE_SUPERVISOR_SELECT, supervisedCircle } from '../common/supervision.js';
 import { ApiError } from '../common/api-error.js';
+import { EXAM_TITLE, presentFromWork } from '../common/attendance-present.js';
+import { programDate } from '../common/program-day.js';
 import { SURAH_PAGES } from '../common/mushaf.js';
 import { seventhOf, seventhsFinished, surahsOfSeventh } from '../common/sevenths.js';
 import { findSurah } from '../common/surahs.js';
@@ -546,6 +548,7 @@ export class StageExamService {
         stage: true,
         finalKind: true,
         status: true,
+        startedAt: true,
         student: { select: { fullName: true } },
         circle: { select: { teacherId: true, ...CIRCLE_SUPERVISOR_SELECT } },
         items: ITEMS_SELECT,
@@ -578,6 +581,8 @@ export class StageExamService {
       return created;
     });
     if (session.status === 'IN_PROGRESS') this.voice.endStageExamRoom(sessionId);
+    // She was there for the exam, on the day it was held.
+    await this.presentForExam(session.studentId, programDate(session.startedAt ?? new Date()), true);
 
     const label = examLabel(session.stage, session.finalKind);
     // What follows a final test's failure depends on the track, so the review service tells the student.
@@ -600,6 +605,23 @@ export class StageExamService {
 
     if (!passed && !session.finalKind) await this.open(session.studentId, session.stage, true, teacher.id);
     return { id: exam.id, score, maxScore, passed, studentId: session.studentId, finalKind: session.finalKind };
+  }
+
+  /**
+   * A stage exam makes the student present for its day. The live exam also replaces an absence, since she was in its
+   * room. A result entered by hand may be of an earlier exam, so it only fills a day nothing was marked for.
+   */
+  async presentForExam(studentId: string, day: Date, replacesAbsence: boolean): Promise<void> {
+    const membership = await this.prisma.circleMembership.findFirst({
+      where: { studentId, leftAt: null, circle: { archivedAt: null } },
+      select: { circleId: true, circle: { select: { teacherId: true } } },
+    });
+    if (!membership) return;
+    const mark = { studentId, circleId: membership.circleId, teacherId: membership.circle.teacherId, title: EXAM_TITLE };
+    const changed = replacesAbsence
+      ? await presentFromWork(this.prisma, { ...mark, day })
+      : (await this.prisma.evaluation.createMany({ data: [{ ...mark, attendance: 'PRESENT', attendanceOn: day }], skipDuplicates: true })).count > 0;
+    if (changed) await this.notifications.checkAbsence(studentId);
   }
 
   /** A pass recorded by hand, outside the live exam, settles that seventh: its open exam has nothing left to test. */
