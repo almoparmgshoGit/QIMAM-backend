@@ -318,8 +318,8 @@ export class SupervisorService {
         where: {
           role: 'STUDENT',
           status: 'ACTIVE',
-          // A student still waiting for her admission test may be placed too: joining a circle accepts her.
-          admissionStatus: { in: ['ACCEPTED', 'PENDING'] },
+          // Only those accepted: whoever still waits for her test or its result is on the admissions page.
+          admissionStatus: 'ACCEPTED',
           memberships: { none: { leftAt: null } },
         },
         orderBy: { createdAt: 'asc' },

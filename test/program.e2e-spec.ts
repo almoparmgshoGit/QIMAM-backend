@@ -1104,8 +1104,32 @@ describe('program', () => {
       await setAdmission(true);
       try {
         const student = await newStudent();
-        const board = (await supervisorA.get('/v1/supervisor/distribution').expect(200)).body as { unassigned: { id: string; admissionPending: boolean }[] };
-        expect(board.unassigned.find(({ id }) => id === student.id)?.admissionPending).toBe(true);
+        // She isn't among those waiting for a circle until she is accepted, but may still be put in one.
+        const waits = async (id: string) => {
+          const board = (await supervisorA.get('/v1/supervisor/distribution').expect(200)).body as { unassigned: { id: string }[] };
+          return board.unassigned.some((row) => row.id === id);
+        };
+        const listed = async (status: string, id: string) =>
+          ((await admin.get(`/v1/admin/students?status=${status}&limit=100`).expect(200)).body as { items: { id: string; status: string }[] }).items.find((row) => row.id === id)?.status;
+        const waiting = async () => ((await admin.get('/v1/admin/overview').expect(200)).body as { stats: { awaitingAssignment: number } }).stats.awaitingAssignment;
+        const before = await waiting();
+        expect(await waits(student.id)).toBe(false);
+        expect(await listed('awaitingAssignment', student.id)).toBeUndefined();
+        expect(await listed('awaitingAdmission', student.id)).toBe('awaitingAdmission');
+        const passed = await newStudent();
+        const tested = async () =>
+          ((await supervisorA.get('/v1/admissions').expect(200)).body as { applicants: { id: string; tested: boolean; test: object | null }[] }).applicants.find(({ id }) => id === passed.id);
+        expect(await tested()).toMatchObject({ tested: false, test: null });
+        await t.prisma.admissionTest.create({ data: { studentId: passed.id, teacherId: room.teacher.id, status: 'COMPLETED', startedAt: new Date(), endedAt: new Date() } });
+        expect(await tested()).toMatchObject({ tested: true, test: null });
+        await supervisorA.post(`/v1/admissions/${passed.id}/decision`).send({ accepted: true, score: null, note: null }).expect(204);
+        expect(await waits(passed.id)).toBe(true);
+        expect(await listed('awaitingAssignment', passed.id)).toBe('awaitingAssignment');
+        expect(await waiting()).toBe(before + 1);
+        const failed = await newStudent();
+        await supervisorA.post(`/v1/admissions/${failed.id}/decision`).send({ accepted: false, score: null, note: null }).expect(204);
+        expect(await waits(failed.id)).toBe(false);
+        expect(await listed('rejected', failed.id)).toBe('rejected');
 
         await supervisorA.post(`/v1/supervisor/circles/${room.circleId}/students`).send({ studentId: student.id }).expect(204);
         const me = (await t.http().get('/v1/me').set(bearer(student.accessToken)).expect(200)).body as { admission: { status: string } };

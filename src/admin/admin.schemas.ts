@@ -113,7 +113,8 @@ export const listStudentsSchema = z.strictObject({
   section: section.optional(),
   /** The circle time she asked for at sign-up. */
   circleTime: circleTimeSchema.optional(),
-  status: z.enum(['active', 'awaitingAssignment', 'suspended']).optional(),
+  /** awaitingAssignment: accepted, and not in a circle yet. Whoever isn't accepted is under where her admission stands. */
+  status: z.enum(['active', 'awaitingAssignment', 'awaitingAdmission', 'rejected', 'waitlisted', 'suspended']).optional(),
 });
 export type ListStudentsDto = z.infer<typeof listStudentsSchema>;
 

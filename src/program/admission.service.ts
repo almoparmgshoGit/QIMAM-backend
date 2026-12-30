@@ -95,6 +95,12 @@ const toTest = (row: TestRow) => ({
   teacher: row.teacher ? { id: row.teacher.id, name: row.teacher.fullName, role: row.teacher.role } : null,
 });
 
+/** The open test, and whether one was held already: with none open, she waits for its result. */
+function testsOf(rows: TestRow[]) {
+  const open = rows.find(({ status }) => status !== 'COMPLETED');
+  return { test: open ? toTest(open) : null, tested: rows.some(({ status }) => status === 'COMPLETED') };
+}
+
 /** «الأحد 16 نوفمبر، 7:30 م» on the reader's own clock. */
 function formatTime(at: Date, timeZone: string | null): string {
   const format = (zone: string) =>
@@ -200,7 +206,7 @@ export class AdmissionService implements OnModuleInit {
           admissionNote: true,
           admissionDecidedAt: true,
           trackTemplate: { select: { name: true } },
-          admissionTests: { where: { status: { in: [...OPEN] } }, take: 1, select: TEST_SELECT },
+          admissionTests: { where: { status: { in: [...OPEN, 'COMPLETED'] } }, select: TEST_SELECT },
         },
       }),
     ]);
@@ -220,7 +226,7 @@ export class AdmissionService implements OnModuleInit {
         score: row.admissionScore === null ? null : Number(row.admissionScore),
         note: row.admissionNote,
         decidedAt: row.admissionDecidedAt,
-        test: row.admissionTests[0] ? toTest(row.admissionTests[0]) : null,
+        ...testsOf(row.admissionTests),
       })),
     };
   }

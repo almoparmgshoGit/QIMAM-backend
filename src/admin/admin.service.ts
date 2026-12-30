@@ -69,6 +69,10 @@ export const toStaff = ({ staffCredential, fullName, supervisor, correctionTrack
   passwordSet: Boolean(staffCredential?.passwordHash),
 });
 
+/** A student without a circle, by where her admission stands. Only an accepted one waits for a circle. */
+const WITHOUT_CIRCLE = { awaitingAssignment: 'ACCEPTED', awaitingAdmission: 'PENDING', rejected: 'REJECTED', waitlisted: 'WAITLISTED' } as const;
+const CIRCLELESS_STATUS = { ACCEPTED: 'awaitingAssignment', PENDING: 'awaitingAdmission', REJECTED: 'rejected', WAITLISTED: 'waitlisted' } as const;
+
 @Injectable()
 export class AdminService {
   constructor(
@@ -347,7 +351,9 @@ export class AdminService {
       ...(query.circleTime ? { circleTime: query.circleTime } : {}),
       ...(query.status === 'suspended' ? { status: 'SUSPENDED' as const } : {}),
       ...(query.status === 'active' ? { status: 'ACTIVE' as const, memberships: { some: { leftAt: null } } } : {}),
-      ...(query.status === 'awaitingAssignment' ? { status: 'ACTIVE' as const, admissionStatus: { in: ['ACCEPTED' as const, 'PENDING' as const] }, memberships: { none: { leftAt: null } } } : {}),
+      ...(query.status && query.status in WITHOUT_CIRCLE
+        ? { status: 'ACTIVE' as const, admissionStatus: WITHOUT_CIRCLE[query.status as keyof typeof WITHOUT_CIRCLE], memberships: { none: { leftAt: null } } }
+        : {}),
       ...(query.circleId ? { AND: [{ memberships: { some: { circleId: query.circleId, leftAt: null } } }] } : {}),
     };
     const [circleTimeOf, total, items] = await Promise.all([
@@ -383,7 +389,7 @@ export class AdminService {
         name: fullName,
         track: trackTemplate,
         circle: memberships[0]?.circle ?? null,
-        status: status === 'SUSPENDED' ? 'suspended' : memberships.length === 0 ? 'awaitingAssignment' : 'active',
+        status: status === 'SUSPENDED' ? 'suspended' : memberships.length > 0 ? 'active' : CIRCLELESS_STATUS[admissionStatus],
       })),
     };
   }
