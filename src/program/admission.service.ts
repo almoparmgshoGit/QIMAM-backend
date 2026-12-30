@@ -1,5 +1,6 @@
 import { TRACK_ORDER } from '../common/ordering.js';
-import { Injectable } from '@nestjs/common';
+import { Injectable, type OnModuleInit } from '@nestjs/common';
+import { Cron } from '@nestjs/schedule';
 import { isAdministration, type StaffActor } from '../auth/staff.decorators.js';
 import { ApiError } from '../common/api-error.js';
 import { assertTrackFitsSection, trackFitsSection } from '../common/sections.js';
@@ -8,7 +9,7 @@ import type { Prisma } from '../generated/prisma/client.js';
 import { AuditService } from '../prisma/audit.service.js';
 import { PHONE_SELECT, phoneOf } from '../common/student-phone.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { VoiceService } from '../voice/voice.service.js';
+import { admissionRoom, VoiceService } from '../voice/voice.service.js';
 import { NotificationsService } from './notifications.service.js';
 import { PlanService } from './plan.service.js';
 import { SettingsService } from './settings.service.js';
@@ -54,6 +55,14 @@ const FALLBACK_TIME_ZONE = 'Asia/Riyadh';
 // Allows for a slow request when picking a time that starts now.
 const SCHEDULE_GRACE_MS = 5 * 60 * 1000;
 const SLOT_LIMIT = 60;
+const MINUTE_MS = 60 * 1000;
+/** How long before the test's time the student is reminded of it. */
+const REMIND_MINUTES = 10;
+/** Once the test begins without her, she is called again each minute, this many times. */
+const MAX_CALLS = 3;
+
+/** «دقيقة», «دقيقتين», «10 دقائق», after «بعد». Only up to REMIND_MINUTES. */
+const minutesLabel = (minutes: number) => (minutes <= 1 ? 'دقيقة' : minutes === 2 ? 'دقيقتين' : `${minutes} دقائق`);
 
 const notFound = () => new ApiError(404, 'not_found');
 
@@ -96,7 +105,10 @@ function formatTime(at: Date, timeZone: string | null): string {
  * A student's plan begins only once accepted.
  */
 @Injectable()
-export class AdmissionService {
+export class AdmissionService implements OnModuleInit {
+  /** The rooms of tests just begun that the student has come into, so she isn't called again if she drops out of one. */
+  private readonly entered = new Set<string>();
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly plans: PlanService,
@@ -105,6 +117,58 @@ export class AdmissionService {
     private readonly voice: VoiceService,
     private readonly audit: AuditService,
   ) {}
+
+  onModuleInit(): void {
+    this.voice.onStudentJoined((roomId) => {
+      if (roomId.startsWith(admissionRoom(''))) this.entered.add(roomId);
+    });
+  }
+
+  /** Reminds a student shortly before her test's time, once for each time set. */
+  @Cron('* * * * *')
+  async remindBeforeTest(now = new Date()): Promise<number> {
+    const tests = await this.prisma.admissionTest.findMany({
+      where: { status: 'SCHEDULED', scheduledAt: { gt: now, lte: new Date(now.getTime() + REMIND_MINUTES * MINUTE_MS) }, student: { status: 'ACTIVE' } },
+      select: { id: true, studentId: true, scheduledAt: true },
+    });
+    let sent = 0;
+    for (const { id, studentId, scheduledAt } of tests) {
+      const minutes = Math.ceil((scheduledAt!.getTime() - now.getTime()) / MINUTE_MS);
+      sent += await this.notifications.send([studentId], {
+        type: 'GENERAL',
+        title: 'اقترب موعد اختبار القبول',
+        body: `يبدأ اختبارك بعد ${minutesLabel(minutes)}. {{افتح|افتحي}} التطبيق {{وكن مستعدًا|وكوني مستعدة}}.`,
+        dedupeKey: `admission-soon:${id}:${scheduledAt!.getTime()}`,
+      });
+    }
+    return sent;
+  }
+
+  /** Calls a student whose test has begun without her, each minute until she comes into the room, MAX_CALLS times at most. */
+  @Cron('* * * * *')
+  async callToTest(now = new Date()): Promise<number> {
+    const tests = await this.prisma.admissionTest.findMany({
+      where: {
+        status: 'IN_PROGRESS',
+        startedAt: { gt: new Date(now.getTime() - (MAX_CALLS + 1) * MINUTE_MS), lte: new Date(now.getTime() - MINUTE_MS) },
+        student: { status: 'ACTIVE' },
+      },
+      select: { id: true, studentId: true, startedAt: true },
+    });
+    let sent = 0;
+    for (const { id, studentId, startedAt } of tests) {
+      const room = admissionRoom(id);
+      if (this.entered.has(room) || this.voice.present(room).has(studentId)) continue;
+      const call = Math.floor((now.getTime() - startedAt!.getTime()) / MINUTE_MS);
+      sent += await this.notifications.send([studentId], {
+        type: 'GENERAL',
+        title: 'اختبار القبول بدأ وهو بانتظارك',
+        body: 'غرفة الاختبار مفتوحة الآن، {{ادخل|ادخلي}} من التطبيق.',
+        dedupeKey: `admission-call:${id}:${call}`,
+      });
+    }
+    return sent;
+  }
 
   // ---------- Supervisor and administration ----------
 
@@ -466,12 +530,17 @@ export class AdmissionService {
       data: { status: 'COMPLETED', endedAt: new Date() },
     });
     if (count !== 1) throw await this.stateError(staff, testId);
-    this.voice.endAdmissionRoom(testId);
+    this.closeRoom(testId);
   }
 
   /** The way into the room of a session this staff member holds. */
   hostVoiceTicket(staff: StaffActor, testId: string) {
     return this.voice.ticketForAdmissionTeacher(staff.id, testId);
+  }
+
+  private closeRoom(testId: string): void {
+    this.voice.endAdmissionRoom(testId);
+    this.entered.delete(admissionRoom(testId));
   }
 
   /** A decision ends whatever test was still open: one in the room is finished, one not yet held is cancelled. */
@@ -480,7 +549,7 @@ export class AdmissionService {
     for (const test of open) {
       if (test.status === 'IN_PROGRESS') {
         await this.prisma.admissionTest.updateMany({ where: { id: test.id, status: 'IN_PROGRESS' }, data: { status: 'COMPLETED', endedAt: new Date() } });
-        this.voice.endAdmissionRoom(test.id);
+        this.closeRoom(test.id);
       } else {
         await this.prisma.$transaction([
           this.prisma.admissionSlot.updateMany({ where: { testId: test.id }, data: { testId: null } }),
@@ -542,7 +611,7 @@ export class AdmissionService {
       data: { status: 'COMPLETED', endedAt: new Date() },
     });
     if (count !== 1) throw await this.stateError(teacher, testId);
-    this.voice.endAdmissionRoom(testId);
+    this.closeRoom(testId);
   }
 
   /** The teacher who gave the test records its result, during it or after. */

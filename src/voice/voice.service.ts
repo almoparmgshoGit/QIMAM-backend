@@ -64,7 +64,7 @@ type JoinListener = (roomId: string, studentId: string) => void;
 
 const TICKET_TTL_MS = 60_000;
 const TURN_CREDENTIAL_TTL_S = 4 * 60 * 60;
-const admissionRoom = (testId: string) => `admission:${testId}`;
+export const admissionRoom = (testId: string) => `admission:${testId}`;
 const stageExamRoom = (sessionId: string) => `stage-exam:${sessionId}`;
 
 /**

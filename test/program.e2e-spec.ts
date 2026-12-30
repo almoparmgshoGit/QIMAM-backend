@@ -3,6 +3,8 @@ import argon2 from 'argon2';
 import request from 'supertest';
 import { randomId } from '../src/common/ids.js';
 import { SURAHS } from '../src/common/surahs.js';
+import { AdmissionService } from '../src/program/admission.service.js';
+import { VoiceService } from '../src/voice/voice.service.js';
 import { NotificationsService } from '../src/program/notifications.service.js';
 import { programDate } from '../src/common/program-day.js';
 import { createTestApp, keepStaffSignedIn, newPhone, nextWirdDay, register, type TestApp, finishWirdSteps, trackIdOf } from './helpers.js';
@@ -1150,6 +1152,58 @@ describe('program', () => {
       } finally {
         await setAdmission(false);
       }
+    });
+
+    it('reminds a student before her test, and calls her each minute until she comes in, three times at most', async () => {
+      const { teacher } = await classroom();
+      const service = t.app.get(AdmissionService);
+      const voice = t.app.get(VoiceService);
+      const MINUTE = 60_000;
+      const base = Date.now();
+      const minutes = (count: number, from = base) => new Date(from + count * MINUTE);
+      const applicant = async (data: object) => {
+        const student = await newStudent();
+        await t.prisma.user.update({ where: { id: student.id }, data: { admissionStatus: 'PENDING' } });
+        const test = await t.prisma.admissionTest.create({ data: { studentId: student.id, teacherId: teacher.id, ...data } });
+        return { ...student, testId: test.id };
+      };
+      const notices = async (userId: string, key: string) =>
+        (await t.prisma.notification.findMany({ where: { userId, dedupeKey: { startsWith: key } }, orderBy: { createdAt: 'asc' }, select: { body: true } })).map(({ body }) => body);
+
+      // Ten minutes before, once, and again only for a new time.
+      const waiting = await applicant({ scheduledAt: minutes(30) });
+      await service.remindBeforeTest(minutes(19));
+      expect(await notices(waiting.id, 'admission-soon')).toHaveLength(0);
+      for (const at of [20, 21, 25]) await service.remindBeforeTest(minutes(at));
+      expect(await notices(waiting.id, 'admission-soon')).toEqual(['يبدأ اختبارك بعد 10 دقائق. افتحي التطبيق وكوني مستعدة.']);
+      await t.prisma.admissionTest.update({ where: { id: waiting.testId }, data: { scheduledAt: minutes(60) } });
+      await service.remindBeforeTest(minutes(58));
+      expect(await notices(waiting.id, 'admission-soon')).toHaveLength(2);
+      // Not begun, so she isn't called.
+      await service.callToTest(minutes(61));
+      expect(await notices(waiting.id, 'admission-call')).toHaveLength(0);
+
+      const absent = await applicant({ scheduledAt: minutes(0) });
+      const comes = await applicant({ scheduledAt: minutes(0) });
+      for (const { testId } of [absent, comes]) await teacher.client.post(`/v1/teacher/admission/tests/${testId}/start`).expect(204);
+      const { startedAt } = await t.prisma.admissionTest.findUniqueOrThrow({ where: { id: comes.testId } });
+      const after = (count: number) => minutes(count, startedAt!.getTime());
+      await service.callToTest(after(0.5));
+      expect(await notices(comes.id, 'admission-call')).toHaveLength(0);
+      await service.callToTest(after(1.1));
+      expect(await notices(comes.id, 'admission-call')).toHaveLength(1);
+      // She comes in, and dropping out afterwards doesn't call her again.
+      const member = { roomId: `admission:${comes.testId}`, role: 'STUDENT' as const, studentId: comes.id, peer: { send: () => undefined, close: () => undefined } };
+      voice.join(member);
+      voice.leave(member);
+      for (const at of [2.1, 2.2, 3.1, 4.1, 5.1]) await service.callToTest(after(at));
+      expect(await notices(comes.id, 'admission-call')).toHaveLength(1);
+      expect(await notices(absent.id, 'admission-call')).toHaveLength(3);
+
+      // A test that is over calls nobody.
+      const ended = await applicant({ scheduledAt: minutes(0), status: 'COMPLETED', startedAt: new Date(base), endedAt: minutes(1) });
+      await service.callToTest(minutes(2));
+      expect(await notices(ended.id, 'admission-call')).toHaveLength(0);
     });
 
     it('chooses the track after the admission test: by the tester, or by the student once accepted', async () => {
