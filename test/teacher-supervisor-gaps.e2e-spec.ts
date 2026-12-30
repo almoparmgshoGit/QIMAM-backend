@@ -2,6 +2,7 @@ import argon2 from 'argon2';
 import request from 'supertest';
 import { randomId } from '../src/common/ids.js';
 import { programDate } from '../src/common/program-day.js';
+import { currentPause, pausesFor } from '../src/program/plan-pause.js';
 import { PlanService } from '../src/program/plan.service.js';
 import { createTestApp, keepStaffSignedIn, register, type TestApp, trackIdOf } from './helpers.js';
 
@@ -414,6 +415,43 @@ describe('teacher and supervisor against the functional map', () => {
       await admin.delete(`/v1/admin/plan-pauses/${await begunEarlier()}`).expect(204);
       expect(await dates(room.student.id)).toEqual(taken);
     });
+  });
+
+  it('brings a paused plan back at once, keeping the days it already stopped', async () => {
+    const room = await classroom();
+    const other = await classroom();
+    const DAY = 86_400_000;
+    const at = (offset: number) => new Date(programDate().getTime() + offset * DAY);
+    const iso = (offset: number) => at(offset).toISOString().slice(0, 10);
+    const make = async (circleIds: string[], from: number, to: number) =>
+      ((await admin.post('/v1/admin/plan-pauses').send({ scope: 'CIRCLE', circleIds, startsOn: iso(from), endsOn: iso(to), reason: 'اختبار', notify: false }).expect(201)).body as { ids: string[] }).ids;
+    const end = (id: string) => admin.post(`/v1/admin/plan-pauses/${id}/end`);
+    const told = (userId: string) => t.prisma.notification.count({ where: { userId, dedupeKey: { startsWith: 'plan-pause-end' } } });
+    const paused = async (studentId: string) => currentPause((await pausesFor(t.prisma, [studentId])).get(studentId), programDate()) !== null;
+
+    // Two circles of one track, each with its own pause: one comes back and the other stays.
+    const [mine, theirs] = await make([room.circleId, other.circleId], -3, 5);
+    expect(await paused(room.student.id)).toBe(true);
+    expect((await end(mine).expect(200)).body).toEqual({ notified: 1 });
+    expect(await t.prisma.planPause.findUniqueOrThrow({ where: { id: mine } })).toMatchObject({ startsOn: at(-3), endsOn: at(-1) });
+    expect(await paused(room.student.id)).toBe(false);
+    expect(await paused(other.student.id)).toBe(true);
+    expect([await told(room.student.id), await told(other.student.id)]).toEqual([1, 0]);
+    expect((await end(mine).expect(409)).body).toMatchObject({ code: 'pause_not_running' });
+
+    // Another pause still stops her, so she isn't told the plan is back.
+    const [second] = await make([other.circleId], 0, 2);
+    expect((await end(theirs).expect(200)).body).toEqual({ notified: 0 });
+    expect(await paused(other.student.id)).toBe(true);
+    // Begun today, nothing is left of it.
+    expect((await end(second).expect(200)).body).toEqual({ notified: 1 });
+    expect(await t.prisma.planPause.count({ where: { id: second } })).toBe(0);
+
+    const [ahead] = await make([room.circleId], 2, 4);
+    await end(ahead).expect(409);
+    await end(randomId()).expect(404);
+    await room.teacher.client.post(`/v1/admin/plan-pauses/${ahead}/end`).expect(403);
+    await t.prisma.planPause.deleteMany({ where: { circleId: { in: [room.circleId, other.circleId] } } });
   });
 
   it('dates the last activity by what the student did, not by an absence recorded for her', async () => {

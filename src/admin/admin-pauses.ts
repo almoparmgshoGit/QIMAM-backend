@@ -7,6 +7,7 @@ import { idSchema } from '../common/staff-api.js';
 import { AuditService } from '../prisma/audit.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { NotificationsService } from '../program/notifications.service.js';
+import { currentPause, pausesFor } from '../program/plan-pause.js';
 import { StudentLeaveService } from '../program/student-leave.service.js';
 
 // Days the plan stops, such as a stage exam week, set by the administration for the whole program, a track or a
@@ -108,11 +109,7 @@ export class AdminPausesService {
 
     let notified = 0;
     if (dto.notify && endsOn >= programDate()) {
-      const recipients = trackId
-        ? await this.notifications.resolve({ type: 'TRACK', trackTemplateId: trackId })
-        : circleIds.length > 0
-          ? (await Promise.all(circleIds.map((circleId) => this.notifications.resolve({ type: 'CIRCLE', circleId })))).flat()
-          : await this.notifications.resolve({ type: 'ALL' });
+      const recipients = await this.studentsOf(trackId, circleIds);
       notified = await this.notifications.send(recipients, {
         type: 'GENERAL',
         title: `إيقاف الخطة: ${dto.reason}`,
@@ -121,6 +118,49 @@ export class AdminPausesService {
       });
     }
     return { id: pause.id, ids: pauses.map(({ id }) => id), notified };
+  }
+
+  private async studentsOf(trackId: string | null, circleIds: string[]): Promise<string[]> {
+    if (trackId) return this.notifications.resolve({ type: 'TRACK', trackTemplateId: trackId });
+    if (circleIds.length === 0) return this.notifications.resolve({ type: 'ALL' });
+    return (await Promise.all(circleIds.map((circleId) => this.notifications.resolve({ type: 'CIRCLE', circleId })))).flat();
+  }
+
+  /**
+   * Brings the plan back today, ahead of the pause's last day. The days it already covered stay a pause, so they
+   * don't turn late on anyone, unlike removing it. The students whose plan is back are told.
+   */
+  async end(admin: StaffActor, id: string): Promise<{ notified: number }> {
+    const today = programDate();
+    const pause = await this.prisma.planPause.findUnique({ where: { id }, select: { startsOn: true, endsOn: true, trackId: true, circleId: true, studentId: true } });
+    if (!pause) throw new ApiError(404, 'not_found');
+    if (pause.startsOn > today || pause.endsOn < today) throw new ApiError(409, 'pause_not_running');
+    if (pause.studentId) {
+      await this.leaves.end(admin, pause.studentId, 'ADMIN');
+      return { notified: 1 };
+    }
+    // Begun today, it covered no day yet.
+    const running = { id, endsOn: { gte: today } };
+    const { count } =
+      pause.startsOn < today
+        ? await this.prisma.planPause.updateMany({ where: running, data: { endsOn: new Date(today.getTime() - DAY_MS) } })
+        : await this.prisma.planPause.deleteMany({ where: running });
+    if (count !== 1) throw new ApiError(409, 'pause_not_running');
+    await this.audit.record(admin, 'plan_pause.end', { type: 'plan_pause', id });
+
+    // Another pause, or her own leave, may still stop a student.
+    const students = [...new Set(await this.studentsOf(pause.trackId, pause.circleId ? [pause.circleId] : []))];
+    const pauses = await pausesFor(this.prisma, students);
+    const notified = await this.notifications.send(
+      students.filter((studentId) => !currentPause(pauses.get(studentId), today)),
+      {
+        type: 'GENERAL',
+        title: 'عادت خطتك من اليوم',
+        body: 'انتهى إيقاف الخطة، {{فأكمل|فأكملي}} من الموضع الذي وقفت عنده.',
+        dedupeKey: `plan-pause-end:${id}`,
+      },
+    );
+    return { notified };
   }
 
   async remove(admin: StaffActor, id: string): Promise<void> {
@@ -149,6 +189,13 @@ export class AdminPausesController {
   @Permissions('tracks.manage')
   create(@CurrentStaff() staff: StaffActor, @Body({ schema: createPauseSchema }) body: CreatePauseDto) {
     return this.pauses.create(staff, body);
+  }
+
+  @Post(':id/end')
+  @Permissions('tracks.manage')
+  @HttpCode(200)
+  end(@CurrentStaff() staff: StaffActor, @Param('id', { schema: idSchema }) id: string) {
+    return this.pauses.end(staff, id);
   }
 
   @Delete(':id')
