@@ -29,7 +29,9 @@ import {
   dueUnitsToday,
   firstOpenStep,
   type SessionEvent,
+  heardUpTo,
   repeatsDonePortion,
+  wirdTodayLabel,
   sessionEventFinishes,
   sessionsOf,
   stepOptions,
@@ -86,6 +88,9 @@ const NO_PLAN: PlanSummary = {
   owedToday: 0,
   wirdDayToday: false,
 };
+
+/** How far back a mastered recitation still stands for a portion the plan was set back to. */
+const HEARD_DAYS = 7;
 
 const plusDays = (date: Date, days: number) => new Date(date.getTime() + days * DAY_MS);
 
@@ -358,6 +363,37 @@ export class PlanService {
       });
     }
     return result;
+  }
+
+  /** Each student's wird of today, as wirdTodayLabel words it. `summaries` are the same students'. */
+  async wirdTodayLabels(studentIds: string[], summaries: Map<string, PlanSummary>): Promise<Map<string, string | null>> {
+    if (studentIds.length === 0) return new Map();
+    const today = programDate();
+    const [plans, circleDays, pauses] = await Promise.all([
+      this.prisma.studentPlan.findMany({
+        where: { studentId: { in: studentIds } },
+        include: {
+          template: { select: { dailyUnit: true, dailyAyahs: true, wirdDays: true, consolidationDays: true, consolidationEnd: true } },
+          logs: { where: { doneOn: today, source: { not: 'SKIP' } }, orderBy: { unitIndex: 'desc' }, take: 1, select: { unitIndex: true } },
+        },
+      }),
+      circleConsolidationDays(this.prisma, studentIds),
+      pausesFor(this.prisma, studentIds),
+    ]);
+    const labels = await Promise.all(
+      plans.map(async (plan): Promise<[string, string | null]> => {
+        const rules = this.rulesOf(plan.template, circleDays.get(plan.studentId), pauses.get(plan.studentId));
+        if (!rules) return [plan.studentId, null];
+        const owed = summaries.get(plan.studentId)?.owedToday ?? 0;
+        const worked = plan.logs[0]?.unitIndex;
+        // As in todayWird: a wird chosen anew for today is still to do, whatever was finished before the place it was set at.
+        const settled = worked !== undefined && (worked >= plan.baseUnits || plan.startOn > today);
+        const hold = await this.consolidationHold(plan, rules, plan.template.consolidationEnd, today);
+        const doneUnit = settled && (owed === 0 || hold) ? worked : null;
+        return [plan.studentId, wirdTodayLabel(this.unitsOf(rules, plan), rules.dailyUnit, { completedUnits: plan.completedUnits, owed, doneUnit, hold })];
+      }),
+    );
+    return new Map(labels);
   }
 
   /** A student's week, for the app's plan screen and the teacher's profile page. */
@@ -677,7 +713,11 @@ export class PlanService {
     );
   }
 
-  /** A teacher's recitation counts as the work when it covers what comes next, and only then. */
+  /**
+   * A teacher's recitation counts as the work when it covers what comes next. One that covers a later portion of the
+   * surah counts too when those before it were mastered with a teacher in the last days: a plan set back to a portion
+   * already heard would otherwise never move with what she recites after it.
+   */
   async advanceFromEvaluation(studentId: string, surah: number, fromAyah: number, toAyah: number): Promise<void> {
     for (;;) {
       const plan = await this.prisma.studentPlan.findUnique({
@@ -687,8 +727,10 @@ export class PlanService {
       const rules = plan && this.rulesOf(plan.template);
       if (!plan || !rules || plan.status !== 'ACTIVE') return;
 
-      const next = this.unitsOf(rules, plan)[plan.completedUnits];
-      if (next?.surah !== surah || next.fromAyah < fromAyah || next.toAyah > toAyah) return;
+      const units = this.unitsOf(rules, plan);
+      const next = units[plan.completedUnits];
+      if (next?.surah !== surah || next.toAyah > toAyah) return;
+      if (next.fromAyah < fromAyah && !heardUpTo(units, plan.completedUnits, { surah, fromAyah, toAyah }, await this.masteredLately(studentId, surah))) return;
 
       try {
         await this.completeNextUnit(studentId, 'TEACHER');
@@ -698,6 +740,22 @@ export class PlanService {
         throw error;
       }
     }
+  }
+
+  /** What she recited of the surah and mastered with a teacher over the last HEARD_DAYS days. */
+  private async masteredLately(studentId: string, surah: number): Promise<HeardRange[]> {
+    const rows = await this.prisma.evaluation.findMany({
+      where: {
+        studentId,
+        surah,
+        segmentStatus: 'MASTERED',
+        fromAyah: { not: null },
+        toAyah: { not: null },
+        createdAt: { gte: new Date(Date.now() - HEARD_DAYS * DAY_MS) },
+      },
+      select: { fromAyah: true, toAyah: true },
+    });
+    return rows.map(({ fromAyah, toAyah }) => ({ surah, fromAyah: fromAyah!, toAyah: toAyah! }));
   }
 
   /** The gates' conditions, as the teacher and the student each need to see them. */

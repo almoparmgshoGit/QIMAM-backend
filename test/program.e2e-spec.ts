@@ -206,6 +206,36 @@ describe('program', () => {
       }
     });
 
+    it("shows the teacher today's own wird, and counts a portion heard after one the plan was set back to", async () => {
+      const { teacher, student } = await classroom();
+      const templateId = await onShortPlan(student.id, [32, 33], 'PAUSED');
+      await t.prisma.trackTemplate.update({ where: { id: templateId }, data: { dailyUnit: 'PAGE', consolidationDays: 1 } });
+      const hear = (fromAyah: number, toAyah: number) =>
+        teacher.client.post('/v1/teacher/recitations').send({ studentId: student.id, surah: 32, fromAyah, toAyah, ...MASTERED }).expect(201);
+      const row = async () => ((await teacher.client.get('/v1/teacher/home').expect(200)).body as { today: { wird: string; recorded: boolean; owedToday: number }[] }).today[0];
+      const setBack = async () => {
+        await teacher.client.post(`/v1/teacher/students/${student.id}/plan-position/wird`).send({ kind: 'MEMORIZE', surah: 32, fromAyah: 12, startsOn: 'today' }).expect(201);
+        await t.prisma.studentPlan.update({ where: { studentId: student.id }, data: { startOn: new Date(programDate().getTime() - 86_400_000) } });
+      };
+
+      await setBack();
+      expect(await row()).toMatchObject({ wird: 'السجدة · 12-30', recorded: false, owedToday: 2 });
+      // Nothing of 12-20 was heard, so the portion after it doesn't pass it.
+      await hear(21, 30);
+      expect(await row()).toMatchObject({ wird: 'السجدة · 12-30', recorded: false });
+
+      await hear(12, 21);
+      expect(await row()).toMatchObject({ wird: 'السجدة · 21-30', recorded: false, owedToday: 1 });
+      await setBack();
+      await hear(21, 30);
+      // The surah is finished: its last portion stays today's wird, not Al-Ahzab.
+      expect(await row()).toMatchObject({ wird: 'السجدة · 21-30', recorded: true, owedToday: 0 });
+
+      // The day after is the surah's consolidation.
+      await t.prisma.wirdLog.updateMany({ where: { plan: { studentId: student.id } }, data: { doneOn: new Date(programDate().getTime() - 86_400_000) } });
+      expect(await row()).toMatchObject({ wird: 'تثبيت السجدة', recorded: false });
+    });
+
     it('measures how far behind a student is and shows it to the teacher and supervisor', async () => {
       const { teacher, student, circleId } = await classroom();
       await t.prisma.studentPlan.update({ where: { studentId: student.id }, data: { startOn: dateOnly(-14) } });

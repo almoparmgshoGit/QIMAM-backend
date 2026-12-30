@@ -105,7 +105,7 @@ export class TeacherService implements OnModuleInit {
     const studentIds = members.map(({ student }) => student.id);
 
     const summaries = await this.plans.summaries(studentIds);
-    const recorded = await this.wirdDoneToday(studentIds, summaries);
+    const [recorded, wirds] = await Promise.all([this.wirdDoneToday(studentIds, summaries), this.plans.wirdTodayLabels(studentIds, summaries)]);
 
     const tasks = await this.listTasks(teacher, {});
     const nextSession = await this.prisma.liveSession.findFirst({
@@ -141,7 +141,7 @@ export class TeacherService implements OnModuleInit {
         recorded: recorded.has(student.id),
         /** Portions still owed today, after one done today. The wird isn't finished until it is zero. */
         owedToday: summaries.get(student.id)?.owedToday ?? 0,
-        wird: summaries.get(student.id)?.nextLabel ?? null,
+        wird: wirds.get(student.id) ?? null,
         delay: summaries.get(student.id)?.delay ?? null,
       })),
       nextSession: nextSession && toSession(nextSession),

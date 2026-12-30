@@ -4,7 +4,9 @@ import {
   canSelfMark,
   firstOpenStep,
   reviewRange,
+  heardUpTo,
   repeatsDonePortion,
+  wirdTodayLabel,
   sessionEventFinishes,
   absenceLevel,
   buildSteps,
@@ -714,5 +716,42 @@ describe('plan pauses', () => {
     const done = new Set(['2026-11-09', '2026-11-10', '2026-11-11', '2026-11-12', '2026-11-22']);
     expect(computeStreak(done, WIRD, date('2026-11-23'), [examWeek])).toBe(5);
     expect(computeStreak(done, WIRD, date('2026-11-23'))).toBe(1);
+  });
+});
+
+describe("today's wird for the teacher", () => {
+  // As-Sajda is 1-11, 12-20 and 21-30, then Al-Ahzab.
+  const units = buildUnits('PAGE', [32, 33]);
+  const label = (state: Partial<Parameters<typeof wirdTodayLabel>[2]>) => wirdTodayLabel(units, 'PAGE', { completedUnits: 0, owed: 1, doneUnit: null, hold: null, ...state });
+
+  it('shows the portion finished today, not the next one', () => {
+    expect(label({ completedUnits: 3, owed: 0, doneUnit: 2, hold: { surah: 32, remaining: 1, today: false, doneToday: false } })).toBe('السجدة · 21-30');
+  });
+
+  it('shows everything owed today, up to the end of the surah', () => {
+    expect(label({ completedUnits: 2 })).toBe('السجدة · 21-30');
+    expect(label({ completedUnits: 1, owed: 2 })).toBe('السجدة · 12-30');
+    expect(label({ completedUnits: 1, owed: 5 })).toBe('السجدة · 12-30');
+    expect(label({ completedUnits: 2, owed: 0 })).toBe('السجدة · 21-30');
+  });
+
+  it("shows the consolidation on its day, and nothing after the track's end", () => {
+    expect(label({ completedUnits: 3, owed: 0, hold: { surah: 32, remaining: 1, today: true, doneToday: false } })).toBe('تثبيت السجدة');
+    expect(label({ completedUnits: units.length, owed: 0 })).toBeNull();
+  });
+});
+
+describe('heardUpTo', () => {
+  const units = buildUnits('PAGE', [32, 33]);
+  const heard = { surah: 32, fromAyah: 21, toAyah: 30 };
+
+  it('passes a portion heard before when the one after it is heard', () => {
+    expect(heardUpTo(units, 1, heard, [{ surah: 32, fromAyah: 12, toAyah: 21 }])).toBe(true);
+  });
+
+  it('never passes a portion she has not recited', () => {
+    expect(heardUpTo(units, 1, heard, [])).toBe(false);
+    expect(heardUpTo(units, 0, heard, [{ surah: 32, fromAyah: 12, toAyah: 20 }])).toBe(false);
+    expect(heardUpTo(units, 1, { ...heard, toAyah: 25 }, [{ surah: 32, fromAyah: 12, toAyah: 20 }])).toBe(false);
   });
 });

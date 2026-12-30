@@ -121,6 +121,24 @@ export function buildUnits(dailyUnit: DailyUnit, surahOrder: number[], pageRange
   return units;
 }
 
+/**
+ * Today's wird as her teacher reads it: the portion finished today once the day is done, never the one that opens
+ * tomorrow; a surah's consolidation on its day; otherwise all that is owed today, up to the end of the surah, since
+ * nothing of the next one opens before then.
+ */
+export function wirdTodayLabel(
+  units: PlanUnit[],
+  dailyUnit: DailyUnit,
+  { completedUnits, owed, doneUnit, hold }: { completedUnits: number; owed: number; doneUnit: number | null; hold: ConsolidationHold | null },
+): string | null {
+  if (doneUnit !== null && units[doneUnit]) return unitLabel(units[doneUnit], dailyUnit);
+  if (hold) return `تثبيت ${surahName(hold.surah)}`;
+  const first = units[completedUnits] as PlanUnit | undefined;
+  if (!first) return null;
+  const last = units.slice(completedUnits, completedUnits + Math.max(1, owed)).findLast(({ surah }) => surah === first.surah)!;
+  return unitLabel({ ...first, toAyah: last.toAyah }, dailyUnit);
+}
+
 export interface WirdSession {
   /** From 1. */
   number: number;
@@ -696,6 +714,20 @@ export function repeatsDonePortion(units: PlanUnit[], current: number, heard: He
   const unit = units[current];
   if (unit && ayahsShared(heard, unit) * 2 >= unit.toAyah - unit.fromAyah + 1) return false;
   return units.slice(0, current).some((done) => ayahsShared(heard, done) > 0);
+}
+
+/**
+ * Whether a recitation of a later portion of the surah carries the plan over the current one: it covers a portion
+ * further on, and every portion from the current one up to there was heard and mastered before (`earlier`). Without
+ * that a portion she never recited would be passed.
+ */
+export function heardUpTo(units: PlanUnit[], current: number, heard: HeardRange, earlier: HeardRange[]): boolean {
+  const covers = (range: HeardRange, unit: PlanUnit) => range.surah === unit.surah && range.fromAyah <= unit.fromAyah && range.toAyah >= unit.toAyah;
+  for (let index = current; index < units.length && units[index].surah === heard.surah; index++) {
+    if (covers(heard, units[index])) return index > current;
+    if (!earlier.some((range) => covers(range, units[index]))) return false;
+  }
+  return false;
 }
 
 /** Whether the student may tick a step off with its button rather than its counter or the teacher. */
