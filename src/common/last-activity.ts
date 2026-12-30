@@ -2,6 +2,9 @@ import type { PrismaService } from '../prisma/prisma.service.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+/** When a portion's steps were last touched by the student, while only her teacher has ticked any. */
+export const NEVER_WORKED = new Date(0);
+
 /**
  * When each student last did something herself: attended, recited, or worked on her wird, review, recording, gate or
  * exam. An absence or an excuse recorded for her is not her activity, nor is a teacher hearing an older recording.
@@ -28,7 +31,7 @@ export async function lastActivityOf(prisma: PrismaService, studentIds: string[]
       select: { studentId: true, attendanceOn: true, createdAt: true },
     }),
     prisma.wirdLog.groupBy({ by: ['planId'], where: { planId, source: 'STUDENT' }, _max }),
-    prisma.wirdProgress.groupBy({ by: ['planId'], where: { planId }, _max: { updatedAt: true } }),
+    prisma.wirdProgress.groupBy({ by: ['planId'], where: { planId, updatedAt: { gt: NEVER_WORKED } }, _max: { updatedAt: true } }),
     prisma.dayCompletion.groupBy({ by: ['studentId'], where: { studentId }, _max }),
     prisma.restTaskTick.groupBy({ by: ['studentId'], where: { studentId }, _max }),
     prisma.companionRecitation.groupBy({ by: ['studentId'], where: { studentId }, _max }),

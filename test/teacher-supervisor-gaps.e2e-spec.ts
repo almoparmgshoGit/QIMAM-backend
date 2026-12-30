@@ -2,6 +2,7 @@ import argon2 from 'argon2';
 import request from 'supertest';
 import { randomId } from '../src/common/ids.js';
 import { programDate } from '../src/common/program-day.js';
+import { PlanService } from '../src/program/plan.service.js';
 import { createTestApp, keepStaffSignedIn, register, type TestApp, trackIdOf } from './helpers.js';
 
 const ORIGIN = 'http://localhost:3000';
@@ -433,6 +434,12 @@ describe('teacher and supervisor against the functional map', () => {
     const { id: planId } = await t.prisma.studentPlan.findUniqueOrThrow({ where: { studentId: id }, select: { id: true } });
     await t.prisma.wirdLog.create({ data: { planId, unitIndex: 0, source: 'STUDENT', doneOn: onDay(5), createdAt: at(5) } });
     expect(await last()).toBe(at(5).toISOString());
+    // Excused from the session step, she did nothing herself. A step she ticks counts.
+    await t.app.get(PlanService).markSessionStep(id, { kind: 'EXCUSED' });
+    expect(await t.prisma.wirdProgress.count({ where: { planId } })).toBe(1);
+    expect(await last()).toBe(at(5).toISOString());
+    await t.prisma.wirdProgress.updateMany({ where: { planId }, data: { updatedAt: at(4) } });
+    expect(await last()).toBe(at(4).toISOString());
     await recite(room);
     expect(Date.now() - new Date((await last())!).getTime()).toBeLessThan(60_000);
   });

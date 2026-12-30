@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import type { StaffActor } from '../auth/staff.decorators.js';
 import { ApiError } from '../common/api-error.js';
+import { NEVER_WORKED } from '../common/last-activity.js';
 import { presentFromWork, WIRD_DONE_TITLE } from '../common/attendance-present.js';
 import { circleAttendanceDay } from '../common/attendance-window.js';
 import { studentCircleRecitation } from '../common/circle-recitation.js';
@@ -501,12 +502,14 @@ export class PlanService {
     if ((await this.ownWirdToday(plan.id)) !== null) return;
 
     const key = { planId: plan.id, unitIndex: plan.completedUnits };
-    const row = await this.prisma.wirdProgress.findUnique({ where: { planId_unitIndex: key }, select: { doneSteps: true } });
+    const row = await this.prisma.wirdProgress.findUnique({ where: { planId_unitIndex: key }, select: { doneSteps: true, updatedAt: true } });
     if (row?.doneSteps.includes(step.id)) return;
+    // Ticked for her, so it doesn't count as something she did (lastActivityOf).
+    const updatedAt = row?.updatedAt ?? NEVER_WORKED;
     await this.prisma.wirdProgress.upsert({
       where: { planId_unitIndex: key },
-      create: { ...key, doneSteps: [step.id] },
-      update: { doneSteps: { push: step.id } },
+      create: { ...key, doneSteps: [step.id], updatedAt },
+      update: { doneSteps: { push: step.id }, updatedAt },
     });
   }
 
