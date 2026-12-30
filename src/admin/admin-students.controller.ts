@@ -1,6 +1,7 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post } from '@nestjs/common';
 import { CurrentStaff, Dashboard, Permissions, Roles, type StaffActor } from '../auth/staff.decorators.js';
 import { idSchema } from '../common/staff-api.js';
+import { type StudentLeaveDto, studentLeaveSchema } from '../program/student-leave.service.js';
 import { AdminStudentsService } from './admin-students.service.js';
 import {
   type MoveStudentDto,
@@ -56,6 +57,18 @@ export class AdminStudentsController {
   @HttpCode(204)
   async resetPlan(@CurrentStaff() admin: StaffActor, @Param('id', { schema: idSchema }) id: string) {
     await this.students.resetPlan(admin, id);
+  }
+
+  /** A leave of any length up to a pause's, where a teacher's is shorter. */
+  @Post(':id/leave')
+  giveLeave(@CurrentStaff() admin: StaffActor, @Param('id', { schema: idSchema }) id: string, @Body({ schema: studentLeaveSchema }) body: StudentLeaveDto) {
+    return this.students.giveLeave(admin, id, body);
+  }
+
+  @Delete(':id/leave')
+  @HttpCode(204)
+  async endLeave(@CurrentStaff() admin: StaffActor, @Param('id', { schema: idSchema }) id: string) {
+    await this.students.endLeave(admin, id);
   }
 
   @Get(':id/plan-position')

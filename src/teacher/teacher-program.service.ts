@@ -13,6 +13,7 @@ import { buildUnits, DAY_MS, unitLabel } from '../program/plan-engine.js';
 import type { WirdPosition } from '../program/plan-position.schemas.js';
 import { PlanService, type PositionRange } from '../program/plan.service.js';
 import { SettingsService } from '../program/settings.service.js';
+import { type StudentLeaveDto, StudentLeaveService } from '../program/student-leave.service.js';
 import { examMax, ITEM_MAX, passMark } from '../program/stage-exam-scoring.js';
 import { StageExamService } from '../program/stage-exam.service.js';
 import { examLabel } from '../program/review-rules.js';
@@ -33,6 +34,7 @@ export class TeacherProgramService {
     private readonly audit: AuditService,
     private readonly notifications: NotificationsService,
     private readonly stageExams: StageExamService,
+    private readonly leaves: StudentLeaveService,
   ) {}
 
   /** Only the gates that wait on her: an exam to score or a lesson to confirm. The rest pass by themselves. */
@@ -181,6 +183,16 @@ export class TeacherProgramService {
       title: '{{أعادك معلمك|أعادتك معلمتك}} إلى سورة سابقة',
       body: `{{ابدأ|ابدئي}} من جديد من سورة ${findSurah(surah)?.name ?? surah} حتى تتقنها.`,
     });
+  }
+
+  async giveLeave(teacher: StaffActor, studentId: string, dto: StudentLeaveDto): Promise<{ id: string }> {
+    await this.memberOrThrow(teacher.id, studentId);
+    return this.leaves.give(teacher, studentId, dto, 'TEACHER');
+  }
+
+  async endLeave(teacher: StaffActor, studentId: string): Promise<void> {
+    await this.memberOrThrow(teacher.id, studentId);
+    await this.leaves.end(teacher, studentId, 'TEACHER');
   }
 
   async planPosition(teacher: StaffActor, studentId: string) {

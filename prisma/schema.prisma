@@ -516,6 +516,7 @@ model User {
   companionRecitations    CompanionRecitation[]
   sessionExcusesDecided   SessionExcuse[]            @relation("SessionExcuseDecider")
   planPausesCreated       PlanPause[]                @relation("PlanPauseCreator")
+  leaves                  PlanPause[]                @relation("StudentLeave")
   weekPlansUploaded       WeekPlanImage[]            @relation("WeekPlanUploader")
   lessonsGiven            TadabburLesson[]           @relation("LessonSheikh")
   lessonsCreated          TadabburLesson[]           @relation("LessonCreator")
@@ -2153,11 +2154,13 @@ model WeekPlanImage {
 }
 
 /// Days the plan stops, such as a stage exam week or a holiday: no new memorization is due and none opens, and the
-/// days count neither as missed nor as late. For the whole program (no track and no circle), one track, or one circle.
+/// days count neither as missed nor as late. For the whole program (no track, circle or student), one track, one circle,
+/// or one student's leave, given by her teacher or the administration.
 model PlanPause {
   id          String   @id @default(nanoid(32)) @db.VarChar(32)
   trackId     String?  @map("track_id") @db.VarChar(32)
   circleId    String?  @map("circle_id") @db.VarChar(32)
+  studentId   String?  @map("student_id") @db.VarChar(32)
   /// Both days included, as Riyadh dates.
   startsOn    DateTime @map("starts_on") @db.Date
   endsOn      DateTime @map("ends_on") @db.Date
@@ -2168,9 +2171,11 @@ model PlanPause {
 
   track     TrackTemplate? @relation(fields: [trackId], references: [id], onDelete: Cascade)
   circle    Circle?        @relation(fields: [circleId], references: [id], onDelete: Cascade)
+  student   User?          @relation("StudentLeave", fields: [studentId], references: [id], onDelete: Cascade)
   createdBy User?          @relation("PlanPauseCreator", fields: [createdById], references: [id], onDelete: SetNull)
 
   @@index([endsOn])
+  @@index([studentId])
   @@map("plan_pauses")
 }
 

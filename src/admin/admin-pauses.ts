@@ -2,13 +2,16 @@ import { Body, Controller, Delete, Get, HttpCode, Injectable, Param, Post } from
 import { z } from 'zod';
 import { CurrentStaff, Dashboard, Permissions, Roles, type StaffActor } from '../auth/staff.decorators.js';
 import { ApiError } from '../common/api-error.js';
-import { idSchema, riyadhDate } from '../common/staff-api.js';
+import { programDate } from '../common/program-day.js';
+import { idSchema } from '../common/staff-api.js';
 import { AuditService } from '../prisma/audit.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { NotificationsService } from '../program/notifications.service.js';
+import { StudentLeaveService } from '../program/student-leave.service.js';
 
 // Days the plan stops, such as a stage exam week, set by the administration for the whole program, a track or a
 // circle. While a pause lasts no new memorization opens, and its days count neither as missed nor as late.
+// The students' leaves are listed with them, and given from the student's own file.
 
 /** A pause may last up to two months. */
 const MAX_PAUSE_DAYS = 62;
@@ -42,15 +45,15 @@ export class AdminPausesService {
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
     private readonly notifications: NotificationsService,
+    private readonly leaves: StudentLeaveService,
   ) {}
 
   /** Pauses still running or coming, then the last ones that ended, newest first. */
   async list() {
-    const today = riyadhDate();
-    const rows = await this.prisma.planPause.findMany({
-      where: { endsOn: { gte: new Date(today.getTime() - 90 * DAY_MS) } },
-      orderBy: [{ startsOn: 'desc' }],
-      take: 100,
+    const today = programDate();
+    const endsOn = { gte: new Date(today.getTime() - 90 * DAY_MS) };
+    const query = {
+      orderBy: [{ startsOn: 'desc' as const }],
       select: {
         id: true,
         startsOn: true,
@@ -59,14 +62,22 @@ export class AdminPausesService {
         createdAt: true,
         track: { select: { id: true, name: true } },
         circle: { select: { id: true, name: true } },
+        student: { select: { id: true, fullName: true } },
         createdBy: { select: { fullName: true } },
       },
-    });
-    return rows.map(({ startsOn, endsOn, track, circle, createdBy, ...row }) => ({
+    };
+    // Apart, so many leaves don't push the program's own pauses off the list.
+    const [pauses, leaves] = await Promise.all([
+      this.prisma.planPause.findMany({ ...query, where: { endsOn, studentId: null }, take: 100 }),
+      this.prisma.planPause.findMany({ ...query, where: { endsOn, studentId: { not: null } }, take: 300 }),
+    ]);
+    const rows = [...pauses, ...leaves].sort((a, b) => b.startsOn.getTime() - a.startsOn.getTime());
+    return rows.map(({ startsOn, endsOn, track, circle, student, createdBy, ...row }) => ({
       ...row,
-      scope: track ? 'TRACK' : circle ? 'CIRCLE' : 'ALL',
+      scope: student ? 'STUDENT' : track ? 'TRACK' : circle ? 'CIRCLE' : 'ALL',
       track,
       circle,
+      student: student && { id: student.id, name: student.fullName },
       startsOn: iso(startsOn),
       endsOn: iso(endsOn),
       createdBy: createdBy?.fullName ?? null,
@@ -96,7 +107,7 @@ export class AdminPausesService {
     }
 
     let notified = 0;
-    if (dto.notify && endsOn >= riyadhDate()) {
+    if (dto.notify && endsOn >= programDate()) {
       const recipients = trackId
         ? await this.notifications.resolve({ type: 'TRACK', trackTemplateId: trackId })
         : circleIds.length > 0
@@ -113,6 +124,9 @@ export class AdminPausesService {
   }
 
   async remove(admin: StaffActor, id: string): Promise<void> {
+    const leave = await this.prisma.planPause.findFirst({ where: { id, studentId: { not: null }, endsOn: { gte: programDate() } }, select: { studentId: true } });
+    // A leave under way ends today: the days she was away stay a leave rather than turning late on her.
+    if (leave) return this.leaves.end(admin, leave.studentId!, 'ADMIN');
     const { count } = await this.prisma.planPause.deleteMany({ where: { id } });
     if (count !== 1) throw new ApiError(404, 'not_found');
     await this.audit.record(admin, 'plan_pause.remove', { type: 'plan_pause', id });

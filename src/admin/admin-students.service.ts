@@ -10,6 +10,7 @@ import { AuditService } from '../prisma/audit.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { NotificationsService } from '../program/notifications.service.js';
 import { SettingsService } from '../program/settings.service.js';
+import { type StudentLeaveDto, StudentLeaveService } from '../program/student-leave.service.js';
 import { PlanService } from '../program/plan.service.js';
 import { assertStudentFitsCircle } from '../supervisor/circle-track.js';
 import { SupervisorService } from '../supervisor/supervisor.service.js';
@@ -36,6 +37,7 @@ export class AdminStudentsService {
     private readonly apple: AppleIdentity,
     private readonly notifications: NotificationsService,
     private readonly settings: SettingsService,
+    private readonly leaves: StudentLeaveService,
   ) {}
 
   async detail(studentId: string) {
@@ -280,6 +282,16 @@ export class AdminStudentsService {
   }
 
   /** Sets the day the student's plan begins, or clears it. Refused once the student has worked on the plan. */
+  async giveLeave(admin: StaffActor, studentId: string, dto: StudentLeaveDto): Promise<{ id: string }> {
+    await this.studentOrThrow(studentId);
+    return this.leaves.give(admin, studentId, dto, 'ADMIN');
+  }
+
+  async endLeave(admin: StaffActor, studentId: string): Promise<void> {
+    await this.studentOrThrow(studentId);
+    await this.leaves.end(admin, studentId, 'ADMIN');
+  }
+
   async setPlanStart(admin: StaffActor, studentId: string, dto: SetPlanStartDto): Promise<{ startOn: string | null }> {
     await this.studentOrThrow(studentId);
     const startsOn = dto.startsOn === null ? null : new Date(`${dto.startsOn}T00:00:00Z`);

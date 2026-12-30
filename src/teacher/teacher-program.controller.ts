@@ -5,6 +5,7 @@ import { CurrentStaff, Dashboard, Roles, type StaffActor } from '../auth/staff.d
 import { idSchema } from '../common/staff-api.js';
 import { positionPreviewQuery, positionSchema, type WirdPosition, wirdPositionSchema } from '../program/plan-position.schemas.js';
 import type { PositionRange } from '../program/plan.service.js';
+import { type StudentLeaveDto, studentLeaveSchema } from '../program/student-leave.service.js';
 import { TrackChangeService } from '../program/track-change.service.js';
 import { TeacherProgramService } from './teacher-program.service.js';
 
@@ -104,6 +105,18 @@ export class TeacherProgramController {
     @Body({ schema: rewindSchema }) body: { surah: number },
   ) {
     await this.program.rewind(staff, id, body.surah);
+  }
+
+  /** The student's leave: her plan stops from one day to another. Up to two weeks, and longer from the administration. */
+  @Post('students/:id/leave')
+  giveLeave(@CurrentStaff() staff: StaffActor, @Param('id', { schema: idSchema }) id: string, @Body({ schema: studentLeaveSchema }) body: StudentLeaveDto) {
+    return this.program.giveLeave(staff, id, body);
+  }
+
+  @Delete('students/:id/leave')
+  @HttpCode(204)
+  async endLeave(@CurrentStaff() staff: StaffActor, @Param('id', { schema: idSchema }) id: string) {
+    await this.program.endLeave(staff, id);
   }
 
   /** Changing the student's wird for her: the surah and ayahs she has memorized, and whether what follows is today's or tomorrow's. */

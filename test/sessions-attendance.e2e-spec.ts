@@ -256,6 +256,26 @@ describe('sessions, attendance, certificates', () => {
       await t.prisma.appSetting.deleteMany({ where: { key: 'attendance.autoAbsentByCircle' } });
     });
 
+    it('records no absence by itself for a student on leave, and still does for the others', async () => {
+      const room = await classroom();
+      const mate = await newStudent();
+      await supervisor.post(`/v1/supervisor/circles/${room.circleId}/students`).send({ studentId: mate.id }).expect(204);
+      await t.prisma.circle.update({ where: { id: room.circleId }, data: { recitationMode: 'RECORDING' } });
+      const DAY = 86_400_000;
+      const monday = new Date(programDate().getTime() + ((1 - programDate().getUTCDay() + 7) % 7 || 7) * DAY);
+      const key = (offset: number) => new Date(monday.getTime() + offset * DAY).toISOString().slice(0, 10);
+      const afternoon = (offset: number) => new Date(monday.getTime() + offset * DAY + 13 * 3_600_000);
+      await room.teacher.client.post(`/v1/teacher/students/${room.student.id}/leave`).send({ startsOn: key(0), endsOn: key(1), reason: 'سفر' }).expect(201);
+      const service = t.app.get(AutoAbsenceService);
+      for (const offset of [0, 1, 2, 3]) await service.settleClosedDays(afternoon(offset));
+      const absences = await t.prisma.evaluation.findMany({ where: { circleId: room.circleId, attendance: 'ABSENT' }, select: { studentId: true, attendanceOn: true } });
+      const daysOf = (id: string) => absences.filter(({ studentId }) => studentId === id).map(({ attendanceOn }) => attendanceOn!.toISOString().slice(0, 10)).sort();
+      expect(daysOf(room.student.id)).toEqual([key(2)]);
+      expect(daysOf(mate.id)).toEqual([key(0), key(1), key(2)]);
+      await t.prisma.circle.update({ where: { id: room.circleId }, data: { archivedAt: new Date() } });
+      await t.prisma.appSetting.deleteMany({ where: { key: 'attendance.autoAbsentByCircle' } });
+    });
+
     it('counts a stage exam entered by hand as presence, without undoing an absence the teacher marked', async () => {
       const room = await classroom();
       const mark = async () => (await t.prisma.evaluation.findFirst({ where: { studentId: room.student.id, attendanceOn: programDate() }, select: { attendance: true } }))?.attendance;

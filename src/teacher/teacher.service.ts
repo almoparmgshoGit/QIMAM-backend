@@ -3,6 +3,7 @@ import type { StaffActor } from '../auth/staff.decorators.js';
 import { ApiError } from '../common/api-error.js';
 import { EXAM_TITLE, presentFromWork, WIRD_DONE_TITLE } from '../common/attendance-present.js';
 import { attendanceStanding, STANDING_DAYS, type AttendanceStanding } from '../common/attendance-standing.js';
+import { lastActivityOf } from '../common/last-activity.js';
 import { attendanceWindow } from '../common/attendance-window.js';
 import { CIRCLE_LIVE_SELECT, circleTakesLiveRecitation, studentRecitation, studentTakesLiveRecitation } from '../common/circle-recitation.js';
 import { minutesIntoProgramDate, programDate } from '../common/program-day.js';
@@ -16,6 +17,7 @@ import { effectiveRecitationMode } from '../program/plan-engine.js';
 import { PlanService, type PlanSummary } from '../program/plan.service.js';
 import { NotificationsService } from '../program/notifications.service.js';
 import { SettingsService } from '../program/settings.service.js';
+import { leavesOf, type StudentLeave } from '../program/student-leave.js';
 import { CircleVoiceService } from '../voice/circle-voice.service.js';
 import { VoiceService } from '../voice/voice.service.js';
 import { CorrectionService } from './correction.service.js';
@@ -61,6 +63,8 @@ const SHEET_CORRECTION_DAYS = 14;
 /** Whether today is a wird day for her, where she has a plan running. Null without one, or on a past sheet. */
 const wirdDayOf = (summary: PlanSummary | undefined): boolean | null =>
   !summary || summary.status === 'no_plan' || summary.status === 'completed' ? null : summary.wirdDayToday;
+
+const runningLeaveEnd = (leave: StudentLeave | undefined): string | null => (leave?.status === 'running' ? leave.endsOn : null);
 
 /** What a student finished on a day: the wird, the day's review, or the consolidation. */
 type DayWork = 'WIRD' | 'REVIEW' | 'CONSOLIDATION';
@@ -166,15 +170,15 @@ export class TeacherService implements OnModuleInit {
     ]);
 
     const ids = members.map(({ student }) => student.id);
-    const [latest, attendance] = await Promise.all([
-      this.prisma.evaluation.groupBy({ by: ['studentId'], where: { studentId: { in: ids } }, _max: { createdAt: true } }),
+    const [lastActivity, leaves, attendance] = await Promise.all([
+      lastActivityOf(this.prisma, ids),
+      leavesOf(this.prisma, ids),
       this.prisma.evaluation.groupBy({
         by: ['studentId', 'attendance'],
         where: { studentId: { in: ids }, ...ATTENDANCE_DAY },
         _count: true,
       }),
     ]);
-    const lastActivity = new Map(latest.map((row) => [row.studentId, row._max.createdAt]));
     const [summaries, standings] = await Promise.all([this.plans.summaries(ids), this.attendanceStandings(ids)]);
 
     return {
@@ -189,6 +193,8 @@ export class TeacherService implements OnModuleInit {
         /** Whether she can be given a voice session for her recitation, as createSession allows it. */
         liveRecitation: studentTakesLiveRecitation(student.section, student.trackTemplate?.recitationMode, circle, blockRecordingCircles),
         lastActivityAt: lastActivity.get(student.id) ?? null,
+        /** The last day of the leave she is in now, YYYY-MM-DD. */
+        onLeaveUntil: runningLeaveEnd(leaves.get(student.id)),
         attendanceRate: attendanceRate(countsFor(attendance, student.id)),
         attendanceStatus: standings.get(student.id) ?? 'no_record',
         ...planFields(summaries.get(student.id)),
@@ -210,7 +216,7 @@ export class TeacherService implements OnModuleInit {
   /** A student's progress, attendance and recitations. Callers check access first; a circle id limits the recitations and attendance to it. */
   async studentFile(studentId: string, onlyCircleId: string | null) {
     const circleLimit = onlyCircleId ? { circleId: onlyCircleId } : {};
-    const [student, attendance, evaluations, summaries, week, gates, standings] = await Promise.all([
+    const [student, attendance, evaluations, summaries, week, gates, standings, leaves] = await Promise.all([
       this.prisma.user.findUniqueOrThrow({
         where: { id: studentId },
         // Only what the page needs. The age stays out of it; the phone number is there so staff can reach her.
@@ -230,6 +236,7 @@ export class TeacherService implements OnModuleInit {
       this.plans.weekFor(studentId),
       this.prisma.surahGate.findMany({ where: { studentId }, orderBy: { openedOn: 'desc' } }),
       this.attendanceStandings([studentId], circleLimit),
+      leavesOf(this.prisma, [studentId]),
     ]);
     const counts = countsFor(attendance, studentId);
 
@@ -249,6 +256,10 @@ export class TeacherService implements OnModuleInit {
       attendanceStatus: standings.get(studentId) ?? 'no_record',
       ...planFields(summaries.get(studentId)),
       week,
+      /** The leave she is in, or her next one. */
+      leave: leaves.get(studentId) ?? null,
+      /** The program's day now, YYYY-MM-DD: the first a leave can begin on. */
+      programDay: programDate().toISOString().slice(0, 10),
       gates: await this.plans.describeGates(gates),
       evaluations: evaluations.map(toEvaluation),
       /** The latest verdict on each recited segment, for the spaced repetition list. */
@@ -357,6 +368,7 @@ export class TeacherService implements OnModuleInit {
     const programDay = programDate();
     const studentIds = members.map(({ student }) => student.id);
     const summaries = current ? await this.plans.summaries(studentIds) : null;
+    const leaves = current ? await leavesOf(this.prisma, studentIds, date) : null;
     const done = await this.dayWorkOn(studentIds, current && programDay > date ? programDay : date, summaries ?? undefined);
     return {
       date,
@@ -392,6 +404,8 @@ export class TeacherService implements OnModuleInit {
                * off it, so it is the review. Null on a past day.
                */
               wirdDay: wirdDayOf(summaries?.get(student.id)),
+              /** On the current sheet: the last day of the leave she is in, YYYY-MM-DD, so nothing is asked of her. */
+              onLeaveUntil: runningLeaveEnd(leaves?.get(student.id)),
             };
           }),
       })),

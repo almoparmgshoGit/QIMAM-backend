@@ -332,6 +332,111 @@ describe('teacher and supervisor against the functional map', () => {
     await t.prisma.trackTemplate.update({ where: { id: templateId }, data: track });
   });
 
+  describe('a leave for one student', () => {
+    const DAY = 86_400_000;
+    const day = (offset: number) => new Date(programDate().getTime() + offset * DAY).toISOString().slice(0, 10);
+    const leaveUrl = (id: string) => `/v1/teacher/students/${id}/leave`;
+    const pauseOf = async (student: { accessToken: string }) =>
+      ((await t.http().get('/v1/me/dashboard').set(bearer(student.accessToken)).expect(200)).body as { plan: { pause: unknown } }).plan.pause;
+    const titles = async (userId: string) => (await t.prisma.notification.findMany({ where: { userId }, select: { title: true } })).map(({ title }) => title);
+    const dates = (id: string) => t.prisma.planPause.findMany({ where: { studentId: id }, select: { startsOn: true, endsOn: true } });
+
+    it('stops her plan alone at once, tells her and the supervisor, and shows on the lists', async () => {
+      const room = await classroom();
+      const mate = await newStudent();
+      await supervisor.post(`/v1/supervisor/circles/${room.circleId}/students`).send({ studentId: mate.id }).expect(204);
+      const leave = { startsOn: day(0), endsOn: day(13), reason: 'سفر' };
+      await room.teacher.client.post(leaveUrl(room.student.id)).send(leave).expect(201);
+
+      expect(await pauseOf(room.student)).toEqual(leave);
+      // Neither her circle nor the rest of the program stops with her.
+      expect(await pauseOf(mate)).toBeNull();
+      expect(await titles(room.student.id)).toContain('إجازة: سفر');
+      expect((await titles(supervisorId!)).filter((title) => title.startsWith('إجازة'))).not.toHaveLength(0);
+
+      const file = (await room.teacher.client.get(`/v1/teacher/students/${room.student.id}`).expect(200)).body as { leave: object; programDay: string };
+      expect(file).toMatchObject({ leave: { ...leave, status: 'running', byAdmin: false }, programDay: day(0) });
+      const { items } = (await room.teacher.client.get('/v1/teacher/students').expect(200)).body as { items: { id: string; onLeaveUntil: string | null }[] };
+      expect(new Map(items.map(({ id, onLeaveUntil }) => [id, onLeaveUntil]))).toEqual(new Map([[room.student.id, day(13)], [mate.id, null]]));
+      const sheet = (await room.teacher.client.get('/v1/teacher/attendance').expect(200)).body as { circles: { students: { id: string; onLeaveUntil: string | null }[] }[] };
+      expect(sheet.circles[0].students.find(({ id }) => id === room.student.id)!.onLeaveUntil).toBe(day(13));
+      const listed = (await admin.get('/v1/admin/plan-pauses').expect(200)).body as { scope: string; student: { id: string } | null; status: string }[];
+      expect(listed.find(({ student }) => student?.id === room.student.id)).toMatchObject({ scope: 'STUDENT', status: 'running' });
+      // One at a time.
+      await room.teacher.client.post(leaveUrl(room.student.id)).send({ ...leave, startsOn: day(20), endsOn: day(21) }).expect(409);
+    });
+
+    it('is two weeks at most from the teacher, never in the past, and only for her own students', async () => {
+      const room = await classroom();
+      const other = await classroom();
+      const give = (client: Agent, startsOn: string, endsOn: string) => client.post(leaveUrl(room.student.id)).send({ startsOn, endsOn, reason: 'سفر' });
+      expect((await give(room.teacher.client, day(0), day(14)).expect(400)).body).toMatchObject({ code: 'leave_too_long' });
+      expect((await give(room.teacher.client, day(-1), day(3)).expect(400)).body).toMatchObject({ code: 'leave_in_past' });
+      await give(room.teacher.client, day(3), day(2)).expect(400);
+      await give(other.teacher.client, day(0), day(3)).expect(404);
+      await other.teacher.client.delete(leaveUrl(room.student.id)).expect(404);
+      expect(await dates(room.student.id)).toHaveLength(0);
+
+      // The administration may give longer, and what it gave only it ends.
+      const url = `/v1/admin/students/${room.student.id}/leave`;
+      await admin.post(url).send({ startsOn: day(0), endsOn: day(62), reason: 'سفر' }).expect(400);
+      await admin.post(url).send({ startsOn: day(0), endsOn: day(29), reason: 'سفر' }).expect(201);
+      expect((await titles(room.teacher.id)).filter((title) => title.startsWith('إجازة'))).toHaveLength(1);
+      expect((await room.teacher.client.delete(leaveUrl(room.student.id)).expect(403)).body).toMatchObject({ code: 'leave_by_admin' });
+      await admin.delete(url).expect(204);
+      expect(await pauseOf(room.student)).toBeNull();
+    });
+
+    it('keeps the days already taken when it ends early, from her teacher or the administration', async () => {
+      const room = await classroom();
+      const { client } = room.teacher;
+      const leave = { startsOn: day(0), endsOn: day(9), reason: 'سفر' };
+      await client.delete(leaveUrl(room.student.id)).expect(404);
+      // Called off on its first day, nothing is left of it.
+      await client.post(leaveUrl(room.student.id)).send(leave).expect(201);
+      await client.delete(leaveUrl(room.student.id)).expect(204);
+      expect(await dates(room.student.id)).toHaveLength(0);
+
+      const taken = [{ startsOn: new Date(day(-3)), endsOn: new Date(day(-1)) }];
+      const begunEarlier = async () => {
+        await client.post(leaveUrl(room.student.id)).send(leave).expect(201);
+        const { id } = await t.prisma.planPause.findFirstOrThrow({ where: { studentId: room.student.id, endsOn: new Date(day(9)) } });
+        await t.prisma.planPause.update({ where: { id }, data: { startsOn: new Date(day(-3)) } });
+        return id;
+      };
+      await begunEarlier();
+      await client.delete(leaveUrl(room.student.id)).expect(204);
+      expect(await dates(room.student.id)).toEqual(taken);
+      expect(await pauseOf(room.student)).toBeNull();
+
+      await t.prisma.planPause.deleteMany({ where: { studentId: room.student.id } });
+      await admin.delete(`/v1/admin/plan-pauses/${await begunEarlier()}`).expect(204);
+      expect(await dates(room.student.id)).toEqual(taken);
+    });
+  });
+
+  it('dates the last activity by what the student did, not by an absence recorded for her', async () => {
+    const room = await classroom();
+    const { id } = room.student;
+    const last = async () =>
+      ((await room.teacher.client.get('/v1/teacher/students').expect(200)).body as { items: { lastActivityAt: string | null }[] }).items[0].lastActivityAt;
+    const at = (daysAgo: number) => new Date(programDate().getTime() - daysAgo * 86_400_000 + 9 * 3_600_000);
+    const onDay = (daysAgo: number) => new Date(programDate().getTime() - daysAgo * 86_400_000);
+    await t.prisma.evaluation.create({ data: { studentId: id, title: 'غياب تلقائي', attendance: 'ABSENT', attendanceOn: onDay(1) } });
+    await t.prisma.evaluation.create({ data: { studentId: id, title: 'حضور', attendance: 'EXCUSED', attendanceOn: onDay(2) } });
+    expect(await last()).toBeNull();
+    // A past day marked present only now is still that day's.
+    await t.prisma.evaluation.create({ data: { studentId: id, title: 'حضور', attendance: 'PRESENT', attendanceOn: onDay(9) } });
+    expect(await last()).toBe(onDay(8).toISOString());
+    await t.prisma.dayCompletion.create({ data: { studentId: id, doneOn: onDay(6), kind: 'REVIEW', createdAt: at(6) } });
+    expect(await last()).toBe(at(6).toISOString());
+    const { id: planId } = await t.prisma.studentPlan.findUniqueOrThrow({ where: { studentId: id }, select: { id: true } });
+    await t.prisma.wirdLog.create({ data: { planId, unitIndex: 0, source: 'STUDENT', doneOn: onDay(5), createdAt: at(5) } });
+    expect(await last()).toBe(at(5).toISOString());
+    await recite(room);
+    expect(Date.now() - new Date((await last())!).getTime()).toBeLessThan(60_000);
+  });
+
   it('opens a student\'s file and record to the supervisor of the circle, and filters the gate report by period', async () => {
     const room = await classroom();
     await recite(room);

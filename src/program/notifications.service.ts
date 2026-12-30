@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
-import { minutesAfterDayStart, programDayStartMinutes, toProgramDay } from '../common/program-day.js';
+import { minutesAfterDayStart, programDate, programDayStartMinutes, toProgramDay } from '../common/program-day.js';
 import { attendanceWindow } from '../common/attendance-window.js';
 import { supervisedCircle } from '../common/supervision.js';
 import { forSection, hasAlternatives } from '../common/sections.js';
@@ -14,6 +14,7 @@ import { absenceLevel, DAY_MS, pauseOn } from './plan-engine.js';
 import { PushService } from './push.service.js';
 import { SettingsService } from './settings.service.js';
 import { pausesFor } from './plan-pause.js';
+import { leavesOf } from './student-leave.js';
 
 export type Audience =
   | { type: 'ALL' }
@@ -380,12 +381,15 @@ export class NotificationsService {
         },
       },
     });
+    // A pause of the program keeps its review days. A student on leave is away from them too.
+    const leaves = await leavesOf(this.prisma, plans.map(({ studentId }) => studentId), programDate(now));
     const due = new Map<string, string[]>();
     for (const plan of plans) {
       // The student is read after the plan, so an account deleted in between leaves its plan without one.
       if (!(plan.student as typeof plan.student | null)) continue;
       const clock = programClock(plan.student.timeZone, now);
       if (clock.minutes < minutesAfterDayStart(plan.student.reminderMinutes) || plan.template.wirdDays.includes(clock.weekday)) continue;
+      if (leaves.get(plan.studentId)?.status === 'running') continue;
       if (plan.student.dayCompletions.some(({ createdAt }) => createdAt >= clock.dayStart)) continue;
       due.set(clock.date, [...(due.get(clock.date) ?? []), plan.studentId]);
     }
@@ -434,8 +438,9 @@ export class NotificationsService {
           })
         ).map(({ studentId }) => studentId),
       );
+      const leaves = await leavesOf(this.prisma, [...studentsOf.values()].flat(), window.day);
       for (const [teacherId, studentIds] of studentsOf) {
-        const missing = studentIds.filter((id) => !marked.has(id)).length;
+        const missing = studentIds.filter((id) => !marked.has(id) && leaves.get(id)?.status !== 'running').length;
         if (missing === 0) continue;
         sent += await this.send([teacherId], {
           type: 'GENERAL',

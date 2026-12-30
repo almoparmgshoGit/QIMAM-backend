@@ -2,7 +2,8 @@ import type { PrismaService } from '../prisma/prisma.service.js';
 import { pauseOn, type PauseRange } from './plan-engine.js';
 
 // Days the plan stops, such as a stage exam week, set by the administration for the whole program, a track or a
-// circle. A student's plan stops on the pauses of the program, of her plan's track and of her current circle.
+// circle, or a leave given to one student. A student's plan stops on the pauses of the program, of her plan's track and
+// of her current circle, and on her own leaves.
 
 export interface StudentPause extends PauseRange {
   id: string;
@@ -20,8 +21,9 @@ export async function pausesFor(prisma: PrismaService, studentIds: string[]): Pr
   const trackIds = [...new Set(plans.map(({ templateId }) => templateId))];
   const circleIds = [...new Set(memberships.map(({ circleId }) => circleId))];
   const pauses = await prisma.planPause.findMany({
-    where: { OR: [{ trackId: null, circleId: null }, { trackId: { in: trackIds } }, { circleId: { in: circleIds } }] },
-    select: { id: true, trackId: true, circleId: true, startsOn: true, endsOn: true, reason: true },
+    // Without a student: a leave has no track or circle either, and must never stop anyone else.
+    where: { OR: [{ trackId: null, circleId: null, studentId: null }, { trackId: { in: trackIds } }, { circleId: { in: circleIds } }, { studentId: { in: studentIds } }] },
+    select: { id: true, trackId: true, circleId: true, studentId: true, startsOn: true, endsOn: true, reason: true },
     orderBy: { startsOn: 'asc' },
   });
   if (pauses.length === 0) return result;
@@ -38,7 +40,11 @@ export async function pausesFor(prisma: PrismaService, studentIds: string[]): Pr
     result.set(
       studentId,
       pauses
-        .filter((pause) => (!pause.trackId && !pause.circleId) || (pause.trackId && pause.trackId === track) || (pause.circleId && circles?.has(pause.circleId)))
+        .filter((pause) =>
+          pause.studentId
+            ? pause.studentId === studentId
+            : (!pause.trackId && !pause.circleId) || (pause.trackId && pause.trackId === track) || (pause.circleId && circles?.has(pause.circleId)),
+        )
         .map(({ id, startsOn, endsOn, reason }) => ({ id, startsOn, endsOn, reason })),
     );
   }
