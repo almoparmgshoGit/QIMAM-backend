@@ -60,6 +60,13 @@ const MINUTE_MS = 60 * 1000;
 const REMIND_MINUTES = 10;
 /** Once the test begins without her, she is called again each minute, this many times. */
 const MAX_CALLS = 3;
+/** The tester may also call her by hand, with this long between two calls. */
+const CALL_GAP_MS = 30 * 1000;
+const CALL_MESSAGE = {
+  type: 'GENERAL',
+  title: 'اختبار القبول بدأ وهو بانتظارك',
+  body: 'غرفة الاختبار مفتوحة الآن، {{ادخل|ادخلي}} من التطبيق.',
+} as const;
 
 /** «دقيقة», «دقيقتين», «10 دقائق», after «بعد». Only up to REMIND_MINUTES. */
 const minutesLabel = (minutes: number) => (minutes <= 1 ? 'دقيقة' : minutes === 2 ? 'دقيقتين' : `${minutes} دقائق`);
@@ -108,6 +115,8 @@ function formatTime(at: Date, timeZone: string | null): string {
 export class AdmissionService implements OnModuleInit {
   /** The rooms of tests just begun that the student has come into, so she isn't called again if she drops out of one. */
   private readonly entered = new Set<string>();
+  /** When the tester last called the student by hand, by test. */
+  private readonly calledAt = new Map<string, number>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -160,12 +169,7 @@ export class AdmissionService implements OnModuleInit {
       const room = admissionRoom(id);
       if (this.entered.has(room) || this.voice.present(room).has(studentId)) continue;
       const call = Math.floor((now.getTime() - startedAt!.getTime()) / MINUTE_MS);
-      sent += await this.notifications.send([studentId], {
-        type: 'GENERAL',
-        title: 'اختبار القبول بدأ وهو بانتظارك',
-        body: 'غرفة الاختبار مفتوحة الآن، {{ادخل|ادخلي}} من التطبيق.',
-        dedupeKey: `admission-call:${id}:${call}`,
-      });
+      sent += await this.notifications.send([studentId], { ...CALL_MESSAGE, dedupeKey: `admission-call:${id}:${call}` });
     }
     return sent;
   }
@@ -449,6 +453,7 @@ export class AdmissionService implements OnModuleInit {
     });
     return rows.map(({ student, ...row }) => ({
       ...toTest(row),
+      studentInRoom: this.inRoom(row, student.id),
       student: { id: student.id, name: student.fullName, phone: phoneOf(student), section: student.section },
     }));
   }
@@ -541,6 +546,26 @@ export class AdmissionService implements OnModuleInit {
   private closeRoom(testId: string): void {
     this.voice.endAdmissionRoom(testId);
     this.entered.delete(admissionRoom(testId));
+    this.calledAt.delete(testId);
+  }
+
+  /** The tester calls the student to a test that has begun, while she isn't in its room. Also after she dropped out of it. */
+  async call(staff: StaffActor, testId: string, now = Date.now()): Promise<void> {
+    const test = await this.prisma.admissionTest.findFirst({
+      where: { id: testId, teacherId: staff.id, status: 'IN_PROGRESS' },
+      select: { studentId: true },
+    });
+    if (!test) throw await this.stateError(staff, testId);
+    if (this.voice.present(admissionRoom(testId)).has(test.studentId)) throw new ApiError(409, 'student_in_room');
+    const waitMs = (this.calledAt.get(testId) ?? 0) + CALL_GAP_MS - now;
+    if (waitMs > 0) throw new ApiError(409, 'called_just_now', { retryAfterSeconds: Math.ceil(waitMs / 1000) });
+    this.calledAt.set(testId, now);
+    await this.notifications.send([test.studentId], { ...CALL_MESSAGE, dedupeKey: `admission-call-now:${testId}:${now}` });
+  }
+
+  /** Whether the student is in the room of a test that has begun, so her tester's list knows if she needs calling. */
+  private inRoom(test: { id: string; status: string }, studentId: string): boolean {
+    return test.status === 'IN_PROGRESS' && this.voice.present(admissionRoom(test.id)).has(studentId);
   }
 
   /** A decision ends whatever test was still open: one in the room is finished, one not yet held is cancelled. */
@@ -578,6 +603,7 @@ export class AdmissionService implements OnModuleInit {
     });
     return rows.map(({ student, endedAt, ...row }) => ({
       ...toTest(row),
+      studentInRoom: this.inRoom(row, student.id),
       endedAt,
       student: {
         id: student.id,

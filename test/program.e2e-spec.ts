@@ -1206,6 +1206,49 @@ describe('program', () => {
       expect(await notices(ended.id, 'admission-call')).toHaveLength(0);
     });
 
+    it('lets the tester call the student to a test that has begun, until she is in the room', async () => {
+      const { teacher } = await classroom();
+      const { teacher: other } = await classroom();
+      const voice = t.app.get(VoiceService);
+      const service = t.app.get(AdmissionService);
+      const student = await newStudent();
+      await t.prisma.user.update({ where: { id: student.id }, data: { admissionStatus: 'PENDING' } });
+      const { id: testId } = await t.prisma.admissionTest.create({ data: { studentId: student.id, teacherId: teacher.id, scheduledAt: new Date() } });
+      const path = `/v1/teacher/admission/tests/${testId}`;
+      const calls = () => t.prisma.notification.count({ where: { userId: student.id, dedupeKey: { startsWith: 'admission-call-now' } } });
+      const code = (body: unknown) => (body as { code: string }).code;
+      const inRoom = async () =>
+        ((await teacher.client.get('/v1/teacher/admission/tests').expect(200)).body as { id: string; studentInRoom: boolean }[]).find(({ id }) => id === testId)?.studentInRoom;
+
+      expect(code((await teacher.client.post(`${path}/call`).expect(409)).body)).toBe('invalid_test_state');
+      await teacher.client.post(`${path}/start`).expect(204);
+      await other.client.post(`${path}/call`).expect(404);
+      expect(await calls()).toBe(0);
+
+      await teacher.client.post(`${path}/call`).expect(204);
+      expect(await calls()).toBe(1);
+      expect(code((await teacher.client.post(`${path}/call`).expect(409)).body)).toBe('called_just_now');
+      expect(await calls()).toBe(1);
+
+      const actor = { id: teacher.id, role: 'TEACHER' } as Parameters<AdmissionService['call']>[0];
+      const later = Date.now() + 31_000;
+      await service.call(actor, testId, later);
+      expect(await calls()).toBe(2);
+
+      // In the room she isn't called. Once she drops out of it she can be.
+      expect(await inRoom()).toBe(false);
+      const member = { roomId: `admission:${testId}`, role: 'STUDENT' as const, studentId: student.id, peer: { send: () => undefined, close: () => undefined } };
+      voice.join(member);
+      expect(await inRoom()).toBe(true);
+      await expect(service.call(actor, testId, later + 31_000)).rejects.toMatchObject({ response: { code: 'student_in_room' } });
+      voice.leave(member);
+      await service.call(actor, testId, later + 31_000);
+      expect(await calls()).toBe(3);
+
+      await teacher.client.post(`${path}/end`).expect(204);
+      expect(code((await teacher.client.post(`${path}/call`).expect(409)).body)).toBe('invalid_test_state');
+    });
+
     it('chooses the track after the admission test: by the tester, or by the student once accepted', async () => {
       await setAdmission(true);
       try {
@@ -1344,6 +1387,9 @@ describe('program', () => {
         expect(((await supervisorA.post(`/v1/admissions/${student.id}/session`).expect(200)).body as { id: string }).id).toBe(testId);
         // Someone else can't take over a session in progress.
         await admin.post(`/v1/admissions/${student.id}/session`).expect(409);
+        // Whoever holds the session calls the student to it, and nobody else.
+        await supervisorA.post(`/v1/admissions/tests/${testId}/call`).expect(204);
+        await admin.post(`/v1/admissions/tests/${testId}/call`).expect(404);
 
         await supervisorA.post(`/v1/admissions/tests/${testId}/end`).expect(204);
         await t.http().post(`/v1/me/admission/tests/${testId}/voice-ticket`).set(bearer(student.accessToken)).expect(409);

@@ -117,6 +117,13 @@ export class AdmissionsController {
     return this.admissions.hostVoiceTicket(staff, id);
   }
 
+  /** Calls the student again to a test that has begun without her. */
+  @Post('tests/:id/call')
+  @HttpCode(204)
+  async call(@CurrentStaff() staff: StaffActor, @Param('id', { schema: idSchema }) id: string) {
+    await this.admissions.call(staff, id);
+  }
+
   @Post('tests/:id/end')
   @HttpCode(204)
   async end(@CurrentStaff() staff: StaffActor, @Param('id', { schema: idSchema }) id: string) {
@@ -170,6 +177,13 @@ export class TeacherAdmissionController {
   @HttpCode(200)
   voiceTicket(@CurrentStaff() staff: StaffActor, @Param('id', { schema: idSchema }) id: string) {
     return this.admissions.voiceTicketForTeacher(staff, id);
+  }
+
+  /** Calls the student again to a test that has begun without her. */
+  @Post('tests/:id/call')
+  @HttpCode(204)
+  async call(@CurrentStaff() staff: StaffActor, @Param('id', { schema: idSchema }) id: string) {
+    await this.admissions.call(staff, id);
   }
 
   @Post('tests/:id/end')
