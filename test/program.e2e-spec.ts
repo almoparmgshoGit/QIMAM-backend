@@ -4,6 +4,7 @@ import request from 'supertest';
 import { randomId } from '../src/common/ids.js';
 import { SURAHS } from '../src/common/surahs.js';
 import { NotificationsService } from '../src/program/notifications.service.js';
+import { programDate } from '../src/common/program-day.js';
 import { createTestApp, keepStaffSignedIn, newPhone, nextWirdDay, register, type TestApp, finishWirdSteps, trackIdOf } from './helpers.js';
 
 const ORIGIN = 'http://localhost:3000';
@@ -161,6 +162,46 @@ describe('program', () => {
       expect(await done()).toBe(0);
       await record({});
       expect(await done()).toBeGreaterThan(0);
+    });
+
+    it('keeps today\'s portion on show once her teacher has heard it, and opens the next one tomorrow', async () => {
+      const { teacher, student } = await classroom();
+      await onShortPlan(student.id, [108, 112, 113], 'PAUSED');
+      type Plan = { wirdDoneToday: boolean; next: { surah: number }; steps: { done: boolean }[]; todayPortions: { total: number; done: number } };
+      const plan = async () => ((await t.http().get('/v1/me/dashboard').set(bearer(student.accessToken)).expect(200)).body as { plan: Plan }).plan;
+      const hear = (surah: number, toAyah: number) =>
+        teacher.client.post('/v1/teacher/recitations').send({ studentId: student.id, surah, fromAyah: 1, toAyah, ...MASTERED }).expect(201);
+
+      await hear(108, 3);
+      const heard = await plan();
+      expect(heard).toMatchObject({ wirdDoneToday: true, next: { surah: 108 }, todayPortions: { total: 1, done: 1 } });
+      expect(heard.steps.every(({ done }) => done)).toBe(true);
+      expect((await completeNow(student.accessToken).expect(409)).body).toMatchObject({ code: 'wird_done_today' });
+
+      // The day after, the next portion opens.
+      await t.prisma.studentPlan.update({ where: { studentId: student.id }, data: { startOn: dateOnly(-1) } });
+      await t.prisma.wirdLog.updateMany({ where: { plan: { studentId: student.id } }, data: { doneOn: dateOnly(-1) } });
+      expect(await plan()).toMatchObject({ wirdDoneToday: false, next: { surah: 112 } });
+
+      // A portion left from yesterday and heard only today leaves today's own still to do.
+      await t.prisma.studentPlan.update({ where: { studentId: student.id }, data: { startOn: dateOnly(-2) } });
+      await hear(112, 4);
+      expect(await plan()).toMatchObject({ wirdDoneToday: false, next: { surah: 113 }, todayPortions: { total: 2, done: 1 } });
+    });
+
+    it('opens a wird chosen for today at once after her teacher has heard one, even on a day off the wird', async () => {
+      const { teacher, student } = await classroom();
+      const templateId = await onShortPlan(student.id, [108, 112, 113], 'PAUSED');
+      const plan = async () => ((await t.http().get('/v1/me/dashboard').set(bearer(student.accessToken)).expect(200)).body as { plan: { wirdDoneToday: boolean; next: { surah: number } } }).plan;
+      const change = (surah: number) => teacher.client.post(`/v1/teacher/students/${student.id}/plan-position/wird`).send({ kind: 'MEMORIZE', surah, fromAyah: 1, startsOn: 'today' }).expect(201);
+      for (const wirdDays of [[0, 1, 2, 3, 4, 5, 6], [0, 1, 2, 3, 4, 5, 6].filter((weekday) => weekday !== programDate().getUTCDay())]) {
+        await t.prisma.trackTemplate.update({ where: { id: templateId }, data: { wirdDays } });
+        await change(108);
+        await teacher.client.post('/v1/teacher/recitations').send({ studentId: student.id, surah: 108, fromAyah: 1, toAyah: 3, ...MASTERED }).expect(201);
+        expect(await plan()).toMatchObject({ wirdDoneToday: true, next: { surah: 108 } });
+        await change(113);
+        expect(await plan()).toMatchObject({ wirdDoneToday: false, next: { surah: 113 } });
+      }
     });
 
     it('measures how far behind a student is and shows it to the teacher and supervisor', async () => {

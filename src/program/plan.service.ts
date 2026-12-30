@@ -392,10 +392,12 @@ export class PlanService {
   }
 
   /**
-   * The unit the student finished herself today once today's wird is done, or null while it isn't. The wird is
+   * The unit finished today once today's wird is done, or null while it isn't. The wird is
    * daily, and a missed wird day carries over: today's wird is every portion due up to today, so the day is done
    * only once she has caught up. With nothing owed she may still do one portion ahead, and the next opens tomorrow.
-   * A teacher's recitation or an approved skip doesn't use up her day, though it does count toward what is owed.
+   * A portion her teacher heard and marked mastered is the day's wird as much as one she finished herself: it stays
+   * on show as done, and the next doesn't take its place. An approved skip doesn't use up her day, though it does
+   * count toward what is owed.
    */
   async ownWirdToday(planId: string): Promise<number | null> {
     return (await this.todayWird(planId)).doneUnit;
@@ -415,7 +417,7 @@ export class PlanService {
   }
 
   /**
-   * Today's wird: how many portions it holds, how many are done, and the last one she finished once it is done.
+   * Today's wird: how many portions it holds, how many are done, and the last one finished once it is done.
    * `hold` is the surah whose consolidation keeps the next one closed today: once she finishes a surah nothing new
    * opens, even with portions still owed, until its consolidation days are over.
    */
@@ -429,12 +431,12 @@ export class PlanService {
       this.prisma.wirdLog.findMany({ where: { planId, doneOn: today }, orderBy: { unitIndex: 'desc' }, select: { unitIndex: true, source: true } }),
     ]);
     const resolved = plan && (await this.rulesAndHold(plan, plan.template, today));
-    const own = logs.find(({ source }) => source === 'STUDENT');
-    if (!plan || !resolved) return { doneUnit: own?.unitIndex ?? null, total: logs.length, done: logs.length, hold: null };
+    const worked = logs.find(({ source }) => source !== 'SKIP');
+    if (!plan || !resolved) return { doneUnit: worked?.unitIndex ?? null, total: logs.length, done: logs.length, hold: null };
     const { rules, hold } = resolved;
     // A paused day has no wird: nothing new opens, and nothing carried over is owed until the pause ends.
-    if (pauseOn(rules.pauses, today)) return { doneUnit: own?.unitIndex ?? null, total: logs.length, done: logs.length, hold: null, paused: true };
-    if (hold) return { doneUnit: own?.unitIndex ?? null, total: logs.length, done: logs.length, hold };
+    if (pauseOn(rules.pauses, today)) return { doneUnit: worked?.unitIndex ?? null, total: logs.length, done: logs.length, hold: null, paused: true };
+    if (hold) return { doneUnit: worked?.unitIndex ?? null, total: logs.length, done: logs.length, hold };
 
     const gate = await this.prisma.surahGate.findFirst({ where: { studentId: plan.studentId, status: 'PENDING' }, select: { openedOn: true } });
     const units = this.unitsOf(rules, plan);
@@ -445,10 +447,12 @@ export class PlanService {
       today,
     );
     const owed = Math.max(0, due - plan.completedUnits);
-    const finished = plan.status === 'COMPLETED' || (own !== undefined && owed === 0);
+    // A wird chosen anew for today is still to do, whatever was finished today before the place it was set at.
+    const settled = worked !== undefined && (worked.unitIndex >= plan.baseUnits || plan.startOn > today);
+    const finished = plan.status === 'COMPLETED' || (settled && owed === 0);
     // Nothing owed and nothing done yet still leaves one portion to do today.
     const remaining = finished ? 0 : Math.max(1, owed);
-    return { doneUnit: finished ? (own?.unitIndex ?? null) : null, total: logs.length + remaining, done: logs.length, hold: null };
+    return { doneUnit: finished ? (worked?.unitIndex ?? null) : null, total: logs.length + remaining, done: logs.length, hold: null };
   }
 
   /**
