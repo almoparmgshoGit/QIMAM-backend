@@ -454,6 +454,52 @@ describe('teacher and supervisor against the functional map', () => {
     await t.prisma.planPause.deleteMany({ where: { circleId: { in: [room.circleId, other.circleId] } } });
   });
 
+  it('leaves some circles out of a pause of their track, from its start or with it under way', async () => {
+    const [stopped, goesOn, later] = [await classroom(), await classroom(), await classroom()];
+    const DAY = 86_400_000;
+    const at = (offset: number) => new Date(programDate().getTime() + offset * DAY);
+    const iso = (offset: number) => at(offset).toISOString().slice(0, 10);
+    const { trackTemplateId: trackId } = await t.prisma.circle.findUniqueOrThrow({ where: { id: later.circleId }, select: { trackTemplateId: true } });
+    const rangesOf = async (studentId: string) => ((await pausesFor(t.prisma, [studentId])).get(studentId) ?? []).map(({ startsOn, endsOn }) => ({ startsOn, endsOn }));
+    const wirdPaused = async (student: { accessToken: string }) =>
+      ((await t.http().get('/v1/me/dashboard').set(bearer(student.accessToken)).expect(200)).body as { plan: { pause: unknown } }).plan.pause !== null;
+    const told = (userId: string, key: string) => t.prisma.notification.count({ where: { userId, dedupeKey: { startsWith: key } } });
+    const body = { startsOn: iso(-2), endsOn: iso(4), reason: 'اختبار' };
+
+    await admin.post('/v1/admin/plan-pauses').send({ ...body, scope: 'CIRCLE', circleIds: [stopped.circleId], exceptCircleIds: [goesOn.circleId] }).expect(400);
+    await admin.post('/v1/admin/plan-pauses').send({ ...body, scope: 'TRACK', trackId, exceptCircleIds: [randomId()] }).expect(404);
+    const { id } = (await admin.post('/v1/admin/plan-pauses').send({ ...body, scope: 'TRACK', trackId, exceptCircleIds: [goesOn.circleId] }).expect(201)).body as { id: string };
+    try {
+      const whole = { startsOn: at(-2), endsOn: at(4) };
+      expect(await rangesOf(stopped.student.id)).toEqual([whole]);
+      expect(await rangesOf(goesOn.student.id)).toEqual([]);
+      expect([await wirdPaused(stopped.student), await wirdPaused(goesOn.student)]).toEqual([true, false]);
+      expect([await told(stopped.student.id, `plan-pause:${id}`), await told(goesOn.student.id, `plan-pause:${id}`)]).toEqual([1, 0]);
+
+      // With the pause under way, a circle goes on from today, and the days it stopped stay a pause.
+      const set = (circleIds: string[]) => admin.put(`/v1/admin/plan-pauses/${id}/exceptions`).send({ circleIds });
+      expect((await set([goesOn.circleId, later.circleId]).expect(200)).body).toEqual({ notified: 1 });
+      expect(await rangesOf(later.student.id)).toEqual([{ startsOn: at(-2), endsOn: at(-1) }]);
+      expect(await rangesOf(goesOn.student.id)).toEqual([]);
+      expect(await wirdPaused(later.student)).toBe(false);
+      expect([await told(later.student.id, 'plan-pause-except'), await told(goesOn.student.id, 'plan-pause-except')]).toEqual([1, 0]);
+      const listed = (await admin.get('/v1/admin/plan-pauses').expect(200)).body as { id: string; exceptions: { id: string; from: string }[] }[];
+      const shown = listed.find((row) => row.id === id)!.exceptions;
+      expect(new Map(shown.map((row) => [row.id, row.from]))).toEqual(new Map([[goesOn.circleId, iso(-2)], [later.circleId, iso(0)]]));
+
+      // Taken off, it stops with the rest again.
+      expect((await set([goesOn.circleId]).expect(200)).body).toEqual({ notified: 0 });
+      expect(await rangesOf(later.student.id)).toEqual([whole]);
+
+      // Ending the pause tells only whoever it stopped.
+      await admin.post(`/v1/admin/plan-pauses/${id}/end`).expect(200);
+      expect([await told(stopped.student.id, 'plan-pause-end'), await told(goesOn.student.id, 'plan-pause-end')]).toEqual([1, 0]);
+      expect((await set([]).expect(409)).body).toMatchObject({ code: 'pause_not_running' });
+    } finally {
+      await t.prisma.planPause.deleteMany({ where: { id } });
+    }
+  });
+
   it('dates the last activity by what the student did, not by an absence recorded for her', async () => {
     const room = await classroom();
     const { id } = room.student;

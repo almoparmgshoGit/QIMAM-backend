@@ -3,7 +3,9 @@ import { pauseOn, type PauseRange } from './plan-engine.js';
 
 // Days the plan stops, such as a stage exam week, set by the administration for the whole program, a track or a
 // circle, or a leave given to one student. A student's plan stops on the pauses of the program, of her plan's track and
-// of her current circle, and on her own leaves.
+// of her current circle, and on her own leaves. A pause of the program or of a track may leave out some circles.
+
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 export interface StudentPause extends PauseRange {
   id: string;
@@ -23,7 +25,7 @@ export async function pausesFor(prisma: PrismaService, studentIds: string[]): Pr
   const pauses = await prisma.planPause.findMany({
     // Without a student: a leave has no track or circle either, and must never stop anyone else.
     where: { OR: [{ trackId: null, circleId: null, studentId: null }, { trackId: { in: trackIds } }, { circleId: { in: circleIds } }, { studentId: { in: studentIds } }] },
-    select: { id: true, trackId: true, circleId: true, studentId: true, startsOn: true, endsOn: true, reason: true },
+    select: { id: true, trackId: true, circleId: true, studentId: true, startsOn: true, endsOn: true, reason: true, exceptions: { select: { circleId: true, fromDay: true } } },
     orderBy: { startsOn: 'asc' },
   });
   if (pauses.length === 0) return result;
@@ -45,7 +47,12 @@ export async function pausesFor(prisma: PrismaService, studentIds: string[]): Pr
             ? pause.studentId === studentId
             : (!pause.trackId && !pause.circleId) || (pause.trackId && pause.trackId === track) || (pause.circleId && circles?.has(pause.circleId)),
         )
-        .map(({ id, startsOn, endsOn, reason }) => ({ id, startsOn, endsOn, reason })),
+        .flatMap(({ id, startsOn, endsOn, reason, exceptions }) => {
+          // Where her circle is left out, the pause ends for her the day before that began, or never begins.
+          const excepted = exceptions.find(({ circleId }) => circles?.has(circleId));
+          const lastDay = excepted && excepted.fromDay <= endsOn ? new Date(excepted.fromDay.getTime() - DAY_MS) : endsOn;
+          return lastDay < startsOn ? [] : [{ id, startsOn, endsOn: lastDay, reason }];
+        }),
     );
   }
   return result;

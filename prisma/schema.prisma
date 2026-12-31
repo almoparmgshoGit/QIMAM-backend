@@ -724,6 +724,7 @@ model Circle {
   recordings           RecitationRecording[]
   weekPlans            WeekPlanImage[]
   gateExceptions       GateException[]
+  pauseExceptions      PlanPauseException[]
   planPauses           PlanPause[]
   correctionTurns      CorrectionTurn[]
   correctionCircles    CorrectionCircle[]
@@ -2174,9 +2175,27 @@ model PlanPause {
   student   User?          @relation("StudentLeave", fields: [studentId], references: [id], onDelete: Cascade)
   createdBy User?          @relation("PlanPauseCreator", fields: [createdById], references: [id], onDelete: SetNull)
 
+  exceptions PlanPauseException[]
+
   @@index([endsOn])
   @@index([studentId])
   @@map("plan_pauses")
+}
+
+/// A circle that goes on with its plan during a pause of the program or of its track.
+model PlanPauseException {
+  pauseId  String   @map("pause_id") @db.VarChar(32)
+  circleId String   @map("circle_id") @db.VarChar(32)
+  /// The first day its plan goes on: the pause's own first day, or later when it was excepted with the pause under way.
+  /// The days before it stay a pause.
+  fromDay  DateTime @map("from_day") @db.Date
+
+  pause  PlanPause @relation(fields: [pauseId], references: [id], onDelete: Cascade)
+  circle Circle    @relation(fields: [circleId], references: [id], onDelete: Cascade)
+
+  @@id([pauseId, circleId])
+  @@index([circleId])
+  @@map("plan_pause_exceptions")
 }
 
 /// A student's conversation with her circle's teacher inside the app. One per student and teacher, so it stays
