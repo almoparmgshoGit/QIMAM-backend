@@ -160,6 +160,12 @@ export class TeacherAdmissionController {
     return this.admissions.teacherTests(staff);
   }
 
+  /** The decided results of the tests she gave, with their scores. */
+  @Get('results')
+  results(@CurrentStaff() staff: StaffActor) {
+    return this.admissions.teacherResults(staff);
+  }
+
   /** Tracks the teacher may put a student on when accepting her. */
   @Get('tracks')
   tracks() {

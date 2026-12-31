@@ -1428,6 +1428,21 @@ describe('program', () => {
         expect((await t.prisma.admissionTest.findUniqueOrThrow({ where: { id: testId } })).status).toBe('COMPLETED');
         await t.http().post(`/v1/me/admission/tests/${testId}/voice-ticket`).set(bearer(student.accessToken)).expect(409);
 
+        // The result stays in sight: with the accepted for whoever runs admission, and with the teacher who tested her.
+        type Accepted = { id: string; score: number | null; tester: string | null; tested: boolean; circle: string | null; canOpen: boolean };
+        const acceptedFor = async (client: Agent) =>
+          ((await client.get('/v1/admissions').expect(200)).body as { accepted: Accepted[]; applicants: { id: string }[] }).accepted.find(({ id }) => id === student.id);
+        expect(await acceptedFor(admin)).toMatchObject({ score: 9, tested: true, circle: null, canOpen: true });
+        expect(await acceptedFor(supervisorA)).toMatchObject({ score: 9, canOpen: false });
+        const results = async (client: Agent) => (await client.get('/v1/teacher/admission/results').expect(200)).body as { id: string; accepted: boolean; score: number }[];
+        expect(await results(teacher.client)).toMatchObject([{ id: student.id, accepted: true, score: 9 }]);
+        expect(await results(outsider.client)).toEqual([]);
+        // Her file opens for the supervisor of her circle, and no other.
+        const { id: circleId } = (await supervisorA.post('/v1/supervisor/circles').send({ name: 'حلقة القبول', teacherId: teacher.id, trackId: await trackIdOf(t) }).expect(201)).body as { id: string };
+        await supervisorA.post(`/v1/supervisor/circles/${circleId}/students`).send({ studentId: student.id }).expect(204);
+        expect(await acceptedFor(supervisorA)).toMatchObject({ circle: 'حلقة القبول', canOpen: true });
+        expect(await acceptedFor(supervisorB)).toMatchObject({ canOpen: false });
+
         // A supervisor's decision cancels a test not yet held, and frees nothing it didn't book.
         await supervisorA.post(`/v1/admissions/${other.id}/decision`).send({ accepted: false, score: null, note: null }).expect(204);
         const closed = await t.prisma.admissionTest.findFirstOrThrow({ where: { studentId: other.id } });

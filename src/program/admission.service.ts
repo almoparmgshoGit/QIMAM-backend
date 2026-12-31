@@ -8,6 +8,7 @@ import { assertTrackFitsSection, trackFitsSection } from '../common/sections.js'
 import { isUniqueViolation } from '../common/staff-api.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import { AuditService } from '../prisma/audit.service.js';
+import { CIRCLE_SUPERVISOR_SELECT } from '../common/supervision.js';
 import { PHONE_SELECT, phoneOf } from '../common/student-phone.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { admissionRoom, VoiceService } from '../voice/voice.service.js';
@@ -71,6 +72,9 @@ const CALL_MESSAGE = {
 
 /** «دقيقة», «دقيقتين», «10 دقائق», after «بعد». Only up to REMIND_MINUTES. */
 const minutesLabel = (minutes: number) => (minutes <= 1 ? 'دقيقة' : minutes === 2 ? 'دقيقتين' : `${minutes} دقائق`);
+
+/** The last test held comes first: the one a result is for. */
+const LATEST_TEST = [{ endedAt: { sort: 'desc', nulls: 'last' } }, { createdAt: 'desc' }] satisfies Prisma.AdmissionTestOrderByWithRelationInput[];
 
 const notFound = () => new ApiError(404, 'not_found');
 
@@ -181,11 +185,15 @@ export class AdmissionService implements OnModuleInit {
 
   // ---------- Supervisor and administration ----------
 
-  /** Waiting students first. The phone number is here because whoever runs the test must reach them. */
+  /**
+   * Waiting students first, and apart from them those accepted, with their result. The phone number is here because
+   * whoever runs the test must reach them.
+   */
   async list(staff: StaffActor) {
-    const [circleTimeOf, { scheduling }, rows] = await Promise.all([
+    const [circleTimeOf, { scheduling }, accepted, rows] = await Promise.all([
       this.settings.circleTimesById(),
       this.settings.get('admission'),
+      this.accepted(staff),
       this.prisma.user.findMany({
         // The waitlist shows to the administration only: it holds back students the program has no room for yet.
         where: { role: 'STUDENT', status: 'ACTIVE', admissionStatus: { in: actionable(staff) } },
@@ -227,7 +235,47 @@ export class AdmissionService implements OnModuleInit {
         decidedAt: row.admissionDecidedAt,
         ...testsOf(row.admissionTests),
       })),
+      accepted,
     };
+  }
+
+  /** The students accepted, latest first, with the score and who tested them. */
+  private async accepted(staff: StaffActor) {
+    const rows = await this.prisma.user.findMany({
+      where: { role: 'STUDENT', status: 'ACTIVE', admissionStatus: 'ACCEPTED', admissionDecidedAt: { not: null } },
+      orderBy: { admissionDecidedAt: 'desc' },
+      take: 1000,
+      select: {
+        id: true,
+        fullName: true,
+        ...PHONE_SELECT,
+        section: true,
+        admissionScore: true,
+        admissionNote: true,
+        admissionDecidedAt: true,
+        trackTemplate: { select: { name: true } },
+        admissionTests: { where: { status: 'COMPLETED' }, orderBy: LATEST_TEST, take: 1, select: { teacher: { select: { fullName: true } } } },
+        memberships: { where: { leftAt: null }, take: 1, select: { circle: { select: { name: true, ...CIRCLE_SUPERVISOR_SELECT } } } },
+      },
+    });
+    return rows.map((row) => {
+      const circle = row.memberships[0]?.circle;
+      return {
+        id: row.id,
+        name: row.fullName,
+        phone: phoneOf(row),
+        section: row.section,
+        track: row.trackTemplate?.name ?? null,
+        score: row.admissionScore === null ? null : Number(row.admissionScore),
+        note: row.admissionNote,
+        decidedAt: row.admissionDecidedAt,
+        tested: row.admissionTests.length > 0,
+        tester: row.admissionTests[0]?.teacher?.fullName ?? null,
+        circle: circle?.name ?? null,
+        /** A supervisor opens the files of her own circles only, and an employee needs the permission for students. */
+        canOpen: staff.role === 'ADMIN' || (staff.role === 'EMPLOYEE' ? staff.permissions.includes('students.manage') : circle?.teacher?.supervisorId === staff.id),
+      };
+    });
   }
 
   /**
@@ -620,6 +668,43 @@ export class AdmissionService implements OnModuleInit {
         track: student.trackTemplate?.name ?? null,
       },
     }));
+  }
+
+  /** The results of the tests this teacher gave, latest first. One tested again since by someone else is not hers. */
+  async teacherResults(teacher: StaffActor) {
+    const rows = await this.prisma.user.findMany({
+      where: {
+        role: 'STUDENT',
+        admissionStatus: { in: ['ACCEPTED', 'REJECTED'] },
+        admissionDecidedAt: { not: null },
+        admissionTests: { some: { teacherId: teacher.id, status: 'COMPLETED' } },
+      },
+      orderBy: { admissionDecidedAt: 'desc' },
+      take: 500,
+      select: {
+        id: true,
+        fullName: true,
+        section: true,
+        admissionStatus: true,
+        admissionScore: true,
+        admissionNote: true,
+        admissionDecidedAt: true,
+        trackTemplate: { select: { name: true } },
+        admissionTests: { where: { status: 'COMPLETED' }, orderBy: LATEST_TEST, take: 1, select: { teacherId: true } },
+      },
+    });
+    return rows
+      .filter(({ admissionTests }) => admissionTests[0]?.teacherId === teacher.id)
+      .map((row) => ({
+        id: row.id,
+        name: row.fullName,
+        section: row.section,
+        track: row.trackTemplate?.name ?? null,
+        accepted: row.admissionStatus === 'ACCEPTED',
+        score: row.admissionScore === null ? null : Number(row.admissionScore),
+        note: row.admissionNote,
+        decidedAt: row.admissionDecidedAt,
+      }));
   }
 
   async start(teacher: StaffActor, testId: string) {
