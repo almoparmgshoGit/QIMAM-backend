@@ -140,6 +140,30 @@ describe('program', () => {
       expect((await program(accessToken)).summary.nextLabel).toContain('الفاتحة');
     });
 
+    it('releases a plan waiting for its day when the date is cleared, even with work recorded on it', async () => {
+      const { circleId, student } = await classroom();
+      const later = new Date(programDate().getTime() + 10 * 86_400_000);
+      const startsOn = later.toISOString().slice(0, 10);
+      const plan = () => t.prisma.studentPlan.findUniqueOrThrow({ where: { studentId: student.id }, select: { id: true, startOn: true, completedUnits: true } });
+      const setCircle = (value: string | null) => admin.post(`/v1/admin/circles/${circleId}/plan-start`).send({ startsOn: value });
+      const setHers = (value: string | null) => admin.post(`/v1/admin/students/${student.id}/plan-start`).send({ startsOn: value });
+
+      await setCircle(startsOn);
+      expect((await plan()).startOn).toEqual(later);
+      const { id } = await plan();
+      await t.prisma.studentPlan.update({ where: { id }, data: { completedUnits: 1 } });
+      await t.prisma.wirdLog.create({ data: { planId: id, unitIndex: 0, source: 'STUDENT', doneOn: programDate() } });
+
+      await setCircle(null);
+      expect(await plan()).toMatchObject({ startOn: programDate(), completedUnits: 1 });
+
+      // From her own file too, while the plan waits. Once it runs with work on it, its start holds.
+      await t.prisma.studentPlan.update({ where: { id }, data: { startOn: later } });
+      expect((await setHers(null)).status).toBeLessThan(300);
+      expect(await plan()).toMatchObject({ startOn: programDate(), completedUnits: 1 });
+      await setHers(startsOn).expect(409);
+    });
+
     it('advances one unit at a time, and a double tap counts once', async () => {
       const { student } = await classroom();
       const before = (await program(student.accessToken)).summary.nextLabel;

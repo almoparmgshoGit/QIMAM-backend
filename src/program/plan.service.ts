@@ -196,7 +196,7 @@ export class PlanService {
 
   /**
    * Sets the day the student's plan begins, or clears it with null to follow her circle's or track's date, or to begin
-   * today without one. A plan she has already worked on keeps its start, so the date can't undo her progress. Without
+   * today without one. A plan already running that she has worked on keeps its start. Without
    * a plan yet, the date waits for the plan to start.
    */
   async setStartDate(studentId: string, startsOn: Date | null): Promise<{ startOn: Date | null }> {
@@ -206,11 +206,12 @@ export class PlanService {
     const target = startsOn ?? (dates ? groupStartOf(dates) : null);
     const plan = await this.prisma.studentPlan.findUnique({
       where: { studentId },
-      select: { id: true, completedUnits: true, template: { select: { kind: true, durationMonths: true } }, _count: { select: { logs: true, progress: true } } },
+      select: { id: true, startOn: true, completedUnits: true, template: { select: { kind: true, durationMonths: true } }, _count: { select: { logs: true, progress: true } } },
     });
     // Begun means a portion she or her teacher recorded, or a step ticked. A starting point the administration set
-    // isn't work of hers, so it moves with the new date.
-    if (plan && (plan._count.logs > 0 || plan._count.progress > 0)) {
+    // isn't work of hers, so it moves with the new date. A plan still waiting for its day moves in any case: work
+    // recorded on it before that day must not hold it to a date since cleared. Its progress stays as it is.
+    if (plan && plan.startOn <= today && (plan._count.logs > 0 || plan._count.progress > 0)) {
       throw new ApiError(409, 'plan_started');
     }
     const startOn = laterOf(today, target);
@@ -228,7 +229,7 @@ export class PlanService {
 
   /**
    * Moves each plan not yet worked on to the day now set for it, after its track's or circle's date changed or the
-   * student joined another circle. A plan already worked on keeps its start, and so does one that began on its own
+   * student joined another circle. A running plan already worked on keeps its start, and so does one that began on its own
    * day with no date set now: a student who hasn't done her wird stays as late as she is. Returns how many moved and
    * how many were left because they had begun.
    */
@@ -259,7 +260,8 @@ export class PlanService {
       if (startOn.getTime() === plan.startOn.getTime()) continue;
       // Nothing waits any more, and the plan has already begun on its own day.
       if (startOn.getTime() === today.getTime() && plan.startOn <= today) continue;
-      if (plan._count.logs > 0 || plan._count.progress > 0) {
+      // Work recorded on a plan still waiting for its day doesn't hold it to that day.
+      if (plan.startOn <= today && (plan._count.logs > 0 || plan._count.progress > 0)) {
         begun += 1;
         continue;
       }
