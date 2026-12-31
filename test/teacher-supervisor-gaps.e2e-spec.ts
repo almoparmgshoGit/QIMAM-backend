@@ -1,6 +1,7 @@
 import argon2 from 'argon2';
 import request from 'supertest';
 import { randomId } from '../src/common/ids.js';
+import { hijriDay } from '../src/common/hijri.js';
 import { programDate } from '../src/common/program-day.js';
 import { currentPause, pausesFor } from '../src/program/plan-pause.js';
 import { PlanService } from '../src/program/plan.service.js';
@@ -495,6 +496,48 @@ describe('teacher and supervisor against the functional map', () => {
       await admin.post(`/v1/admin/plan-pauses/${id}/end`).expect(200);
       expect([await told(stopped.student.id, 'plan-pause-end'), await told(goesOn.student.id, 'plan-pause-end')]).toEqual([1, 0]);
       expect((await set([]).expect(409)).body).toMatchObject({ code: 'pause_not_running' });
+    } finally {
+      await t.prisma.planPause.deleteMany({ where: { id } });
+    }
+  });
+
+  it('gives each circle left out of a pause its own day to go on from', async () => {
+    const [stopped, now, dated] = [await classroom(), await classroom(), await classroom()];
+    const at = (offset: number) => new Date(programDate().getTime() + offset * 86_400_000);
+    const iso = (offset: number) => at(offset).toISOString().slice(0, 10);
+    const { trackTemplateId: trackId } = await t.prisma.circle.findUniqueOrThrow({ where: { id: now.circleId }, select: { trackTemplateId: true } });
+    const rangesOf = async (studentId: string) => ((await pausesFor(t.prisma, [studentId])).get(studentId) ?? []).map(({ startsOn, endsOn }) => ({ startsOn, endsOn }));
+    const notice = (userId: string, id: string) => t.prisma.notification.findFirst({ where: { userId, dedupeKey: { startsWith: `plan-pause:${id}` } }, select: { body: true } });
+    const create = (startsOn: string, endsOn: string, exceptFromDays: Record<string, string>) =>
+      admin.post('/v1/admin/plan-pauses').send({ scope: 'TRACK', trackId, startsOn, endsOn, reason: 'اختبار', exceptCircleIds: [now.circleId, dated.circleId], exceptFromDays });
+
+    expect((await create(iso(-2), iso(6), { [dated.circleId]: iso(7) }).expect(400)).body).toMatchObject({ code: 'exception_day_outside_pause' });
+    const { id } = (await create(iso(-2), iso(6), { [dated.circleId]: iso(3) }).expect(201)).body as { id: string };
+    try {
+      expect(await rangesOf(stopped.student.id)).toEqual([{ startsOn: at(-2), endsOn: at(6) }]);
+      expect(await rangesOf(now.student.id)).toEqual([]);
+      expect(await rangesOf(dated.student.id)).toEqual([{ startsOn: at(-2), endsOn: at(2) }]);
+      // Each is told the last day of her own pause.
+      expect(await notice(now.student.id, id)).toBeNull();
+      const [whole, short] = [await notice(stopped.student.id, id), await notice(dated.student.id, id)];
+      expect(whole!.body).toContain(hijriDay(at(6)));
+      expect(short!.body).toContain(hijriDay(at(2)));
+
+      const set = (circleIds: string[], fromDays?: Record<string, string>) => admin.put(`/v1/admin/plan-pauses/${id}/exceptions`).send({ circleIds, fromDays });
+      const both = [now.circleId, dated.circleId];
+      // Moved to another day, and left as it is by a page that knows nothing of days.
+      expect((await set(both, { [dated.circleId]: iso(5) }).expect(200)).body).toEqual({ notified: 0 });
+      expect(await rangesOf(dated.student.id)).toEqual([{ startsOn: at(-2), endsOn: at(4) }]);
+      await set(both).expect(200);
+      expect(await rangesOf(dated.student.id)).toEqual([{ startsOn: at(-2), endsOn: at(4) }]);
+      await set(both, { [dated.circleId]: iso(-1) }).expect(400);
+      await set(both, { [dated.circleId]: iso(7) }).expect(400);
+      // One that already went on before today keeps its day.
+      await set(both, { [now.circleId]: iso(4), [dated.circleId]: iso(5) }).expect(200);
+      expect(await rangesOf(now.student.id)).toEqual([]);
+      // Now, rather than on its day.
+      expect((await set(both, {}).expect(200)).body).toEqual({ notified: 1 });
+      expect(await rangesOf(dated.student.id)).toEqual([{ startsOn: at(-2), endsOn: at(-1) }]);
     } finally {
       await t.prisma.planPause.deleteMany({ where: { id } });
     }

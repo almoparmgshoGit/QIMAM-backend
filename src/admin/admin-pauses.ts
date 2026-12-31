@@ -19,6 +19,9 @@ import { StudentLeaveService } from '../program/student-leave.service.js';
 const MAX_PAUSE_DAYS = 62;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+/** The first day the plan goes on in each circle left out, as circle id to YYYY-MM-DD. */
+const fromDaysSchema = z.record(idSchema, z.iso.date());
+
 export const createPauseSchema = z
   .strictObject({
     scope: z.enum(['ALL', 'TRACK', 'CIRCLE']),
@@ -28,6 +31,8 @@ export const createPauseSchema = z
     circleIds: z.array(idSchema).min(1).max(300).optional(),
     /** Circles that go on with their plan during a pause of the program or of a track. */
     exceptCircleIds: z.array(idSchema).max(300).optional(),
+    /** For those of them that do stop, and go on ahead of the rest. The others never stop. */
+    exceptFromDays: fromDaysSchema.optional(),
     /** YYYY-MM-DD, both days included. */
     startsOn: z.iso.date(),
     endsOn: z.iso.date(),
@@ -41,7 +46,12 @@ export const createPauseSchema = z
   .refine((dto) => dto.endsOn >= dto.startsOn, { message: 'the pause must end on or after its start', path: ['endsOn'] });
 export type CreatePauseDto = z.infer<typeof createPauseSchema>;
 
-const exceptionsSchema = z.strictObject({ circleIds: z.array(idSchema).max(300) });
+const exceptionsSchema = z.strictObject({
+  circleIds: z.array(idSchema).max(300),
+  /** Circles in circleIds that go on from a later day. The others go on now. Left out altogether, no day set before changes. */
+  fromDays: fromDaysSchema.optional(),
+});
+type ExceptionsDto = z.infer<typeof exceptionsSchema>;
 
 const dateOf = (value: string) => new Date(`${value}T00:00:00Z`);
 const iso = (date: Date) => date.toISOString().slice(0, 10);
@@ -107,6 +117,8 @@ export class AdminPausesService {
 
     const exceptIds = [...new Set(dto.exceptCircleIds ?? [])];
     await this.assertCircles(exceptIds, trackId);
+    const fromDayOf = (circleId: string) => this.exceptionDay(dto.exceptFromDays?.[circleId], startsOn, endsOn);
+    const exceptions = exceptIds.map((circleId) => ({ circleId, fromDay: fromDayOf(circleId) }));
 
     // One pause per circle, so each can be removed on its own.
     const targets: (string | null)[] = circleIds.length > 0 ? circleIds : [null];
@@ -115,23 +127,40 @@ export class AdminPausesService {
       select: { id: true },
     });
     const pause = pauses[0];
-    if (exceptIds.length > 0) await this.prisma.planPauseException.createMany({ data: exceptIds.map((circleId) => ({ pauseId: pause.id, circleId, fromDay: startsOn })) });
+    if (exceptions.length > 0) await this.prisma.planPauseException.createMany({ data: exceptions.map((exception) => ({ pauseId: pause.id, ...exception })) });
     for (const { id } of pauses) {
-      await this.audit.record(admin, 'plan_pause.create', { type: 'plan_pause', id }, { scope: dto.scope, startsOn: dto.startsOn, endsOn: dto.endsOn, exceptCircleIds: exceptIds });
+      await this.audit.record(admin, 'plan_pause.create', { type: 'plan_pause', id }, { scope: dto.scope, startsOn: dto.startsOn, endsOn: dto.endsOn, exceptCircleIds: exceptIds, exceptFromDays: dto.exceptFromDays });
     }
 
     let notified = 0;
     if (dto.notify && endsOn >= programDate()) {
-      const goingOn = new Set(exceptIds.length > 0 ? await this.studentsOf(null, exceptIds) : []);
-      const recipients = (await this.studentsOf(trackId, circleIds)).filter((id) => !goingOn.has(id));
-      notified = await this.notifications.send(recipients, {
-        type: 'GENERAL',
-        title: `إيقاف الخطة: ${dto.reason}`,
-        body: `تتوقف الخطة ${hijriPeriod(startsOn, endsOn)}، فلا ورد جديد في هذه الأيام ولا تُحسب تأخيرًا.`,
-        dedupeKey: `plan-pause:${pause.id}`,
-      });
+      // Each is told the last day of her own pause: a circle left out never stops, or goes on ahead of the rest.
+      const lastDays = new Map((await this.studentsOf(trackId, circleIds)).map((id) => [id, endsOn]));
+      for (const { circleId, fromDay } of exceptions) {
+        for (const id of await this.studentsOf(null, [circleId])) if (lastDays.has(id)) lastDays.set(id, new Date(fromDay.getTime() - DAY_MS));
+      }
+      for (const lastDay of new Set([...lastDays.values()].map((day) => day.getTime()))) {
+        if (lastDay < startsOn.getTime()) continue;
+        notified += await this.notifications.send(
+          [...lastDays].filter(([, day]) => day.getTime() === lastDay).map(([id]) => id),
+          {
+            type: 'GENERAL',
+            title: `إيقاف الخطة: ${dto.reason}`,
+            body: `تتوقف الخطة ${hijriPeriod(startsOn, new Date(lastDay))}، فلا ورد جديد في هذه الأيام ولا تُحسب تأخيرًا.`,
+            dedupeKey: `plan-pause:${pause.id}`,
+          },
+        );
+      }
     }
     return { id: pause.id, ids: pauses.map(({ id }) => id), notified };
+  }
+
+  /** The day asked for, inside the days the circle would stop, or their first when none was: it goes on with no stop. */
+  private exceptionDay(wanted: string | undefined, first: Date, endsOn: Date): Date {
+    if (!wanted) return first;
+    const day = dateOf(wanted);
+    if (day < first || day > endsOn) throw new ApiError(400, 'exception_day_outside_pause');
+    return day;
   }
 
   /** The circles exist, and are of the track when the pause is a track's. */
@@ -142,33 +171,43 @@ export class AdminPausesService {
   }
 
   /**
-   * Sets the circles that go on with their plan during a pause of the program or of a track. One added while the pause
-   * is under way goes on from today: the days it already stopped stay a pause. One taken off stops with the rest again.
+   * Sets the circles that go on with their plan during a pause of the program or of a track, each now or from a day of
+   * its own. The days one already stopped stay a pause. One taken off stops with the rest again, and one that went on
+   * before today keeps its day, since the days since then were not a pause for it.
    */
-  async setExceptions(admin: StaffActor, id: string, wanted: string[]): Promise<{ notified: number }> {
+  async setExceptions(admin: StaffActor, id: string, { circleIds: wanted, fromDays }: ExceptionsDto): Promise<{ notified: number }> {
     const today = programDate();
     const pause = await this.prisma.planPause.findUnique({
       where: { id },
-      select: { startsOn: true, endsOn: true, trackId: true, circleId: true, studentId: true, exceptions: { select: { circleId: true } } },
+      select: { startsOn: true, endsOn: true, trackId: true, circleId: true, studentId: true, exceptions: { select: { circleId: true, fromDay: true } } },
     });
     if (!pause) throw new ApiError(404, 'not_found');
     if (pause.circleId || pause.studentId) throw new ApiError(409, 'pause_has_no_exceptions');
     if (pause.endsOn < today) throw new ApiError(409, 'pause_not_running');
     const circleIds = [...new Set(wanted)];
-    const had = new Set(pause.exceptions.map(({ circleId }) => circleId));
-    const added = circleIds.filter((circleId) => !had.has(circleId));
-    await this.assertCircles(added, pause.trackId);
+    const had = new Map(pause.exceptions.map(({ circleId, fromDay }) => [circleId, fromDay]));
+    await this.assertCircles(circleIds.filter((circleId) => !had.has(circleId)), pause.trackId);
+    const first = pause.startsOn > today ? pause.startsOn : today;
+    const changed = circleIds.flatMap((circleId) => {
+      const current = had.get(circleId);
+      if (current && (current < today || !fromDays)) return [];
+      const fromDay = this.exceptionDay(fromDays?.[circleId], first, pause.endsOn);
+      return current?.getTime() === fromDay.getTime() ? [] : [{ circleId, fromDay }];
+    });
 
-    const students = added.length > 0 ? [...new Set(await this.studentsOf(null, added))] : [];
+    const students = changed.length > 0 ? [...new Set(await this.studentsOf(null, changed.map(({ circleId }) => circleId)))] : [];
     const before = await pausesFor(this.prisma, students);
     await this.prisma.$transaction([
       this.prisma.planPauseException.deleteMany({ where: { pauseId: id, circleId: { notIn: circleIds } } }),
-      this.prisma.planPauseException.createMany({
-        data: added.map((circleId) => ({ pauseId: id, circleId, fromDay: pause.startsOn > today ? pause.startsOn : today })),
-        skipDuplicates: true,
-      }),
+      ...changed.map(({ circleId, fromDay }) =>
+        this.prisma.planPauseException.upsert({
+          where: { pauseId_circleId: { pauseId: id, circleId } },
+          create: { pauseId: id, circleId, fromDay },
+          update: { fromDay },
+        }),
+      ),
     ]);
-    await this.audit.record(admin, 'plan_pause.exceptions', { type: 'plan_pause', id }, { circleIds });
+    await this.audit.record(admin, 'plan_pause.exceptions', { type: 'plan_pause', id }, { circleIds, fromDays });
     return { notified: await this.tellPlanIsBack(students, before, `plan-pause-except:${id}:${iso(today)}`) };
   }
 
@@ -251,8 +290,8 @@ export class AdminPausesController {
 
   @Put(':id/exceptions')
   @Permissions('tracks.manage')
-  setExceptions(@CurrentStaff() staff: StaffActor, @Param('id', { schema: idSchema }) id: string, @Body({ schema: exceptionsSchema }) body: { circleIds: string[] }) {
-    return this.pauses.setExceptions(staff, id, body.circleIds);
+  setExceptions(@CurrentStaff() staff: StaffActor, @Param('id', { schema: idSchema }) id: string, @Body({ schema: exceptionsSchema }) body: ExceptionsDto) {
+    return this.pauses.setExceptions(staff, id, body);
   }
 
   @Delete(':id')
