@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { isAdministration, type StaffActor } from '../auth/staff.decorators.js';
 import { CIRCLE_SUPERVISOR_SELECT, supervisedCircle } from '../common/supervision.js';
 import { ApiError } from '../common/api-error.js';
+import { hijriDateTime } from '../common/hijri.js';
 import { EXAM_TITLE, presentFromWork } from '../common/attendance-present.js';
 import { programDate } from '../common/program-day.js';
 import { SURAH_PAGES } from '../common/mushaf.js';
@@ -49,14 +50,12 @@ export function scopeSurahs(plan: { surahOrder: number[]; pageRange: number[] })
     .sort((a, b) => a - b);
 }
 
-/** «الأحد 16 نوفمبر، 7:30 م» on the reader's own clock. */
+/** «الاثنين، 10 شعبان في 7:30 م» on the reader's own clock. */
 function formatTime(at: Date, timeZone: string | null): string {
-  const format = (zone: string) =>
-    new Intl.DateTimeFormat('ar', { timeZone: zone, weekday: 'long', day: 'numeric', month: 'long', hour: 'numeric', minute: '2-digit' }).format(at);
   try {
-    return format(timeZone ?? FALLBACK_TIME_ZONE);
+    return hijriDateTime(at, timeZone ?? FALLBACK_TIME_ZONE);
   } catch {
-    return format(FALLBACK_TIME_ZONE);
+    return hijriDateTime(at, FALLBACK_TIME_ZONE);
   }
 }
 

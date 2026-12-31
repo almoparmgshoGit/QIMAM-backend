@@ -2,6 +2,7 @@ import { Body, Controller, Delete, Get, HttpCode, Injectable, Param, Post, Put }
 import { z } from 'zod';
 import { CurrentStaff, Dashboard, Permissions, Roles, type StaffActor } from '../auth/staff.decorators.js';
 import { ApiError } from '../common/api-error.js';
+import { hijriPeriod } from '../common/hijri.js';
 import { programDate } from '../common/program-day.js';
 import { idSchema } from '../common/staff-api.js';
 import { AuditService } from '../prisma/audit.service.js';
@@ -126,7 +127,7 @@ export class AdminPausesService {
       notified = await this.notifications.send(recipients, {
         type: 'GENERAL',
         title: `إيقاف الخطة: ${dto.reason}`,
-        body: `تتوقف الخطة من ${dto.startsOn} إلى ${dto.endsOn}، فلا ورد جديد في هذه الأيام ولا تُحسب تأخيرًا.`,
+        body: `تتوقف الخطة ${hijriPeriod(startsOn, endsOn)}، فلا ورد جديد في هذه الأيام ولا تُحسب تأخيرًا.`,
         dedupeKey: `plan-pause:${pause.id}`,
       });
     }

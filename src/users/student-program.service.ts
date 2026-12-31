@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { BadgesService } from '../badges/badges.service.js';
 import { ApiError } from '../common/api-error.js';
+import { hijriDay } from '../common/hijri.js';
 import { WIRD_DONE_TITLE } from '../common/attendance-present.js';
 import { programDate } from '../common/program-day.js';
 import { isUniqueViolation, riyadhDate } from '../common/staff-api.js';
@@ -20,7 +21,6 @@ const MAX_WRAP_COUNT = 100;
 const ATTENDANCE_DAYS = 14;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-const attendanceDate = new Intl.DateTimeFormat('ar-EG-u-nu-latn', { timeZone: 'UTC', weekday: 'long', day: 'numeric', month: 'long' });
 
 /**
  * The day's attendance row, named for the student by what it counts and the day it is for, so an old one isn't read
@@ -29,7 +29,7 @@ const attendanceDate = new Intl.DateTimeFormat('ar-EG-u-nu-latn', { timeZone: 'U
  */
 function attendanceTitle(title: string, attendance: string | null, day: Date): string {
   const name = attendance === 'ABSENT' ? 'الحضور' : title === WIRD_DONE_TITLE ? 'حضور الورد' : 'حضور الحلقة';
-  return `${name} · ${attendanceDate.format(day)}`;
+  return `${name} · ${hijriDay(day)}`;
 }
 
 @Injectable()

@@ -3,6 +3,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import type { StaffActor } from '../auth/staff.decorators.js';
 import { ApiError } from '../common/api-error.js';
+import { hijriDateTime } from '../common/hijri.js';
 import { findSurah } from '../common/surahs.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import type { StudentSection } from '../generated/prisma/enums.js';
@@ -695,14 +696,7 @@ export class TadabburLessonsService {
   // ---------- Notifications and clean-up ----------
 
   private async announce(lesson: LessonRow, what: 'new' | 'moved' | 'cancelled'): Promise<void> {
-    const when = lesson.scheduledAt.toLocaleString('ar-SA', {
-      timeZone: 'Asia/Riyadh',
-      weekday: 'long',
-      day: 'numeric',
-      month: 'long',
-      hour: 'numeric',
-      minute: '2-digit',
-    });
+    const when = hijriDateTime(lesson.scheduledAt, 'Asia/Riyadh');
     const name = sheikhName(lesson);
     const sheikh = name ? ` مع ${name}` : '';
     const message =

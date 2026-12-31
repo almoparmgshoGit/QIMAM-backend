@@ -3,6 +3,7 @@ import { Injectable, type OnModuleInit } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { isAdministration, type StaffActor } from '../auth/staff.decorators.js';
 import { ApiError } from '../common/api-error.js';
+import { hijriDateTime } from '../common/hijri.js';
 import { assertTrackFitsSection, trackFitsSection } from '../common/sections.js';
 import { isUniqueViolation } from '../common/staff-api.js';
 import type { Prisma } from '../generated/prisma/client.js';
@@ -101,14 +102,12 @@ function testsOf(rows: TestRow[]) {
   return { test: open ? toTest(open) : null, tested: rows.some(({ status }) => status === 'COMPLETED') };
 }
 
-/** «الأحد 16 نوفمبر، 7:30 م» on the reader's own clock. */
+/** «الاثنين، 10 شعبان في 7:30 م» on the reader's own clock. */
 function formatTime(at: Date, timeZone: string | null): string {
-  const format = (zone: string) =>
-    new Intl.DateTimeFormat('ar', { timeZone: zone, weekday: 'long', day: 'numeric', month: 'long', hour: 'numeric', minute: '2-digit' }).format(at);
   try {
-    return format(timeZone ?? FALLBACK_TIME_ZONE);
+    return hijriDateTime(at, timeZone ?? FALLBACK_TIME_ZONE);
   } catch {
-    return format(FALLBACK_TIME_ZONE);
+    return hijriDateTime(at, FALLBACK_TIME_ZONE);
   }
 }
 

@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { z } from 'zod';
 import type { StaffActor } from '../auth/staff.decorators.js';
 import { ApiError } from '../common/api-error.js';
+import { hijriPeriod } from '../common/hijri.js';
 import { programDate } from '../common/program-day.js';
 import { CIRCLE_SUPERVISOR_SELECT } from '../common/supervision.js';
 import { AuditService } from '../prisma/audit.service.js';
@@ -61,7 +62,7 @@ export class StudentLeaveService {
         memberships: { where: { leftAt: null }, select: { circle: { select: { teacherId: true, ...CIRCLE_SUPERVISOR_SELECT } } } },
       },
     });
-    const period = dto.startsOn === dto.endsOn ? `يوم ${dto.startsOn}` : `من ${dto.startsOn} إلى ${dto.endsOn}`;
+    const period = hijriPeriod(startsOn, endsOn);
     await this.notifications.send([studentId], {
       type: 'GENERAL',
       title: `إجازة: ${dto.reason}`,
