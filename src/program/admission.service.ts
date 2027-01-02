@@ -1,5 +1,5 @@
 import { TRACK_ORDER } from '../common/ordering.js';
-import { Injectable, type OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, type OnModuleInit } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { isAdministration, type StaffActor } from '../auth/staff.decorators.js';
 import { ApiError } from '../common/api-error.js';
@@ -100,10 +100,16 @@ const toTest = (row: TestRow) => ({
   teacher: row.teacher ? { id: row.teacher.id, name: row.teacher.fullName, role: row.teacher.role } : null,
 });
 
-/** The open test, and whether one was held already: with none open, she waits for its result. */
-function testsOf(rows: TestRow[]) {
+/**
+ * The open test, and whether one was held already: with none open, she waits for its result. `noShowAt` is when the
+ * last one she didn't come to began, if none was held.
+ */
+function testsOf(rows: (TestRow & { noShow: boolean })[]) {
   const open = rows.find(({ status }) => status !== 'COMPLETED');
-  return { test: open ? toTest(open) : null, tested: rows.some(({ status }) => status === 'COMPLETED') };
+  const over = rows.filter(({ status }) => status === 'COMPLETED');
+  const tested = over.some(({ noShow }) => !noShow);
+  const missed = tested ? [] : over.map(({ startedAt }) => startedAt?.getTime() ?? 0);
+  return { test: open ? toTest(open) : null, tested, noShowAt: missed.length > 0 ? new Date(Math.max(...missed)) : null };
 }
 
 /** «الاثنين، 10 شعبان في 7:30 م» on the reader's own clock. */
@@ -124,6 +130,7 @@ function formatTime(at: Date, timeZone: string | null): string {
 export class AdmissionService implements OnModuleInit {
   /** The rooms of tests just begun that the student has come into, so she isn't called again if she drops out of one. */
   private readonly entered = new Set<string>();
+  private readonly logger = new Logger(AdmissionService.name);
   /** When the tester last called the student by hand, by test. */
   private readonly calledAt = new Map<string, number>();
 
@@ -137,8 +144,14 @@ export class AdmissionService implements OnModuleInit {
   ) {}
 
   onModuleInit(): void {
+    const prefix = admissionRoom('');
     this.voice.onStudentJoined((roomId) => {
-      if (roomId.startsWith(admissionRoom(''))) this.entered.add(roomId);
+      if (!roomId.startsWith(prefix)) return;
+      this.entered.add(roomId);
+      // Kept with the test too, so a server restart in the middle of it doesn't make her absent.
+      this.prisma.admissionTest
+        .updateMany({ where: { id: roomId.slice(prefix.length), studentJoinedAt: null }, data: { studentJoinedAt: new Date() } })
+        .catch((error: unknown) => this.logger.error('Could not record a student coming into her admission test', error));
     });
   }
 
@@ -178,7 +191,7 @@ export class AdmissionService implements OnModuleInit {
       const room = admissionRoom(id);
       if (this.entered.has(room) || this.voice.present(room).has(studentId)) continue;
       const call = Math.floor((now.getTime() - startedAt!.getTime()) / MINUTE_MS);
-      sent += await this.notifications.send([studentId], { ...CALL_MESSAGE, dedupeKey: `admission-call:${id}:${call}` });
+      sent += await this.notifications.send([studentId], { ...CALL_MESSAGE, dedupeKey: `admission-call:${id}:${startedAt!.getTime()}:${call}` });
     }
     return sent;
   }
@@ -213,7 +226,7 @@ export class AdmissionService implements OnModuleInit {
           admissionNote: true,
           admissionDecidedAt: true,
           trackTemplate: { select: { name: true } },
-          admissionTests: { where: { status: { in: [...OPEN, 'COMPLETED'] } }, select: TEST_SELECT },
+          admissionTests: { where: { status: { in: [...OPEN, 'COMPLETED'] } }, select: { ...TEST_SELECT, noShow: true } },
         },
       }),
     ]);
@@ -254,7 +267,7 @@ export class AdmissionService implements OnModuleInit {
         admissionNote: true,
         admissionDecidedAt: true,
         trackTemplate: { select: { name: true } },
-        admissionTests: { where: { status: 'COMPLETED' }, orderBy: LATEST_TEST, take: 1, select: { teacher: { select: { fullName: true } } } },
+        admissionTests: { where: { status: 'COMPLETED', noShow: false }, orderBy: LATEST_TEST, take: 1, select: { teacher: { select: { fullName: true } } } },
         memberships: { where: { leftAt: null }, take: 1, select: { circle: { select: { name: true, ...CIRCLE_SUPERVISOR_SELECT } } } },
       },
     });
@@ -431,6 +444,8 @@ export class AdmissionService implements OnModuleInit {
     if (count !== 1) throw notFound();
 
     await this.closeOpenTests(studentId);
+    // A score means she was tested after all, by phone say.
+    if (score !== null) await this.prisma.admissionTest.updateMany({ where: { studentId, teacherId: staff.id, noShow: true }, data: { noShow: false } });
     if (accepted) await this.plans.startPlan(studentId);
     const hasTrack = Boolean(trackData.trackTemplateId ?? student.trackTemplateId);
     await this.notifications.send([studentId], {
@@ -583,12 +598,7 @@ export class AdmissionService implements OnModuleInit {
 
   /** Ends the session this staff member holds. The result is recorded apart, from the decision. */
   async hostEnd(staff: StaffActor, testId: string): Promise<void> {
-    const { count } = await this.prisma.admissionTest.updateMany({
-      where: { id: testId, teacherId: staff.id, status: 'IN_PROGRESS' },
-      data: { status: 'COMPLETED', endedAt: new Date() },
-    });
-    if (count !== 1) throw await this.stateError(staff, testId);
-    this.closeRoom(testId);
+    await this.end(staff, testId);
   }
 
   /** The way into the room of a session this staff member holds. */
@@ -649,25 +659,32 @@ export class AdmissionService implements OnModuleInit {
 
   // ---------- Teacher ----------
 
-  /** The tests given to this teacher: open ones by time, then those she finished without a decision yet. */
+  /**
+   * The tests given to this teacher: open ones by time, and those she finished without a decision yet. One the student
+   * didn't come to leaves the list once she has another.
+   */
   async teacherTests(teacher: StaffActor) {
     const rows = await this.prisma.admissionTest.findMany({
       where: {
         teacherId: teacher.id,
-        OR: [{ status: { in: [...OPEN] } }, { status: 'COMPLETED', student: { admissionStatus: 'PENDING' } }],
+        OR: [{ status: { in: [...OPEN] } }, { status: 'COMPLETED', noShow: false, student: { admissionStatus: 'PENDING' } },
+          { status: 'COMPLETED', noShow: true, student: { admissionStatus: 'PENDING', admissionTests: { none: { status: { in: [...OPEN] } } } } },
+        ],
       },
       orderBy: [{ scheduledAt: { sort: 'asc', nulls: 'last' } }, { createdAt: 'asc' }],
       take: 200,
       select: {
         ...TEST_SELECT,
         endedAt: true,
+        noShow: true,
         student: { select: { id: true, fullName: true, ...PHONE_SELECT, country: true, ageBand: true, section: true, trackTemplate: { select: { name: true } } } },
       },
     });
-    return rows.map(({ student, endedAt, ...row }) => ({
+    return rows.map(({ student, endedAt, noShow, ...row }) => ({
       ...toTest(row),
       studentInRoom: this.inRoom(row, student.id),
       endedAt,
+      noShow,
       student: {
         id: student.id,
         name: student.fullName,
@@ -731,10 +748,21 @@ export class AdmissionService implements OnModuleInit {
     });
   }
 
+  /**
+   * Ends the test. One the student never came into has no result to wait for: it is a no-show, or, if it was begun and
+   * ended before its time, still hers to come to, so it goes back to being scheduled.
+   */
   async end(teacher: StaffActor, testId: string) {
+    const where = { id: testId, teacherId: teacher.id, status: 'IN_PROGRESS' as const };
+    const test = await this.prisma.admissionTest.findFirst({ where, select: { studentId: true, scheduledAt: true, studentJoinedAt: true } });
+    if (!test) throw await this.stateError(teacher, testId);
+    const room = admissionRoom(testId);
+    const noShow = test.studentJoinedAt === null && !this.entered.has(room) && !this.voice.present(room).has(test.studentId);
+    const now = new Date();
+    const stillToCome = noShow && test.scheduledAt !== null && test.scheduledAt > now;
     const { count } = await this.prisma.admissionTest.updateMany({
-      where: { id: testId, teacherId: teacher.id, status: 'IN_PROGRESS' },
-      data: { status: 'COMPLETED', endedAt: new Date() },
+      where,
+      data: stillToCome ? { status: 'SCHEDULED', startedAt: null } : { status: 'COMPLETED', endedAt: now, noShow },
     });
     if (count !== 1) throw await this.stateError(teacher, testId);
     this.closeRoom(testId);
@@ -748,6 +776,7 @@ export class AdmissionService implements OnModuleInit {
     });
     if (!test) throw await this.stateError(teacher, testId);
     await this.decide(teacher, test.studentId, decision);
+    await this.prisma.admissionTest.updateMany({ where: { id: testId, noShow: true }, data: { noShow: false } });
   }
 
   async slots(teacher: StaffActor) {

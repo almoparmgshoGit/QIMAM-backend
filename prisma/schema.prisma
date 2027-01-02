@@ -1097,6 +1097,11 @@ model AdmissionTest {
   status      AdmissionTestStatus @default(SCHEDULED)
   startedAt   DateTime?           @map("started_at") @db.Timestamptz
   endedAt     DateTime?           @map("ended_at") @db.Timestamptz
+  /// When the student first came into the room.
+  studentJoinedAt DateTime?       @map("student_joined_at") @db.Timestamptz
+  /// COMPLETED without the student ever coming in, so there is no result to wait for. Cleared once one is recorded, as
+  /// when she was tested by phone.
+  noShow      Boolean             @default(false) @map("no_show")
   createdAt   DateTime            @default(now()) @map("created_at") @db.Timestamptz
 
   student User           @relation("AdmissionTestStudent", fields: [studentId], references: [id], onDelete: Cascade)

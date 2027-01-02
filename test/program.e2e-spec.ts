@@ -1284,6 +1284,62 @@ describe('program', () => {
       expect(await notices(ended.id, 'admission-call')).toHaveLength(0);
     });
 
+    it('tells a test the student never came to from one waiting for its result', async () => {
+      const { teacher } = await classroom();
+      const voice = t.app.get(VoiceService);
+      const HOUR = 3_600_000;
+      const applicant = async (offset: number) => {
+        const student = await newStudent();
+        await t.prisma.user.update({ where: { id: student.id }, data: { admissionStatus: 'PENDING' } });
+        const test = await t.prisma.admissionTest.create({ data: { studentId: student.id, teacherId: teacher.id, scheduledAt: new Date(Date.now() + offset) } });
+        return { ...student, testId: test.id };
+      };
+      const path = (testId: string) => `/v1/teacher/admission/tests/${testId}`;
+      const hold = async ({ id, testId }: { id: string; testId: string }, comes: boolean) => {
+        await teacher.client.post(`${path(testId)}/start`).expect(204);
+        if (comes) {
+          const member = { roomId: `admission:${testId}`, role: 'STUDENT' as const, studentId: id, peer: { send: () => undefined, close: () => undefined } };
+          voice.join(member);
+          voice.leave(member);
+        }
+        await teacher.client.post(`${path(testId)}/end`).expect(204);
+      };
+      type Row = { id: string; status: string; noShow: boolean };
+      const hers = async (testId: string) => ((await teacher.client.get('/v1/teacher/admission/tests').expect(200)).body as Row[]).find(({ id }) => id === testId);
+      const listed = async (id: string) =>
+        ((await admin.get('/v1/admissions').expect(200)).body as { applicants: { id: string; tested: boolean; noShowAt: string | null; test: { status: string } | null }[] }).applicants.find((row) => row.id === id);
+
+      const came = await applicant(-HOUR);
+      await hold(came, true);
+      expect(await hers(came.testId)).toMatchObject({ status: 'COMPLETED', noShow: false });
+      expect(await listed(came.id)).toMatchObject({ tested: true, noShowAt: null, test: null });
+      // Coming in is kept with the test, which a server restart in the middle of it doesn't lose.
+      await vi.waitFor(async () => expect((await t.prisma.admissionTest.findUniqueOrThrow({ where: { id: came.testId } })).studentJoinedAt).not.toBeNull());
+
+      const absent = await applicant(-HOUR);
+      await hold(absent, false);
+      expect(await hers(absent.testId)).toMatchObject({ status: 'COMPLETED', noShow: true });
+      expect(await listed(absent.id)).toMatchObject({ tested: false, noShowAt: expect.any(String) as string, test: null });
+      // Given another time, the missed one leaves the teacher's list.
+      await admin.put(`/v1/admissions/${absent.id}/test`).send({ teacherId: teacher.id, scheduledAt: new Date(Date.now() + HOUR).toISOString() }).expect(200);
+      expect(await hers(absent.testId)).toBeUndefined();
+      expect(await listed(absent.id)).toMatchObject({ tested: false, test: { status: 'SCHEDULED' } });
+
+      // Begun and ended before its time, it is still hers to come to, and may be begun again.
+      const early = await applicant(HOUR);
+      await hold(early, false);
+      expect(await hers(early.testId)).toMatchObject({ status: 'SCHEDULED', noShow: false });
+      await hold(early, true);
+      expect(await hers(early.testId)).toMatchObject({ status: 'COMPLETED', noShow: false });
+
+      // Tested by phone instead: the teacher still records the result, and she counts as tested.
+      const phone = await applicant(-HOUR);
+      await hold(phone, false);
+      await teacher.client.post(`${path(phone.testId)}/decision`).send({ accepted: true, score: 9, note: null }).expect(204);
+      const { accepted } = (await admin.get('/v1/admissions').expect(200)).body as { accepted: { id: string; tested: boolean }[] };
+      expect(accepted.find(({ id }) => id === phone.id)).toMatchObject({ tested: true });
+    });
+
     it('serves the method guide as a PDF anyone can open', async () => {
       const response = await t.http().get('/v1/method-guide.pdf').buffer(true).expect(200).expect('content-type', 'application/pdf');
       expect((response.body as Buffer).subarray(0, 5).toString()).toBe('%PDF-');
