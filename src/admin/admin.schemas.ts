@@ -94,8 +94,12 @@ export type UpdateRankDto = z.infer<typeof updateRankSchema>;
 export const listStaffSchema = z.strictObject({
   ...pageFields,
   role: staffRole.optional(),
-  /** The teachers assigned to this supervisor. */
-  supervisorId: idSchema.optional(),
+  /** The teachers assigned to this supervisor, or to none. */
+  supervisorId: z.union([z.literal('none'), idSchema]).optional(),
+  /** The teachers of this track: of a circle that presents it, or correcting its recitation. */
+  trackId: idSchema.optional(),
+  /** Teachers with a circle or a correction track ('yes'), or with neither ('no'). */
+  assigned: z.enum(['yes', 'no']).optional(),
   status: accountStatus.optional(),
   section: section.optional(),
   /** Matches the name, email or phone. */

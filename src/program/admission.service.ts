@@ -14,7 +14,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { admissionRoom, VoiceService } from '../voice/voice.service.js';
 import { NotificationsService } from './notifications.service.js';
 import { PlanService } from './plan.service.js';
-import { SettingsService } from './settings.service.js';
+import { admissionCallText, SettingsService } from './settings.service.js';
 import { ORIGINAL_TRACK } from './track-change.service.js';
 
 export interface AdmissionDecision {
@@ -614,6 +614,16 @@ export class AdmissionService implements OnModuleInit {
     if (waitMs > 0) throw new ApiError(409, 'called_just_now', { retryAfterSeconds: Math.ceil(waitMs / 1000) });
     this.calledAt.set(testId, now);
     await this.notifications.send([test.studentId], { ...CALL_MESSAGE, dedupeKey: `admission-call-now:${testId}:${now}` });
+  }
+
+  /** The WhatsApp message for this test's student, as the administration wrote it for her section, with the app's link. */
+  async callText(staff: StaffActor, testId: string): Promise<{ text: string }> {
+    const [test, message] = await Promise.all([
+      this.prisma.admissionTest.findFirst({ where: { id: testId, teacherId: staff.id }, select: { student: { select: { section: true } } } }),
+      this.settings.get('admissionCall'),
+    ]);
+    if (!test) throw notFound();
+    return { text: admissionCallText(message, test.student.section) };
   }
 
   /** Whether the student is in the room of a test that has begun, so her tester's list knows if she needs calling. */

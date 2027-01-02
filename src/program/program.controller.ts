@@ -117,6 +117,12 @@ export class AdmissionsController {
     return this.admissions.hostVoiceTicket(staff, id);
   }
 
+  /** The WhatsApp message that calls her, with the app's link. */
+  @Get('tests/:id/call')
+  callText(@CurrentStaff() staff: StaffActor, @Param('id', { schema: idSchema }) id: string) {
+    return this.admissions.callText(staff, id);
+  }
+
   /** Calls the student again to a test that has begun without her. */
   @Post('tests/:id/call')
   @HttpCode(204)
@@ -183,6 +189,12 @@ export class TeacherAdmissionController {
   @HttpCode(200)
   voiceTicket(@CurrentStaff() staff: StaffActor, @Param('id', { schema: idSchema }) id: string) {
     return this.admissions.voiceTicketForTeacher(staff, id);
+  }
+
+  /** The WhatsApp message that calls her, with the app's link. */
+  @Get('tests/:id/call')
+  callText(@CurrentStaff() staff: StaffActor, @Param('id', { schema: idSchema }) id: string) {
+    return this.admissions.callText(staff, id);
   }
 
   /** Calls the student again to a test that has begun without her. */

@@ -10,6 +10,7 @@ import type { StudentSection } from '../generated/prisma/enums.js';
 import { AuditService } from '../prisma/audit.service.js';
 import { SettingsService } from '../program/settings.service.js';
 import { PHONE_SELECT, phoneOf } from '../common/student-phone.js';
+import type { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { NotificationsService } from '../program/notifications.service.js';
 import { effectiveRecitationMode } from '../program/plan-engine.js';
@@ -86,9 +87,17 @@ export class AdminService {
   ) {}
 
   async listStaff(query: ListStaffDto) {
-    const where = {
+    const { trackId, assigned } = query;
+    const where: Prisma.UserWhereInput = {
       role: query.role ?? { not: 'STUDENT' as const },
-      ...(query.supervisorId ? { supervisorId: query.supervisorId } : {}),
+      ...(query.supervisorId ? { supervisorId: query.supervisorId === 'none' ? null : query.supervisorId } : {}),
+      AND: [
+        ...(trackId
+          ? [{ OR: [{ taughtCircles: { some: { archivedAt: null, trackTemplateId: trackId } } }, { correctionTracks: { some: { trackTemplateId: trackId } } }] }]
+          : []),
+        ...(assigned === 'yes' ? [{ OR: [{ taughtCircles: { some: { archivedAt: null } } }, { correctionTracks: { some: {} } }] }] : []),
+        ...(assigned === 'no' ? [{ taughtCircles: { none: { archivedAt: null } }, correctionTracks: { none: {} } }] : []),
+      ],
       ...(query.status ? { status: query.status } : {}),
       ...(query.section ? { section: query.section } : {}),
       ...(query.search

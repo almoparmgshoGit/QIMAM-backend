@@ -390,6 +390,25 @@ describe('dashboard', () => {
       expect(await ids(`search=${encodeURIComponent(name)}&supervisorId=${supervisor.id}`)).toEqual([id]);
       expect(await ids(`search=${encodeURIComponent(name)}&supervisorId=${another.id}`)).toEqual([]);
       await admin.get('/v1/admin/staff?scopeId=x').expect(400);
+
+      // By track, and by whether she has a circle or corrects a track. An archived circle counts as none.
+      const mine = `search=${encodeURIComponent(name)}`;
+      const [track, otherTrack] = await t.prisma.trackTemplate.findMany({ take: 2, select: { id: true } });
+      expect(await ids(`${mine}&supervisorId=none`)).toEqual([]);
+      expect(await ids(`${mine}&assigned=no`)).toEqual([id]);
+      expect(await ids(`${mine}&assigned=yes`)).toEqual([]);
+      const circle = await t.prisma.circle.create({ data: { name: 'حلقة التصفية', teacherId: id, trackTemplateId: track.id } });
+      expect(await ids(`${mine}&assigned=yes`)).toEqual([id]);
+      expect(await ids(`${mine}&assigned=no`)).toEqual([]);
+      expect(await ids(`${mine}&trackId=${track.id}`)).toEqual([id]);
+      expect(await ids(`${mine}&trackId=${otherTrack.id}`)).toEqual([]);
+      await t.prisma.circle.update({ where: { id: circle.id }, data: { archivedAt: new Date() } });
+      expect(await ids(`${mine}&assigned=no`)).toEqual([id]);
+      expect(await ids(`${mine}&trackId=${track.id}`)).toEqual([]);
+      await t.prisma.teacherCorrectionTrack.create({ data: { teacherId: id, trackTemplateId: otherTrack.id } });
+      expect(await ids(`${mine}&assigned=yes&trackId=${otherTrack.id}`)).toEqual([id]);
+      await admin.get('/v1/admin/staff?assigned=maybe').expect(400);
+
       expect(await ids(`search=${encodeURIComponent(name)}&status=SUSPENDED`)).toEqual([]);
       await admin.patch(`/v1/admin/staff/${id}`).send({ status: 'SUSPENDED' }).expect(200);
       expect(await ids(`search=${encodeURIComponent(name)}&status=SUSPENDED`)).toEqual([id]);

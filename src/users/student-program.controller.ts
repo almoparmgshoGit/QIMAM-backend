@@ -1,5 +1,8 @@
 import { Body, Controller, Delete, Get, Headers, HttpCode, Param, Post, Put, Query, Res, StreamableFile } from '@nestjs/common';
 import type { Response } from 'express';
+import { createReadStream } from 'node:fs';
+import { stat } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { z } from 'zod';
 import { type PinsDto, pinsSchema } from '../badges/badges.schemas.js';
 import { CurrentUserId } from '../auth/current-user.decorator.js';
@@ -20,6 +23,9 @@ import { StudentViewService } from './student-view.service.js';
 
 /** A phone with the app, signed in or not, and the store build it runs. */
 const appDeviceSchema = pushDeviceSchema.extend({ appVersion: appVersion.nullable().optional() });
+
+/** «التبيان في شرح أرجوزة البيان», without the advertisement on its last page. */
+const METHOD_GUIDE = resolve(import.meta.dirname, '../../assets/method-guide.pdf');
 
 const surahParam = z.coerce.number().int().min(1).max(114);
 const skipRequestSchema = z.strictObject({
@@ -445,6 +451,20 @@ export class AppConfigController {
     response.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
     response.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
     return new StreamableFile(data, { type: 'application/pdf', length: data.length, disposition: `inline; filename*=UTF-8''${encodeURIComponent(`${name}.pdf`)}` });
+  }
+
+  /** The method guide an accepted student reads before her track opens. */
+  @Public()
+  @Get('method-guide.pdf')
+  async methodGuide(@Res({ passthrough: true }) response: Response) {
+    const { size } = await stat(METHOD_GUIDE);
+    response.setHeader('Cache-Control', 'public, max-age=86400');
+    response.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    return new StreamableFile(createReadStream(METHOD_GUIDE), {
+      type: 'application/pdf',
+      length: size,
+      disposition: `inline; filename*=UTF-8''${encodeURIComponent('التبيان في شرح أرجوزة البيان.pdf')}`,
+    });
   }
 
   /** One of a track's other PDFs, such as a tafsir file. Public as the plan is; a new upload has a new address. */

@@ -58,6 +58,24 @@ export const admissionSettingsSchema = z.strictObject({
   scheduling: z.enum(['SUPERVISOR', 'STUDENT', 'BOTH']).default('SUPERVISOR'),
 });
 
+const callText = z.string().trim().min(1).max(700);
+
+/**
+ * The WhatsApp message a tester sends a student whose admission test has begun without her, in the words for each
+ * section, and the app's link added under it. Null adds no link.
+ */
+export const admissionCallSettingsSchema = z.strictObject({
+  women: callText,
+  men: callText,
+  link: z.url({ protocol: /^https$/ }).max(300).nullable(),
+});
+
+/** The message as it is sent: the link goes on its own line, unless the administration wrote it in the text already. */
+export const admissionCallText = ({ women, men, link }: z.infer<typeof admissionCallSettingsSchema>, section: 'WOMEN' | 'MEN'): string => {
+  const text = section === 'MEN' ? men : women;
+  return !link || text.includes(link) ? text : `${text}\n\nرابط التطبيق:\n${link}`;
+};
+
 /**
  * Whether new students are taken in. Closed, sign-up still works, but the new account goes on the waitlist: no test
  * and no plan until the administration opens enrollment again, which tells each waiting student.
@@ -375,6 +393,7 @@ const SCHEMAS = {
   permissions: permissionSettingsSchema,
   pledges: pledgeSettingsSchema,
   admission: admissionSettingsSchema,
+  admissionCall: admissionCallSettingsSchema,
   enrollment: enrollmentSettingsSchema,
   registration: registrationSettingsSchema,
   appUpdates: appUpdatesSettingsSchema,
@@ -407,6 +426,12 @@ const DEFAULTS: { [K in SettingKey]: SettingValue<K> } = {
   features: { englishEnabled: true, smartRecitation: true, offlineRecitation: true, encouragementEnabled: true, teacherChat: true },
   permissions: { openRecord: true, editTemplates: true },
   admission: { required: true, scheduling: 'SUPERVISOR' },
+  admissionCall: {
+    women: 'السلام عليكم، بدأ اختبار القبول وأنا بانتظارك في غرفة الاختبار، ادخلي من تطبيق قمم.',
+    men: 'السلام عليكم، بدأ اختبار القبول وأنا بانتظارك في غرفة الاختبار، ادخل من تطبيق قمم.',
+    // The website's page that leads each phone to its own store.
+    link: 'https://q1mam.com/app',
+  },
   enrollment: { open: true, message: null },
   registration: { open: true, message: null },
   appUpdates: {

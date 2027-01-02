@@ -22,6 +22,7 @@ import {
   type CreateExceptionDto,
   createTrackSchema,
   type CreateTrackDto,
+  admissionCallSettingsSchema,
   admissionSettingsSchema,
   appUpdatesSettingsSchema,
   attendanceSettingsSchema,
@@ -309,6 +310,14 @@ export class AdminCurriculumController {
   @HttpCode(204)
   async saveAdmission(@CurrentStaff() staff: StaffActor, @Body({ schema: admissionSettingsSchema }) body: z.infer<typeof admissionSettingsSchema>) {
     await this.admin.saveSetting(staff, 'admission', body);
+  }
+
+  /** The WhatsApp message to a student whose admission test has begun without her, and the app's link under it. */
+  @Put('settings/admission-call')
+  @Permissions('settings.manage')
+  @HttpCode(204)
+  async saveAdmissionCall(@CurrentStaff() staff: StaffActor, @Body({ schema: admissionCallSettingsSchema }) body: z.infer<typeof admissionCallSettingsSchema>) {
+    await this.admin.saveSetting(staff, 'admissionCall', body);
   }
 
   /** How the phone app takes over-the-air updates, and the oldest store build that may still run. */

@@ -1284,6 +1284,11 @@ describe('program', () => {
       expect(await notices(ended.id, 'admission-call')).toHaveLength(0);
     });
 
+    it('serves the method guide as a PDF anyone can open', async () => {
+      const response = await t.http().get('/v1/method-guide.pdf').buffer(true).expect(200).expect('content-type', 'application/pdf');
+      expect((response.body as Buffer).subarray(0, 5).toString()).toBe('%PDF-');
+    });
+
     it('lets the tester call the student to a test that has begun, until she is in the room', async () => {
       const { teacher } = await classroom();
       const { teacher: other } = await classroom();
@@ -1302,6 +1307,20 @@ describe('program', () => {
       await teacher.client.post(`${path}/start`).expect(204);
       await other.client.post(`${path}/call`).expect(404);
       expect(await calls()).toBe(0);
+
+      // The WhatsApp message: as the administration writes it, with the app's link under it.
+      const text = async () => ((await teacher.client.get(`${path}/call`).expect(200)).body as { text: string }).text;
+      await other.client.get(`${path}/call`).expect(404);
+      expect(await text()).toContain('ادخلي من تطبيق قمم.\n\nرابط التطبيق:\nhttps://q1mam.com/app');
+      const message = { women: 'الاختبار بدأ يا أختي', men: 'الاختبار بدأ يا أخي', link: 'https://example.com/qimam' };
+      await teacher.client.put('/v1/admin/settings/admission-call').send(message).expect(403);
+      await admin.put('/v1/admin/settings/admission-call').send({ ...message, link: 'qimam' }).expect(400);
+      await admin.put('/v1/admin/settings/admission-call').send({ ...message, women: ' ' }).expect(400);
+      await admin.put('/v1/admin/settings/admission-call').send(message).expect(204);
+      expect(await text()).toBe('الاختبار بدأ يا أختي\n\nرابط التطبيق:\nhttps://example.com/qimam');
+      await admin.put('/v1/admin/settings/admission-call').send({ ...message, link: null }).expect(204);
+      expect(await text()).toBe('الاختبار بدأ يا أختي');
+      await t.prisma.appSetting.delete({ where: { key: 'admissionCall' } });
 
       await teacher.client.post(`${path}/call`).expect(204);
       expect(await calls()).toBe(1);
